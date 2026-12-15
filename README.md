@@ -40,7 +40,24 @@ cp target/release/libvillain_fps.so target/release/villain_fps.so
 
 ---
 
-## Install — Windows (VODKA / LARP / GIMZZY based, `larp-villain`)
+## Install — Windows Plugin (drop-in `villain_fps.dll` for VODKA / LARP / GIMZZY — no `.exe` replacement)
+
+1. Download **`Villain-FPS-v1.1.0-VODKA-LARP-plugin-windows-x64.zip`**.
+2. Copy **`villain_fps.dll`** directly into your existing VODKA / LARP / GIMZZY **`mods\`** folder (beside `vodka.exe` or `larp.exe`). Do **not** replace any `.exe`.
+3. Launch the game normally. `villain_fps.dll` creates **`villain_fps.ini`** and **`fp-drivecam.ini`** beside it in `mods\` on first run (live-reloaded every second; log in `mods\villain_fps.log`).
+4. Includes First Person (`first_person = true`, automatically skipped if your launcher already enables `LARP_FIRST_PERSON=1`), Speedometer (DX12 overlay), Manual 6 gearbox + clutch (`XInputGetState`), `fp-drivecam` v0.5.2, and 4-camera Gameplay FOV.
+
+### Building `villain_fps.dll` from source (cross-compiling on Linux)
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+# output: target/x86_64-pc-windows-gnu/release/villain_fps.dll
+```
+
+---
+
+## Install — Windows Standalone Package (`larp-villain`)
 
 The Windows build is a complete package, not a file to drop into VODKA's or GIMZZY's folder (VODKA's launcher starts `vodka.exe`, and its shader set differs from this build's).
 

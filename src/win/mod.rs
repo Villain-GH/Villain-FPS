@@ -1,0 +1,246 @@
+//! Windows drop-in DLL host for Villain-FPS (`villain_fps.dll` in VODKA/LARP/GIMZZY `mods/`).
+//!
+//! Loads via `LoadLibraryW` from the launcher's `mods/` folder without replacing `vodka.exe` or
+//! `larp.exe`. Provides the same `pengvin_mod::Host` / `Install` surface to `manual_gearbox`,
+//! `drivecam`, `fov`, and `speedometer`, plus First Person (4th View step).
+
+#[cfg(windows)]
+pub mod d3d12_overlay;
+#[cfg(windows)]
+pub mod ffi;
+#[cfg(windows)]
+pub mod first_person;
+#[cfg(windows)]
+pub mod hook;
+#[cfg(windows)]
+pub mod iat;
+#[cfg(windows)]
+pub mod pad;
+#[cfg(any(windows, test))]
+pub mod raster;
+
+#[cfg(windows)]
+mod runtime {
+    use std::ffi::c_void;
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::ptr::{null, null_mut};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use pengvin_mod::hud::Panel;
+    use pengvin_mod::{Host, Hook, Install};
+
+    use super::{d3d12_overlay, ffi, first_person, hook, pad};
+    use crate::config::IniWatcher;
+
+    static DLL_MODULE: AtomicUsize = AtomicUsize::new(0);
+    static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+    // game_scarlett_master.exe 1.0.2.1 fingerprint: manual_gearbox::UPDATE prologue + drivecam call opcode.
+    const GAME_CHECK_RVA: usize = 0x0519_9c60;
+    const GAME_CHECK_BYTES: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+
+    fn init_log(dir: &PathBuf) {
+        let path = dir.join("villain_fps.log");
+        if let Ok(f) = OpenOptions::new().create(true).write(true).truncate(true).open(path) {
+            if let Ok(mut g) = LOG_FILE.lock() {
+                *g = Some(f);
+            }
+        }
+    }
+
+    unsafe extern "C" fn host_log(_ctx: usize, ptr: *const u8, len: usize) {
+        if ptr.is_null() || len == 0 {
+            return;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+        if let Ok(mut g) = LOG_FILE.lock() {
+            if let Some(f) = g.as_mut() {
+                let _ = f.write_all(bytes);
+                let _ = f.write_all(b"\n");
+                let _ = f.flush();
+            }
+        }
+    }
+
+    unsafe extern "C" fn host_read(addr: usize, out: *mut u8, len: usize) -> bool {
+        if addr < 0x10000 || out.is_null() || len == 0 {
+            return false;
+        }
+        let mut read = 0usize;
+        unsafe {
+            ffi::ReadProcessMemory(
+                ffi::GetCurrentProcess(),
+                addr as *const c_void,
+                out.cast::<c_void>(),
+                len,
+                &mut read,
+            ) != 0
+                && read == len
+        }
+    }
+
+    unsafe extern "C" fn host_show(_ctx: usize, _panel: *const Panel) {}
+
+    unsafe extern "C" fn stage_noop(
+        _ctx: *mut c_void,
+        _addr: usize,
+        _exp: *const u8,
+        _len: usize,
+        _new: *const u8,
+        _hook: *const Hook,
+    ) -> bool {
+        false
+    }
+
+    fn dll_dir() -> PathBuf {
+        let hmod = DLL_MODULE.load(Ordering::Acquire) as *mut c_void;
+        let mut buf = [0u16; 512];
+        let n = unsafe { ffi::GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n > 0 && n < buf.len() {
+            let s = String::from_utf16_lossy(&buf[..n]);
+            if let Some(parent) = PathBuf::from(s).parent() {
+                return parent.to_path_buf();
+            }
+        }
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    }
+
+    unsafe fn is_game_image(base: usize) -> bool {
+        let mut hdr = [0u8; 0x200];
+        if !unsafe { host_read(base, hdr.as_mut_ptr(), hdr.len()) } {
+            return false;
+        }
+        if hdr[0] != b'M' || hdr[1] != b'Z' {
+            return false;
+        }
+        let pe = u32::from_le_bytes([hdr[0x3c], hdr[0x3d], hdr[0x3e], hdr[0x3f]]) as usize;
+        if pe + 4 > hdr.len() || &hdr[pe..pe + 4] != b"PE\0\0" {
+            return false;
+        }
+        let mut sig = [0u8; 8];
+        if !unsafe { host_read(base + GAME_CHECK_RVA, sig.as_mut_ptr(), sig.len()) } {
+            return false;
+        }
+        sig == GAME_CHECK_BYTES
+    }
+
+    unsafe fn find_game() -> Option<usize> {
+        let mut addr = 0x10000usize;
+        let mut info: ffi::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let info_len = size_of::<ffi::MEMORY_BASIC_INFORMATION>();
+        while addr < 0x7FFF_FFFF_0000 {
+            if unsafe { ffi::VirtualQuery(addr as *const c_void, &mut info, info_len) } == 0 {
+                break;
+            }
+            let base = info.base_address as usize;
+            let size = info.region_size;
+            if info.state == ffi::MEM_COMMIT
+                && (info.protect & (ffi::PAGE_NOACCESS | ffi::PAGE_GUARD)) == 0
+                && size >= 0x1000
+                && unsafe { is_game_image(base) }
+            {
+                return Some(base);
+            }
+            let next = base.saturating_add(size);
+            if next <= addr {
+                break;
+            }
+            addr = next;
+        }
+        None
+    }
+
+    unsafe extern "system" fn worker_main(_param: *mut c_void) -> u32 {
+        let _ = std::panic::catch_unwind(|| unsafe { run_worker() });
+        0
+    }
+
+    unsafe fn run_worker() {
+        let mod_dir = dll_dir();
+        init_log(&mod_dir);
+
+        // Register early Host (base=0) so crate::log works during startup.
+        let early_host = unsafe { Host::new(0, 0, 0, 0, host_read, host_log, host_show) };
+        let _ = crate::HOST.set(early_host);
+
+        let ini_path = mod_dir.join("villain_fps.ini");
+        let mut watcher = IniWatcher::new(ini_path.clone());
+        crate::apply_all(&watcher.current, true);
+        first_person::set_enabled(watcher.current.first_person);
+
+        // Hook XInputGetState and DXGI immediately so we catch swapchain creation.
+        let host_base = unsafe { ffi::GetModuleHandleW(null()) } as usize;
+        let pad_hooks = if host_base != 0 {
+            unsafe { pad::install(host_base) }
+        } else {
+            0
+        };
+        let dxgi_ok = if host_base != 0 {
+            unsafe { d3d12_overlay::install(host_base, 0) }
+        } else {
+            false
+        };
+        crate::log(&format!(
+            "villain-fps v1.1.0 (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
+            mod_dir.display()
+        ));
+
+        // Wait up to 60s for LARP/VODKA to map game_scarlett_master.exe 1.0.2.1.
+        let mut game_base = 0usize;
+        for _ in 0..600 {
+            if let Some(b) = unsafe { find_game() } {
+                game_base = b;
+                break;
+            }
+            unsafe { ffi::Sleep(100) };
+        }
+        if game_base == 0 {
+            crate::log("villain-fps: game_scarlett_master.exe 1.0.2.1 not found within 60s; hooks inactive");
+            return;
+        }
+        crate::log(&format!("villain-fps: game found at {game_base:#x}"));
+        d3d12_overlay::set_game_base(game_base);
+
+        let mut install = unsafe { Install::with_ex(null_mut(), stage_noop, hook::stage_ex) };
+        let fp = first_person::install(game_base);
+        let mg = crate::manual_gearbox::install(game_base, &mut install);
+        let dc = crate::drivecam::install(game_base, &mut install, mod_dir);
+        let fovs = crate::fov::install(game_base);
+        crate::log(&format!(
+            "villain-fps v1.1.0 loaded (ini={}, first_person={fp}, manual6={mg}, drivecam={dc}, fov={fovs}/3)",
+            ini_path.display()
+        ));
+
+        // Live-reload villain_fps.ini every second.
+        loop {
+            unsafe { ffi::Sleep(1000) };
+            if watcher.reload(false) {
+                crate::apply_all(&watcher.current, false);
+                first_person::set_enabled(watcher.current.first_person);
+                crate::log(&format!("villain-fps: reloaded {}", watcher.path().display()));
+            }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn DllMain(
+        module: *mut c_void,
+        reason: u32,
+        _reserved: *mut c_void,
+    ) -> i32 {
+        if reason == ffi::DLL_PROCESS_ATTACH {
+            DLL_MODULE.store(module as usize, Ordering::Release);
+            unsafe {
+                ffi::DisableThreadLibraryCalls(module);
+                let h = ffi::CreateThread(null_mut(), 0, worker_main, null_mut(), 0, null_mut());
+                if !h.is_null() {
+                    ffi::CloseHandle(h);
+                }
+            }
+        }
+        1
+    }
+}

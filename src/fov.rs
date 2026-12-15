@@ -273,15 +273,38 @@ unsafe fn patch_vtable_slot_chain(
         return false;
     }
     orig_store.store(cur, Ordering::SeqCst);
-    let page = slot_addr & !0xfff;
-    let ok = unsafe { libc::mprotect(page as *mut libc::c_void, 0x1000, libc::PROT_READ | libc::PROT_WRITE) };
-    if ok != 0 {
-        orig_store.store(0, Ordering::Release);
-        crate::log(&format!("fov: {name}: mprotect RW failed at {slot_addr:#x}"));
-        return false;
+    #[cfg(unix)]
+    {
+        let page = slot_addr & !0xfff;
+        let ok = unsafe {
+            libc::mprotect(
+                page as *mut libc::c_void,
+                0x1000,
+                libc::PROT_READ | libc::PROT_WRITE,
+            )
+        };
+        if ok != 0 {
+            orig_store.store(0, Ordering::Release);
+            crate::log(&format!("fov: {name}: mprotect RW failed at {slot_addr:#x}"));
+            return false;
+        }
+        unsafe { std::ptr::write_volatile(slot_addr as *mut usize, new_fn) };
+        let _ = unsafe { libc::mprotect(page as *mut libc::c_void, 0x1000, libc::PROT_READ) };
     }
-    unsafe { std::ptr::write_volatile(slot_addr as *mut usize, new_fn) };
-    let _ = unsafe { libc::mprotect(page as *mut libc::c_void, 0x1000, libc::PROT_READ) };
+    #[cfg(windows)]
+    {
+        let Some(old) = (unsafe { crate::win::ffi::make_rw(slot_addr, size_of::<usize>()) }) else {
+            orig_store.store(0, Ordering::Release);
+            crate::log(&format!(
+                "fov: {name}: VirtualProtect RW failed at {slot_addr:#x}"
+            ));
+            return false;
+        };
+        unsafe {
+            std::ptr::write_volatile(slot_addr as *mut usize, new_fn);
+            crate::win::ffi::restore_protect(slot_addr, size_of::<usize>(), old);
+        }
+    }
     true
 }
 

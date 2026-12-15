@@ -15,19 +15,32 @@ mod drivecam;
 mod fov;
 mod manual_gearbox;
 mod speedometer;
+#[cfg(any(windows, test))]
+mod win;
 
+#[cfg(unix)]
 use std::ffi::{CStr, c_char};
+#[cfg(unix)]
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+#[cfg(unix)]
+use std::sync::Mutex;
+use std::sync::OnceLock;
+#[cfg(unix)]
 use std::time::Instant;
 
+#[cfg(unix)]
 use pengvin_mod::hud::Overlay;
+#[cfg(unix)]
 use pengvin_mod::session::{Listeners, Pad, Session};
-use pengvin_mod::{Host, Install};
+use pengvin_mod::Host;
+#[cfg(unix)]
+use pengvin_mod::Install;
 
+#[cfg(unix)]
 use crate::config::IniWatcher;
 
-static HOST: OnceLock<Host> = OnceLock::new();
+pub(crate) static HOST: OnceLock<Host> = OnceLock::new();
+#[cfg(unix)]
 static INI: OnceLock<Mutex<IniWatcher>> = OnceLock::new();
 
 pub(crate) fn log(msg: &str) {
@@ -43,13 +56,14 @@ pub(crate) fn read_mem<T: Copy>(addr: usize) -> Option<T> {
     host.read(addr, slice).then(|| unsafe { out.assume_init() })
 }
 
-fn apply_all(cfg: &config::Config, initial: bool) {
+pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     speedometer::apply_config(cfg);
     manual_gearbox::apply_config(cfg, initial);
     drivecam::set_enabled(cfg.drivecam_enabled);
     fov::apply_config(cfg);
 }
 
+#[cfg(unix)]
 extern "C" fn on_reload() {
     let Some(lock) = INI.get() else { return };
     if let Ok(mut watcher) = lock.try_lock()
@@ -63,6 +77,7 @@ extern "C" fn on_reload() {
     }
 }
 
+#[cfg(unix)]
 extern "C" fn on_gamepad_mut(_slot: u32, connected: bool, pad: &mut Pad) -> u32 {
     if !connected {
         return 0;
@@ -76,11 +91,13 @@ extern "C" fn on_gamepad_mut(_slot: u32, connected: bool, pad: &mut Pad) -> u32 
     0
 }
 
+#[cfg(unix)]
 extern "C" fn on_overlay(ov: &Overlay) {
     let Some(host) = HOST.get() else { return };
     speedometer::draw(ov, host.base);
 }
 
+#[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pengvin_mod_v2(
     session: &Session,

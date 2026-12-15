@@ -33,6 +33,8 @@ pub struct Config {
     pub manual_down: u32,
     pub manual_clutch: u32,
 
+    pub first_person: bool,
+
     pub drivecam_enabled: bool,
 
     pub fov_enabled: bool,
@@ -55,6 +57,8 @@ impl Default for Config {
             manual_up: pad::B,
             manual_down: pad::X,
             manual_clutch: pad::LB,
+
+            first_person: true,
 
             drivecam_enabled: true,
 
@@ -93,6 +97,9 @@ impl Config {
             "manual_up = B\n",
             "manual_down = X\n",
             "manual_clutch = LB\n",
+            "\n",
+            "# --- First Person (View's 4th step, Windows VODKA/LARP/GIMZZY) ---\n",
+            "first_person = true\n",
             "\n",
             "# --- First-Person Driving Camera (fp-drivecam v0.5.2 by Stygia) ---\n",
             "# Fine-tune all camera physics in fp-drivecam.ini beside villain_fps.so.\n",
@@ -172,6 +179,11 @@ impl Config {
                         cfg.manual_clutch = 0;
                     } else if let Some(b) = pad::named(val) {
                         cfg.manual_clutch = b;
+                    }
+                }
+                "first_person" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.first_person = b;
                     }
                 }
                 "drivecam_enabled" => {
