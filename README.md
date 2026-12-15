@@ -4,11 +4,11 @@
 
 <p align="center"><img src="docs/speedometer-dial.png" alt="The speedometer dial: gear, MAN/AUTO, MPH, NOS and fuel bars" width="320"></p>
 
-First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-camera gameplay FOV for GTA VI (build 1.0.2.1), supporting **both PengVIn (Linux Vulkan)** and **VODKA / LARP / GIMZZY (`larp-villain`, Windows & Proton DX12)**.
+First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-camera gameplay FOV for GTA VI (build 1.0.2.1), supporting **Windows (VODKA / LARP / GIMZZY drop-in `villain_fps.dll`)** and **Linux (PengVIn drop-in `villain_fps.so`, or Proton VODKA/LARP)**.
 
 ## What is included
 
-- **First Person (View's 4th step)** — built into both PengVIn (`title.first_person = true`) and `larp-villain` (`LARP_FIRST_PERSON=1`).
+- **First Person (View's 4th step)** — press View / `V` to cycle into first person on foot and in vehicles (`first_person = true` in `villain_fps.ini`; skips cleanly if your launcher already enables it).
 - **Speedometer** — round dial (RPM/speed arc, redline, ticks, eased needle, center gear ring, `MAN`/`AUTO`, MPH or KM/H, curved NOS & Fuel/Charge bars) or compact `man6` box layout.
 - **Manual 6 Gearbox with Clutch** (by jackonick, up to `b81bb19`) — press `B + X` together in a vehicle to toggle manual/auto, tap `B` / `X` to shift up/down with over-rev protection, hold `LB` for clutch.
 - **First-Person Driving Camera (`fp-drivecam` v0.5.2 by Stygia, `622aef9`)** — braking/accel/cornering/bump/impact head dynamics, bike/quad/boat/aircraft horizon leveling, wheelie side-peek, gear-shift head response, and dynamic speed/accel/braking FOV (`fp-drivecam.ini`, live-reloaded).
@@ -21,35 +21,39 @@ First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-came
 
 ---
 
-## Install — PengVIn (drop-in native `.so` mod)
+## Install — Windows (VODKA / LARP / GIMZZY drop-in plugin, no `.exe` replacement)
 
-Simple drop-in install:
+1. Download **`Villain-FPS-v1.1.0-VODKA-LARP-plugin-windows-x64.zip`** (or bare **`villain_fps.dll`**) from [Releases](https://github.com/Villain-GH/Villain-FPS/releases/latest).
+2. Open your VODKA / LARP / GIMZZY **`mods\`** folder (beside `vodka.exe` or `larp.exe`, or click **Mods -> Open folder** in the VODKA launcher).
+3. Copy **`villain_fps.dll`** into `mods\`. Do **not** replace `vodka.exe` or `larp.exe`.
+4. Launch the game normally. On first run, `villain_fps.dll` creates **`villain_fps.ini`**, **`fp-drivecam.ini`**, and **`villain_fps.log`** in `mods\`.
+5. Edit `mods\villain_fps.ini` or `mods\fp-drivecam.ini` in any text editor and save — changes apply **live in-game every second** (no restart needed).
 
-1. Copy **`villain_fps.so`** into your PengVIn `mods/` folder (either `<pengvin>/mods/` or the folder set in PengVIn `title.mods`).
-2. Launch the game. PengVIn loads `villain_fps.so` automatically and creates **`villain_fps.ini`** and **`fp-drivecam.ini`** beside it on first run.
-3. Edit `villain_fps.ini` in any text editor and save — changes apply **live in-game every second** (no restart, no F10 menu).
-
-> **Note on PengVIn's built-in Pause Menu FOV:** All 4 FOV rows in `villain_fps.ini` default to `default` (untouched), so PengVIn's built-in Pause Menu FOV sliders work normally out of the box. Setting a number (`60`–`130`) in `villain_fps.ini` overrides that camera live.
-
-### Building `villain_fps.so` from source
-
-```bash
-cargo build --release
-cp target/release/libvillain_fps.so target/release/villain_fps.so
-```
+> **Note:** On VODKA / LARP / GIMZZY, `villain_fps.dll` is a standalone 552 KB DLL (standard Windows system DLLs only, no extra runtime files). If your launcher already has First Person turned on (`LARP_FIRST_PERSON=1`), `villain_fps.dll` detects it and skips cleanly.
 
 ---
 
-## Install — Windows Plugin (drop-in `villain_fps.dll` for VODKA / LARP / GIMZZY — no `.exe` replacement)
+## Install — Linux (PengVIn drop-in native `.so` mod)
 
-1. Download **`Villain-FPS-v1.1.0-VODKA-LARP-plugin-windows-x64.zip`**.
-2. Copy **`villain_fps.dll`** directly into your existing VODKA / LARP / GIMZZY **`mods\`** folder (beside `vodka.exe` or `larp.exe`). Do **not** replace any `.exe`.
-3. Launch the game normally. `villain_fps.dll` creates **`villain_fps.ini`** and **`fp-drivecam.ini`** beside it in `mods\` on first run (live-reloaded every second; log in `mods\villain_fps.log`).
-4. Includes First Person (`first_person = true`, automatically skipped if your launcher already enables `LARP_FIRST_PERSON=1`), Speedometer (DX12 overlay), Manual 6 gearbox + clutch (`XInputGetState`), `fp-drivecam` v0.5.2, and 4-camera Gameplay FOV.
+1. Download **`Villain-FPS-v1.1.0-PengVIn-linux-x64.tar.gz`** (or bare **`villain_fps.so`**) from [Releases](https://github.com/Villain-GH/Villain-FPS/releases/latest).
+2. Copy **`villain_fps.so`** into your PengVIn `mods/` folder (`<pengvin>/mods/` or the path set in `title.mods` in `config.toml`).
+3. Launch the game. PengVIn loads `villain_fps.so` automatically and creates **`villain_fps.ini`** and **`fp-drivecam.ini`** beside it on first run.
+4. Edit `villain_fps.ini` or `fp-drivecam.ini` in any text editor and save — changes apply **live in-game every second** (no restart, no F10 menu).
 
-### Building `villain_fps.dll` from source (cross-compiling on Linux)
+> **Note on PengVIn's built-in Pause Menu FOV:** All 4 FOV rows in `villain_fps.ini` default to `default` (untouched), so PengVIn's built-in Pause Menu FOV sliders work normally out of the box. Setting a number (`60`–`130`) in `villain_fps.ini` overrides that camera live.
+>
+> **Linux under Proton (VODKA / LARP):** If you run Windows VODKA/LARP through Proton instead of PengVIn, drop **`villain_fps.dll`** into your VODKA/LARP `mods/` folder — the same Windows plugin works under Proton.
+
+---
+
+## Building from source
 
 ```bash
+# Linux (PengVIn native .so)
+cargo build --release
+cp target/release/libvillain_fps.so target/release/villain_fps.so
+
+# Windows (VODKA / LARP / GIMZZY drop-in .dll, cross-compiled on Linux with mingw-w64)
 rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 # output: target/x86_64-pc-windows-gnu/release/villain_fps.dll
@@ -57,7 +61,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 ---
 
-## Install — Windows Standalone Package (`larp-villain`)
+## Install — Standalone Windows / Proton Package (v1.0.1 `larp-villain`)
 
 The Windows build is a complete package, not a file to drop into VODKA's or GIMZZY's folder (VODKA's launcher starts `vodka.exe`, and its shader set differs from this build's).
 
