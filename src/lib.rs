@@ -1,0 +1,170 @@
+//! Villain-FPS: Drop-in PengVIn native mod (`villain_fps.so`).
+//!
+//! Combines:
+//! - Speedometer (round dial with RPM/speed scale, gear, MAN/AUTO, curved NOS & Fuel/Charge bars,
+//!   or compact `man6` box layout)
+//! - Manual 6 gearbox with clutch (jackonick/Manual-6, `b81bb19`)
+//! - First-person driving camera dynamics (Stygia/fp-drivecam v0.5.2, `622aef9`)
+//! - 4-camera Gameplay FOV override (`villain_fps.ini`, live-reloaded every second)
+//!
+//! Drop `villain_fps.so` into PengVIn's `mods/` folder. `villain_fps.ini` and `fp-drivecam.ini`
+//! are created automatically beside it on first launch.
+
+mod config;
+mod drivecam;
+mod fov;
+mod manual_gearbox;
+mod speedometer;
+
+use std::ffi::{CStr, c_char};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use pengvin_mod::hud::Overlay;
+use pengvin_mod::session::{Listeners, Pad, Session};
+use pengvin_mod::{Host, Install};
+
+use crate::config::IniWatcher;
+
+static HOST: OnceLock<Host> = OnceLock::new();
+static INI: OnceLock<Mutex<IniWatcher>> = OnceLock::new();
+
+pub(crate) fn log(msg: &str) {
+    if let Some(host) = HOST.get() {
+        host.log(msg);
+    }
+}
+
+pub(crate) fn read_mem<T: Copy>(addr: usize) -> Option<T> {
+    let host = HOST.get()?;
+    let mut out = std::mem::MaybeUninit::<T>::uninit();
+    let slice = unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), size_of::<T>()) };
+    host.read(addr, slice).then(|| unsafe { out.assume_init() })
+}
+
+fn apply_all(cfg: &config::Config, initial: bool) {
+    speedometer::apply_config(cfg);
+    manual_gearbox::apply_config(cfg, initial);
+    drivecam::set_enabled(cfg.drivecam_enabled);
+    fov::apply_config(cfg);
+}
+
+extern "C" fn on_reload() {
+    let Some(lock) = INI.get() else { return };
+    if let Ok(mut watcher) = lock.try_lock()
+        && watcher.reload(false)
+    {
+        apply_all(&watcher.current, false);
+        log(&format!(
+            "villain-fps: reloaded {}",
+            watcher.path().display()
+        ));
+    }
+}
+
+extern "C" fn on_gamepad_mut(_slot: u32, connected: bool, pad: &mut Pad) -> u32 {
+    if !connected {
+        return 0;
+    }
+    pad.buttons = manual_gearbox::filter_pad(
+        pad.buttons,
+        pad.left_trigger,
+        pad.right_trigger,
+        Instant::now(),
+    );
+    0
+}
+
+extern "C" fn on_overlay(ov: &Overlay) {
+    let Some(host) = HOST.get() else { return };
+    speedometer::draw(ov, host.base);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pengvin_mod_v2(
+    session: &Session,
+    ini_path: *const c_char,
+    install: &mut Install,
+    listeners: &mut Listeners,
+) -> bool {
+    let _ = HOST.set(session.host);
+    let ini = if ini_path.is_null() {
+        PathBuf::from("villain_fps.ini")
+    } else {
+        let s = unsafe { CStr::from_ptr(ini_path) }.to_string_lossy();
+        PathBuf::from(s.into_owned())
+    };
+    let mod_dir = ini
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let watcher = IniWatcher::new(ini.clone());
+    apply_all(&watcher.current, true);
+    let _ = INI.set(Mutex::new(watcher));
+
+    let base = session.host.base;
+    let mg = manual_gearbox::install(base, install);
+    let dc = drivecam::install(base, install, mod_dir);
+    let fovs = fov::install(base);
+
+    listeners.input.reload = Some(on_reload);
+    listeners.gamepad_mut = Some(on_gamepad_mut);
+    listeners.overlay = Some(on_overlay);
+
+    log(&format!(
+        "villain-fps v1.0.0 loaded (ini={}, manual6={}, drivecam={}, fov={}/3)",
+        ini.display(),
+        mg,
+        dc,
+        fovs
+    ));
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::config::{Config, SpeedoLayout, SpeedoUnits};
+    use super::fov;
+
+    #[test]
+    fn default_ini_parses_to_defaults() {
+        assert_eq!(Config::parse(Config::default_ini()), Config::default());
+    }
+
+    #[test]
+    fn custom_ini_parses_all_sections() {
+        let text = "\
+            speedometer = kmh\n\
+            speedometer_layout = man6\n\
+            speedometer_scale = 1.4\n\
+            speedometer_demo = true\n\
+            manual_start_on = true\n\
+            manual_up = RB\n\
+            manual_down = LB\n\
+            manual_clutch = off\n\
+            drivecam_enabled = false\n\
+            third_person_foot = 90\n\
+            first_person_vehicle = 108deg\n";
+        let cfg = Config::parse(text);
+        assert_eq!(cfg.speedometer, SpeedoUnits::Kmh);
+        assert_eq!(cfg.speedometer_layout, SpeedoLayout::Man6);
+        assert!((cfg.speedometer_scale - 1.4).abs() < 1e-4);
+        assert!(cfg.speedometer_demo);
+        assert!(cfg.manual_start_on);
+        assert_eq!(cfg.manual_clutch, 0);
+        assert!(!cfg.drivecam_enabled);
+        assert_eq!(cfg.third_person_foot, 90.0);
+        assert_eq!(cfg.first_person_vehicle, 108.0);
+        assert_eq!(cfg.first_person_foot, 0.0);
+    }
+
+    #[test]
+    fn fov_remap_preserves_default_and_maps_hipfire() {
+        assert_eq!(fov::remap(49.55, 49.55, 0.0), None);
+        let out = fov::remap(49.55, 49.55, 95.0).unwrap();
+        let expected = fov::hfov_to_vfov(95.0);
+        assert!((out - expected).abs() < 0.02);
+    }
+}

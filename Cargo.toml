@@ -1,0 +1,19 @@
+[package]
+name = "villain-fps"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Villain-FPS: Speedometer, Manual 6 gearbox with clutch, fp-drivecam v0.5.2, and 4-camera Gameplay FOV drop-in mod for PengVIn"
+
+[lib]
+name = "villain_fps"
+crate-type = ["cdylib"]
+
+[dependencies]
+pengvin-mod = { path = "vendor/pengvin-mod" }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "symbols"

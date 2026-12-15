@@ -1,0 +1,302 @@
+//! Live-reloading `villain_fps.ini` configuration for Villain-FPS on PengVIn.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::fov::{MAX_DEG, MIN_DEG};
+use crate::manual_gearbox::pad;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedoUnits {
+    Off,
+    Mph,
+    Kmh,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedoLayout {
+    Dial,
+    Man6,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Config {
+    pub speedometer: SpeedoUnits,
+    pub speedometer_layout: SpeedoLayout,
+    pub speedometer_scale: f32,
+    pub speedometer_demo: bool,
+
+    pub manual_enabled: bool,
+    pub manual_start_on: bool,
+    pub manual_up: u32,
+    pub manual_down: u32,
+    pub manual_clutch: u32,
+
+    pub drivecam_enabled: bool,
+
+    pub fov_enabled: bool,
+    pub third_person_foot: f32,
+    pub third_person_vehicle: f32,
+    pub first_person_foot: f32,
+    pub first_person_vehicle: f32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            speedometer: SpeedoUnits::Mph,
+            speedometer_layout: SpeedoLayout::Dial,
+            speedometer_scale: 1.0,
+            speedometer_demo: false,
+
+            manual_enabled: true,
+            manual_start_on: false,
+            manual_up: pad::B,
+            manual_down: pad::X,
+            manual_clutch: pad::LB,
+
+            drivecam_enabled: true,
+
+            fov_enabled: true,
+            third_person_foot: 0.0,
+            third_person_vehicle: 0.0,
+            first_person_foot: 0.0,
+            first_person_vehicle: 0.0,
+        }
+    }
+}
+
+impl Config {
+    pub fn default_ini() -> &'static str {
+        concat!(
+            "# Villain-FPS configuration for PengVIn (edits reload live in-game every second)\n",
+            "# Bundle: Speedometer (round dial / man6 box), Manual 6 gearbox with clutch,\n",
+            "#         fp-drivecam v0.5.2 (Stygia), and 4-camera Gameplay FOV.\n",
+            "# Note: PengVIn already provides First Person (View's 4th step) built-in.\n",
+            "\n",
+            "# --- Speedometer ---\n",
+            "# units: mph | kmh | off\n",
+            "speedometer = mph\n",
+            "# layout: dial (round rev/speed dial + curved NOS/fuel bars) | man6 (compact box)\n",
+            "speedometer_layout = dial\n",
+            "# scale: HUD size multiplier (0.5 to 2.5)\n",
+            "speedometer_scale = 1.0\n",
+            "# demo: show speedometer on foot with sample values (true | false)\n",
+            "speedometer_demo = false\n",
+            "\n",
+            "# --- Manual 6 Gearbox (by jackonick) ---\n",
+            "# Press manual_up + manual_down together in a vehicle to toggle manual/auto.\n",
+            "# Button names: A B X Y LB RB LS RS UP DOWN LEFT RIGHT VIEW (clutch: or off)\n",
+            "manual_enabled = true\n",
+            "manual_start_on = false\n",
+            "manual_up = B\n",
+            "manual_down = X\n",
+            "manual_clutch = LB\n",
+            "\n",
+            "# --- First-Person Driving Camera (fp-drivecam v0.5.2 by Stygia) ---\n",
+            "# Fine-tune all camera physics in fp-drivecam.ini beside villain_fps.so.\n",
+            "drivecam_enabled = true\n",
+            "\n",
+            "# --- Gameplay Camera FOV (horizontal degrees at 16:9) ---\n",
+            "# Values:\n",
+            "#   default (or 0) = leave untouched (uses game default or PengVIn Pause Menu FOV)\n",
+            "#   60 to 130      = custom horizontal FOV (aiming, scopes, sprint & drivecam speed FOV scale proportionally)\n",
+            "#\n",
+            "# Suggested values:\n",
+            "#   Game default:    ~79 (third person on foot), ~84 (first person)\n",
+            "#   Comfortable:     85 - 95  (third person),  90 - 105 (first person)\n",
+            "#   Wide / PC feel:  95 - 105 (third person), 100 - 115 (first person)\n",
+            "#   Ultrawide / max: 110 - 130\n",
+            "fov_enabled = true\n",
+            "third_person_foot = default\n",
+            "third_person_vehicle = default\n",
+            "first_person_foot = default\n",
+            "first_person_vehicle = default\n",
+        )
+    }
+
+    pub fn parse(text: &str) -> Self {
+        let mut cfg = Self::default();
+        for raw in text.lines() {
+            let Some((key, val)) = ini_key_val(raw) else {
+                continue;
+            };
+            match key.to_ascii_lowercase().as_str() {
+                "speedometer" => match val.to_ascii_lowercase().as_str() {
+                    "mph" | "1" | "on" | "true" => cfg.speedometer = SpeedoUnits::Mph,
+                    "kmh" | "km/h" | "kph" => cfg.speedometer = SpeedoUnits::Kmh,
+                    "off" | "0" | "false" | "none" => cfg.speedometer = SpeedoUnits::Off,
+                    _ => {}
+                },
+                "speedometer_layout" => match val.to_ascii_lowercase().as_str() {
+                    "dial" => cfg.speedometer_layout = SpeedoLayout::Dial,
+                    "man6" | "box" => cfg.speedometer_layout = SpeedoLayout::Man6,
+                    _ => {}
+                },
+                "speedometer_scale" => {
+                    if let Ok(n) = val.parse::<f32>()
+                        && n.is_finite()
+                    {
+                        cfg.speedometer_scale = n.clamp(0.5, 2.5);
+                    }
+                }
+                "speedometer_demo" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.speedometer_demo = b;
+                    }
+                }
+                "manual_enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.manual_enabled = b;
+                    }
+                }
+                "manual_start_on" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.manual_start_on = b;
+                    }
+                }
+                "manual_up" => {
+                    if let Some(b) = pad::named(val) {
+                        cfg.manual_up = b;
+                    }
+                }
+                "manual_down" => {
+                    if let Some(b) = pad::named(val) {
+                        cfg.manual_down = b;
+                    }
+                }
+                "manual_clutch" => {
+                    let lo = val.to_ascii_lowercase();
+                    if matches!(lo.as_str(), "0" | "off" | "none" | "false") {
+                        cfg.manual_clutch = 0;
+                    } else if let Some(b) = pad::named(val) {
+                        cfg.manual_clutch = b;
+                    }
+                }
+                "drivecam_enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.drivecam_enabled = b;
+                    }
+                }
+                "fov_enabled" | "enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.fov_enabled = b;
+                    }
+                }
+                "third_person_foot" | "fov_third_person_foot" => {
+                    if let Some(v) = parse_fov_value(val) {
+                        cfg.third_person_foot = v;
+                    }
+                }
+                "third_person_vehicle" | "fov_third_person_vehicle" => {
+                    if let Some(v) = parse_fov_value(val) {
+                        cfg.third_person_vehicle = v;
+                    }
+                }
+                "first_person_foot" | "fov_first_person_foot" => {
+                    if let Some(v) = parse_fov_value(val) {
+                        cfg.first_person_foot = v;
+                    }
+                }
+                "first_person_vehicle" | "fov_first_person_vehicle" => {
+                    if let Some(v) = parse_fov_value(val) {
+                        cfg.first_person_vehicle = v;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if cfg.manual_up == cfg.manual_down {
+            cfg.manual_up = pad::B;
+            cfg.manual_down = pad::X;
+        }
+        cfg
+    }
+}
+
+fn ini_key_val(raw: &str) -> Option<(&str, &str)> {
+    let line = raw
+        .trim_start_matches('\u{feff}')
+        .split(['#', ';'])
+        .next()?
+        .trim();
+    let (k, v) = line.split_once('=')?;
+    let key = k.trim();
+    (!key.is_empty()).then_some((key, v.trim()))
+}
+
+fn parse_bool(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_fov_value(raw: &str) -> Option<f32> {
+    let s = raw.trim().to_ascii_lowercase();
+    if matches!(s.as_str(), "default" | "game" | "off" | "none") {
+        return Some(0.0);
+    }
+    let cleaned = s
+        .trim_end_matches("degrees")
+        .trim_end_matches("deg")
+        .trim_end_matches('\u{b0}')
+        .trim();
+    let n: f32 = cleaned.parse().ok()?;
+    if !n.is_finite() || n < 0.0 {
+        return None;
+    }
+    if n == 0.0 {
+        Some(0.0)
+    } else {
+        Some(n.clamp(MIN_DEG, MAX_DEG))
+    }
+}
+
+pub struct IniWatcher {
+    path: PathBuf,
+    stamp: Option<(SystemTime, u64)>,
+    pub current: Config,
+}
+
+impl IniWatcher {
+    pub fn new(path: PathBuf) -> Self {
+        if !path.exists() {
+            let _ = fs::write(&path, Config::default_ini());
+        }
+        let mut w = Self {
+            path,
+            stamp: None,
+            current: Config::default(),
+        };
+        w.reload(true);
+        w
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn reload(&mut self, force: bool) -> bool {
+        let Ok(meta) = fs::metadata(&self.path) else {
+            return false;
+        };
+        let Ok(mtime) = meta.modified() else {
+            return false;
+        };
+        let stamp = (mtime, meta.len());
+        if !force && self.stamp == Some(stamp) {
+            return false;
+        }
+        if let Ok(text) = fs::read_to_string(&self.path) {
+            let parsed = Config::parse(&text);
+            let changed = force || parsed != self.current;
+            self.current = parsed;
+            self.stamp = Some(stamp);
+            return changed;
+        }
+        false
+    }
+}

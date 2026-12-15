@@ -1,0 +1,414 @@
+//! 4-camera gameplay FOV override for PengVIn (`villain_fps.ini`).
+//!
+//! Chains whatever pointer is currently in the 3 gameplay camera finalize vtable slots
+//! (so it coexists cleanly with PengVIn's built-in `gameplay_fov` Pause Menu hook).
+//! When a camera row is `default` (0), nothing is written so PengVIn's Pause Menu FOV
+//! or the title's stock FOV passes through untouched.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::config::Config;
+
+const VFOV_AT: usize = 0x70;
+const FP_FOV_MULT_AT: usize = 0x4464;
+const FP_ZOOM_X_AT: usize = 0x1B20;
+const MIN_VFOV: f32 = 1.0;
+const MAX_VFOV: f32 = 130.0;
+const HIP_MIN: f32 = 35.0;
+const HIP_MAX: f32 = 95.0;
+pub const THIRD_FOOT_STOCK_VFOV: f32 = 49.55;
+pub const MIN_DEG: f32 = 60.0;
+pub const MAX_DEG: f32 = 130.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cam {
+    ThirdFoot = 0,
+    ThirdVehicle = 1,
+    FirstFoot = 2,
+    FirstVehicle = 3,
+}
+
+pub fn hfov_to_vfov(hfov: f32) -> f32 {
+    ((hfov * 0.5).to_radians().tan() * (9.0 / 16.0))
+        .atan()
+        .to_degrees()
+        * 2.0
+}
+
+fn tan_half(v: f32) -> f32 {
+    (v * 0.5).to_radians().tan()
+}
+
+pub fn remap(vfov: f32, hip: f32, target_deg: f32) -> Option<f32> {
+    if !target_deg.is_finite()
+        || target_deg <= 0.0
+        || !vfov.is_finite()
+        || !(MIN_VFOV..=MAX_VFOV).contains(&vfov)
+    {
+        return None;
+    }
+    let hip = if hip.is_finite() && (MIN_VFOV..=MAX_VFOV).contains(&hip) {
+        hip
+    } else {
+        vfov
+    };
+    let target = hfov_to_vfov(target_deg.clamp(MIN_DEG, MAX_DEG));
+    let ratio = (tan_half(vfov) / tan_half(hip).max(1e-4)).clamp(1.0 / 16.0, 2.0);
+    Some(((tan_half(target) * ratio).atan().to_degrees() * 2.0).clamp(MIN_VFOV, MAX_VFOV))
+}
+
+fn route(routine: usize, in_vehicle: bool) -> Cam {
+    match (routine == 0, in_vehicle) {
+        (true, false) => Cam::FirstFoot,
+        (true, true) => Cam::FirstVehicle,
+        (false, false) => Cam::ThirdFoot,
+        (false, true) => Cam::ThirdVehicle,
+    }
+}
+
+fn first_person_unzoomed(mult: f32, zoom: f32, vfov: f32) -> bool {
+    mult.is_finite()
+        && (mult - 1.0).abs() < 0.03
+        && (!zoom.is_finite() || zoom >= 0.96)
+        && vfov >= HIP_MIN
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Dwell {
+    seed: Option<f32>,
+    run_v: f32,
+    run_since: f64,
+    last: f64,
+    seen: [(f32, f32); 4],
+}
+
+impl Dwell {
+    const SETTLE: f64 = 1.0;
+    const STILL: f32 = 0.05;
+    const SAME: f32 = 0.25;
+    const CAP: f32 = 120.0;
+
+    const fn new(seed: Option<f32>) -> Self {
+        Self {
+            seed,
+            run_v: f32::NAN,
+            run_since: 0.0,
+            last: 0.0,
+            seen: [(0.0, 0.0); 4],
+        }
+    }
+
+    fn observe(&mut self, v: f32, now: f64) {
+        let dt = (now - self.last).clamp(0.0, 0.25) as f32;
+        self.last = now;
+        if !v.is_finite() || (v - self.run_v).abs() > Self::STILL || self.run_v.is_nan() {
+            self.run_v = v;
+            self.run_since = now;
+            return;
+        }
+        if now - self.run_since < Self::SETTLE || !(HIP_MIN..=HIP_MAX).contains(&v) {
+            return;
+        }
+        if let Some(slot) = self
+            .seen
+            .iter_mut()
+            .find(|s| s.1 > 0.0 && (s.0 - v).abs() < Self::SAME)
+        {
+            slot.0 = v;
+            slot.1 = (slot.1 + dt).min(Self::CAP);
+        } else if let Some(slot) = self
+            .seen
+            .iter_mut()
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        {
+            *slot = (v, dt);
+        }
+    }
+
+    fn hip(&self) -> Option<f32> {
+        self.seen
+            .iter()
+            .filter(|s| s.1 >= Self::SETTLE as f32)
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|s| s.0)
+            .or(self.seed)
+    }
+}
+
+static ENABLED: AtomicBool = AtomicBool::new(true);
+static TARGET_DEG: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
+static ORIG: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+static FP_HIP: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+static TP_HIP: Mutex<[Dwell; 4]> = Mutex::new([
+    Dwell::new(Some(THIRD_FOOT_STOCK_VFOV)),
+    Dwell::new(None),
+    Dwell::new(Some(THIRD_FOOT_STOCK_VFOV)),
+    Dwell::new(None),
+]);
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+pub fn apply_config(cfg: &Config) {
+    ENABLED.store(cfg.fov_enabled, Ordering::Release);
+    TARGET_DEG[Cam::ThirdFoot as usize].store(cfg.third_person_foot.to_bits(), Ordering::Release);
+    TARGET_DEG[Cam::ThirdVehicle as usize]
+        .store(cfg.third_person_vehicle.to_bits(), Ordering::Release);
+    TARGET_DEG[Cam::FirstFoot as usize].store(cfg.first_person_foot.to_bits(), Ordering::Release);
+    TARGET_DEG[Cam::FirstVehicle as usize]
+        .store(cfg.first_person_vehicle.to_bits(), Ordering::Release);
+}
+
+fn current_target(cam: Cam) -> f32 {
+    if !ENABLED.load(Ordering::Acquire) {
+        return 0.0;
+    }
+    f32::from_bits(TARGET_DEG[cam as usize].load(Ordering::Acquire))
+}
+
+struct Routine {
+    name: &'static str,
+    vtable_rva: usize,
+    slot: usize,
+    rva: usize,
+    prologue: [u8; 9],
+}
+
+const ROUTINES: [Routine; 3] = [
+    Routine {
+        name: "first-person",
+        vtable_rva: 0x65b5f10,
+        slot: 25,
+        rva: 0x420c260,
+        prologue: [0x56, 0x53, 0x48, 0x81, 0xec, 0x98, 0x00, 0x00, 0x00],
+    },
+    Routine {
+        name: "third-person",
+        vtable_rva: 0x65b60b0,
+        slot: 32,
+        rva: 0x0fbcc20,
+        prologue: [0x56, 0x48, 0x81, 0xec, 0x90, 0x00, 0x00, 0x00, 0xc5],
+    },
+    Routine {
+        name: "third-person (derived)",
+        vtable_rva: 0x63d96d0,
+        slot: 32,
+        rva: 0x3222d50,
+        prologue: [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55],
+    },
+];
+
+#[inline(always)]
+unsafe fn after(i: usize, cam: usize) {
+    if cam < 0x10000 {
+        return;
+    }
+    let veh = IN_VEHICLE.load(Ordering::Relaxed);
+    let row = route(i, veh);
+    let target = current_target(row);
+    // Still observe hipfire even when target == 0 so enabling FOV live via INI is instant.
+    let p = (cam + VFOV_AT) as *mut f32;
+    let v = unsafe { p.read_volatile() };
+    if !v.is_finite() || !(MIN_VFOV..=MAX_VFOV).contains(&v) {
+        return;
+    }
+    let hip = if i == 0 {
+        let (mult, zoom) = unsafe {
+            (
+                ((cam + FP_FOV_MULT_AT) as *const f32).read_volatile(),
+                ((cam + FP_ZOOM_X_AT) as *const f32).read_volatile(),
+            )
+        };
+        let slot = &FP_HIP[usize::from(veh)];
+        let dynamic_active = veh && crate::drivecam::fov_scale_active();
+        if !dynamic_active && first_person_unzoomed(mult, zoom, v) {
+            slot.store(v.clamp(HIP_MIN, HIP_MAX).to_bits(), Ordering::Relaxed);
+        }
+        Some(f32::from_bits(slot.load(Ordering::Relaxed))).filter(|h| *h >= HIP_MIN)
+    } else {
+        let now = START.elapsed().as_secs_f64();
+        TP_HIP.try_lock().ok().and_then(|mut d| {
+            let dwell = &mut d[(i - 1) * 2 + usize::from(veh)];
+            dwell.observe(v, now);
+            dwell.hip()
+        })
+    };
+    if let Some(nv) = remap(v, hip.unwrap_or(v), target) {
+        unsafe { p.write_volatile(nv) };
+    }
+}
+
+type FinalizeFn = unsafe extern "win64" fn(usize, usize, usize, usize) -> u64;
+
+macro_rules! wrapper {
+    ($name:ident, $i:expr) => {
+        unsafe extern "win64" fn $name(cam: usize, a: usize, b: usize, c: usize) -> u64 {
+            let orig: FinalizeFn = unsafe { std::mem::transmute(ORIG[$i].load(Ordering::Acquire)) };
+            let r = unsafe { orig(cam, a, b, c) };
+            unsafe { after($i, cam) };
+            r
+        }
+    };
+}
+
+wrapper!(hk_fin0, 0);
+wrapper!(hk_fin1, 1);
+wrapper!(hk_fin2, 2);
+
+unsafe fn patch_vtable_slot_chain(
+    name: &str,
+    vt_addr: usize,
+    slot: usize,
+    new_fn: usize,
+    orig_store: &AtomicUsize,
+) -> bool {
+    let slot_addr = vt_addr + slot * size_of::<usize>();
+    let Some(cur) = crate::read_mem::<usize>(slot_addr) else {
+        crate::log(&format!("fov: {name}: unreadable vtable slot {slot_addr:#x}"));
+        return false;
+    };
+    if cur < 0x10000 {
+        crate::log(&format!("fov: {name}: invalid vtable target {cur:#x}"));
+        return false;
+    }
+    orig_store.store(cur, Ordering::SeqCst);
+    let page = slot_addr & !0xfff;
+    let ok = unsafe { libc::mprotect(page as *mut libc::c_void, 0x1000, libc::PROT_READ | libc::PROT_WRITE) };
+    if ok != 0 {
+        orig_store.store(0, Ordering::Release);
+        crate::log(&format!("fov: {name}: mprotect RW failed at {slot_addr:#x}"));
+        return false;
+    }
+    unsafe { std::ptr::write_volatile(slot_addr as *mut usize, new_fn) };
+    let _ = unsafe { libc::mprotect(page as *mut libc::c_void, 0x1000, libc::PROT_READ) };
+    true
+}
+
+mod context {
+    use super::*;
+
+    const LOCAL_PLAYER: usize = 0x0ab5_6e38;
+    const PED_COMP_STRIDE: usize = 0x0abb_eecc;
+    const PED_COMP_MAP: usize = 0x0abb_eed8;
+    const PED_COMP_POOLS: usize = 0x0abb_eee8;
+    const PED_COMP_VEH_ALT: usize = 0x46;
+    const PED_COMP_VEHICLE: usize = 0x47;
+    const PED_IN_VEHICLE_BIT: u32 = 0x20;
+    const ENTITY_TYPE_VEHICLE: u8 = 2;
+    const ENTITY_TYPE_PED: u8 = 3;
+    const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
+    const POLL: Duration = Duration::from_millis(50);
+
+    static STARTED: AtomicBool = AtomicBool::new(false);
+
+    fn ptr_ok(at: u64) -> bool {
+        at >= 0x1_0000 && (at >> 47) == 0 && (at & 3) == 0
+    }
+
+    fn ped_comp(base: u64, handle: u32, comp_id: usize) -> Option<u64> {
+        if handle & 0x003e_0000 != 0x0006_0000 {
+            return None;
+        }
+        let idx = (handle & INVALID_HANDLE_IDX) as u64;
+        if idx == u64::from(INVALID_HANDLE_IDX) {
+            return None;
+        }
+        let stride = crate::read_mem::<u32>((base + PED_COMP_STRIDE as u64) as usize)? as u64;
+        let map = crate::read_mem::<u64>((base + PED_COMP_MAP as u64) as usize)?;
+        let pools = crate::read_mem::<u64>((base + PED_COMP_POOLS as u64) as usize)?;
+        if !(1..=512).contains(&stride)
+            || comp_id as u64 >= stride
+            || map < 0x1_0000
+            || map & 1 != 0
+            || !ptr_ok(pools)
+        {
+            return None;
+        }
+        let slot = crate::read_mem::<u16>((map + 2 * (idx * stride + comp_id as u64)) as usize)?;
+        if slot == 0xffff {
+            return None;
+        }
+        let pool = crate::read_mem::<u64>((pools + comp_id as u64 * 16) as usize)?;
+        let size = crate::read_mem::<u64>((pools + comp_id as u64 * 16 + 8) as usize)?;
+        if !ptr_ok(pool) || !(1..=0x4_0000).contains(&size) {
+            return None;
+        }
+        let comp = pool.checked_add(u64::from(slot).checked_mul(size)?)?;
+        ptr_ok(comp).then_some(comp)
+    }
+
+    fn is_vehicle(raw: u64) -> bool {
+        let veh = raw & !0x0f;
+        ptr_ok(veh) && crate::read_mem::<u8>((veh + 0x30) as usize) == Some(ENTITY_TYPE_VEHICLE)
+    }
+
+    fn in_vehicle_now(base: usize) -> Option<bool> {
+        let base = base as u64;
+        let player = crate::read_mem::<u64>((base + LOCAL_PLAYER as u64) as usize)?;
+        if !ptr_ok(player) || crate::read_mem::<u8>((player + 0x30) as usize)? != ENTITY_TYPE_PED {
+            return None;
+        }
+        let handle = crate::read_mem::<u32>((player + 0x9c) as usize)?;
+        if let Some(comp) = ped_comp(base, handle, PED_COMP_VEHICLE)
+            && crate::read_mem::<u32>((comp + 0x10) as usize)
+                .is_some_and(|flags| flags & PED_IN_VEHICLE_BIT != 0)
+            && crate::read_mem::<u64>((comp + 0x898) as usize).is_some_and(is_vehicle)
+        {
+            return Some(true);
+        }
+        if let Some(comp) = ped_comp(base, handle, PED_COMP_VEH_ALT)
+            && crate::read_mem::<u8>((comp + 0xdb2) as usize).is_some_and(|b| b & 1 != 0)
+            && crate::read_mem::<u64>((comp + 0xda0) as usize).is_some_and(is_vehicle)
+        {
+            return Some(true);
+        }
+        Some(false)
+    }
+
+    pub fn start(base: usize) {
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("villain-fps-fov".into())
+            .spawn(move || loop {
+                std::thread::sleep(POLL);
+                let veh = in_vehicle_now(base).unwrap_or(false);
+                IN_VEHICLE.store(veh, Ordering::Relaxed);
+            });
+    }
+}
+
+pub fn install(base: usize) -> usize {
+    let hooks: [usize; 3] = [
+        hk_fin0 as *const () as usize,
+        hk_fin1 as *const () as usize,
+        hk_fin2 as *const () as usize,
+    ];
+    let mut done = 0usize;
+    for (i, r) in ROUTINES.iter().enumerate() {
+        let target = base + r.rva;
+        let Some(cur) = crate::read_mem::<[u8; 9]>(target) else {
+            continue;
+        };
+        if cur != r.prologue {
+            crate::log(&format!(
+                "fov: {} +{:#x} prologue mismatch; skipped",
+                r.name, r.rva
+            ));
+            continue;
+        }
+        if unsafe { patch_vtable_slot_chain(r.name, base + r.vtable_rva, r.slot, hooks[i], &ORIG[i]) }
+        {
+            done += 1;
+        }
+    }
+    if done > 0 {
+        context::start(base);
+        crate::log(&format!(
+            "fov: hooked {done}/3 gameplay camera vtable slots (chains PengVIn built-in FOV when set to default)"
+        ));
+    }
+    done
+}

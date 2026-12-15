@@ -1,0 +1,6 @@
+[package]
+name = "pengvin-mod"
+version = "0.2.3"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "C ABI shared between PengVIn and native Linux x86-64 mods."
