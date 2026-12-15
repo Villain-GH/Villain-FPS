@@ -1,5 +1,9 @@
 # Villain-FPS
 
+![First-person driving with the speedometer dial](docs/first-person.jpg)
+
+<p align="center"><img src="docs/speedometer-dial.png" alt="The speedometer dial: gear, MAN/AUTO, MPH, NOS and fuel bars" width="320"></p>
+
 First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-camera gameplay FOV for GTA VI (build 1.0.2.1), supporting **both PengVIn (Linux Vulkan)** and **VODKA / LARP / GIMZZY (`larp-villain`, Windows & Proton DX12)**.
 
 ## What is included
