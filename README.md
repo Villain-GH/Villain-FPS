@@ -30,20 +30,22 @@ Simple drop-in install:
 ### Building `villain_fps.so` from source
 
 ```bash
-cd /home/villain/larp-test/villain-fps
 cargo build --release
 cp target/release/libvillain_fps.so target/release/villain_fps.so
 ```
 
 ---
 
-## Install — VODKA / LARP / GIMZZY (`larp-villain`)
+## Install — Windows (VODKA / LARP / GIMZZY based, `larp-villain`)
 
-1. Use the built `larp.exe` from `larp-villain` (`target/x86_64-pc-windows-msvc/release/larp.exe` or the release zip — replaces `bin\larp.exe`).
-2. Launch normally (`series-x.cmd` on Windows, `./run-linux.sh` on Linux/Proton).
-3. On first launch, `larp.exe` creates **`fov.ini`** and **`fp-drivecam.ini`** beside itself (`bin\fov.ini`).
-4. Edit `fov.ini` in Notepad or any text editor and save — changes apply **live in-game within 0.5 seconds** (no F10 menu required).
-5. To disable any piece via environment variables: `LARP_FOV=0`, `LARP_SPEEDOMETER=off`, `LARP_MANUAL=0`, `LARP_FP_DRIVECAM=0`, `LARP_FIRST_PERSON=0`.
+The Windows build is a complete package, not a file to drop into VODKA's or GIMZZY's folder (VODKA's launcher starts `vodka.exe`, and its shader set differs from this build's).
+
+1. Download **`Villain-FPS-v<version>-windows-x64.zip`** and extract the whole zip (right-click > Extract All) to a folder you own, as `C:\Games\Villain-FPS`.
+2. Double-click **`install.cmd`**: it asks for the game's folder (drag it into the window), downloads DLSS or FSR for your graphics card, asks where the shader cache goes, and puts a shortcut on the desktop. Coming from larp-villain 0.7/0.8: `install.cmd -From D:\larp-villain-v0.8.0` takes your game folder, FOV and camera settings, key bindings, DLSS/FSR files and shader cache. Saves are shared already (`%APPDATA%\GimzzyLarp\data`).
+3. Start with the desktop shortcut or `series-x.cmd`. The first start compiles shaders (15 to 25 minutes, once).
+4. Turn mods on or off, and pick mph/km/h or the speedometer look, in **`options.ini`**. FOV per camera: `bin\fov.ini`, live while playing (created at the first start).
+
+Linux / Proton: unpack the same zip and run `./run-linux.sh`.
 
 ---
 
