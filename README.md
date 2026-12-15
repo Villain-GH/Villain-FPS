@@ -64,7 +64,7 @@ Settings on Linux: `options.ini` is not read. Use environment variables instead,
 
 Run without prompts: `GAME_DIR=/path/to/game LARP_VILLAIN=$PWD ./run-linux.sh`. Saves, cache and logs go to `~/.local/share/larp-villain/` (`STATE_DIR` changes this).
 
-DLSS / FSR on Linux (optional): copy `bin/dlss`, `bin/fsr` and `bin/streamline` from a Windows install of this package (or a GIMZZY package) into `bin/`. The download script is Windows-only for now. Without these files the game still runs; XeSS stays available.
+DLSS / FSR on Linux (optional): copy `bin/dlss`, `bin/fsr` and `bin/streamline` from a Windows install of this package (or a GIMZZY package) into `bin/`. The download script is Windows-only for now. Without these files the game still runs, only without the DLSS and FSR options.
 
 ---
 
