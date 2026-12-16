@@ -10,7 +10,7 @@ First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-came
 
 ## What is included
 
-- **First Person (View's 4th step)** — press View / `V` to cycle into first person on foot and in vehicles (`first_person = true` in `villain_fps.ini`; skips cleanly if your launcher already enables it).
+- **First Person (View's 4th step)** — press View / `V` (or Camera Menu `1 / 2 / 3 / 4`) to cycle into first person on foot and in vehicles (`first_person = true` in `villain_fps.ini`). **Turn OFF any built-in First-Person setting in your launcher** (VODKA `Settings -> Effects & Camera -> First-person view`, Tequila, LARP, etc.) so it does not force first person and override the Camera Menu.
 - **Speedometer (4 layouts + live custom color zones)** — crisp anti-aliased RGBA8 renderer with live-reloaded `speedometer_layout` in `villain_fps.ini`:
   - `dial` *(default)*: classic round dial with fine ticks, scale numbers, redline band, eased needle, center gear ring, `MAN`/`AUTO`, slanted digital speed with dim leading zeros, and curved NOS & Fuel/Charge bars with icon/% readouts.
   - `forza`: Forza Horizon/Motorsport-inspired sweeping tach arc with glowing fill, racing needle, rounded gear badge, and oversized digital speed.
@@ -28,21 +28,22 @@ First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-came
 
 ---
 
-## Install — Windows (VODKA / LARP / GIMZZY drop-in plugin, no `.exe` replacement)
+## Install — Windows (VODKA / Tequila / LARP / GIMZZY / Jaxe drop-in plugin, no `.exe` replacement)
 
-1. Download **`Villain-FPS-v1.2.0-VODKA-LARP-plugin-windows-x64.zip`** (or bare **`villain_fps.dll`**) from [Releases](https://github.com/Villain-GH/Villain-FPS/releases/latest).
-2. Open your VODKA / LARP / GIMZZY **`mods\`** folder (beside `vodka.exe` or `larp.exe`, or click **Mods -> Open folder** in the VODKA launcher).
-3. Copy **`villain_fps.dll`** into `mods\`. Do **not** replace `vodka.exe` or `larp.exe`.
-4. Launch the game normally. On first run, `villain_fps.dll` creates **`villain_fps.ini`**, **`fp-drivecam.ini`**, and **`villain_fps.log`** in `mods\`.
-5. Edit `mods\villain_fps.ini` or `mods\fp-drivecam.ini` in any text editor and save — changes apply **live in-game every second** (no restart needed).
+1. Download **`Villain-FPS-v<version>-VODKA-LARP-plugin-windows-x64.zip`** (or bare **`villain_fps.dll`**) from [Releases](https://github.com/Villain-GH/Villain-FPS/releases/latest).
+2. Open your launcher's **`mods\`** folder (beside `vodka.exe`, `tequila.exe`, `larp.exe`, or click **Mods -> Open folder** in the VODKA launcher).
+3. Copy **`villain_fps.dll`** into `mods\`. Do **not** replace your launcher `.exe`.
+4. **Important:** Turn **OFF** any built-in First-Person toggle in your launcher (for example, VODKA **Settings -> Effects & Camera -> First-person view**, or F7 in-game). Leaving the launcher's own first-person toggle enabled forces first person and prevents switching back via the Camera Menu.
+5. Launch the game normally. On first run, `villain_fps.dll` creates **`villain_fps.ini`**, **`fp-drivecam.ini`**, and **`villain_fps.log`** in `mods\`.
+6. Edit `mods\villain_fps.ini` or `mods\fp-drivecam.ini` in any text editor and save — changes apply **live in-game every second** (no restart needed).
 
-> **Note:** On VODKA / LARP / GIMZZY, `villain_fps.dll` is a standalone 552 KB DLL (standard Windows system DLLs only, no extra runtime files). If your launcher already has First Person turned on (`LARP_FIRST_PERSON=1`), `villain_fps.dll` detects it and skips cleanly.
+> **Note:** On Windows, `villain_fps.dll` is a standalone DLL (standard Windows system DLLs only, no extra runtime files). If you only want the speedometer/Manual 6/FOV and prefer your launcher's own First-Person toggle, set `first_person = false` in `mods\villain_fps.ini`.
 
 ---
 
 ## Install — Linux (PengVIn drop-in native `.so` mod)
 
-1. Download **`Villain-FPS-v1.2.0-PengVIn-linux-x64.tar.gz`** (or bare **`villain_fps.so`**) from [Releases](https://github.com/Villain-GH/Villain-FPS/releases/latest).
+1. Download **`Villain-FPS-v<version>-PengVIn-linux-x64.tar.gz`** (or bare **`villain_fps.so`**) from [Releases](https://github.com/Villain-GH/Villain-FPS/releases/latest).
 2. Copy **`villain_fps.so`** into your PengVIn `mods/` folder (`<pengvin>/mods/` or the path set in `title.mods` in `config.toml`).
 3. Launch the game. PengVIn loads `villain_fps.so` automatically and creates **`villain_fps.ini`** and **`fp-drivecam.ini`** beside it on first run.
 4. Edit `villain_fps.ini` or `fp-drivecam.ini` in any text editor and save — changes apply **live in-game every second** (no restart, no F10 menu).
