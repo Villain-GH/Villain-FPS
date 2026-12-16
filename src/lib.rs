@@ -101,6 +101,11 @@ extern "C" fn on_overlay(ov: &Overlay) {
 }
 
 #[cfg(unix)]
+#[used]
+#[unsafe(link_section = ".pengvin.mod")]
+static PENGVIN_MOD_META: [u8; 227] = *br#"{"name":"Villain-FPS","author":"Villain-GH","version":"1.2.1","description":"First-person driving camera (fp-drivecam v0.5.2), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#;
+
+#[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pengvin_mod_v2(
     session: &Session,
