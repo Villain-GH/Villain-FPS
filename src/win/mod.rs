@@ -170,6 +170,7 @@ mod runtime {
         let mut watcher = IniWatcher::new(ini_path.clone());
         crate::apply_all(&watcher.current, true);
         first_person::set_enabled(watcher.current.first_person);
+        d3d12_overlay::set_hdr_paper_white_nits(watcher.current.hdr_paper_white_nits);
 
         // Hook XInputGetState and DXGI immediately so we catch swapchain creation.
         let host_base = unsafe { ffi::GetModuleHandleW(null()) } as usize;
@@ -184,7 +185,7 @@ mod runtime {
             false
         };
         crate::log(&format!(
-            "villain-fps v1.2.3 (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
+            "villain-fps v1.2.4 (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
             mod_dir.display()
         ));
 
@@ -207,21 +208,24 @@ mod runtime {
         let mut install = unsafe { Install::with_ex(null_mut(), stage_noop, hook::stage_ex) };
         let fp = first_person::install(game_base);
         let mg = crate::manual_gearbox::install(game_base, &mut install);
+        let gi_pad = unsafe { pad::try_hook_gameinput(game_base) };
         let dc = crate::drivecam::install(game_base, &mut install, mod_dir);
         let exp = crate::exposure::install(game_base, &mut install);
         let pf = crate::phone_focus::start(game_base).is_ok();
         let fovs = crate::fov::install(game_base);
         crate::log(&format!(
-            "villain-fps v1.2.3 loaded (ini={}, first_person={fp}, manual6={mg}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3)",
+            "villain-fps v1.2.4 loaded (ini={}, first_person={fp}, manual6={mg}, gameinput_pad={gi_pad}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3)",
             ini_path.display()
         ));
 
-        // Live-reload villain_fps.ini every second.
+        // Live-reload villain_fps.ini every second (and hook GameInput pad once a controller connects).
         loop {
             unsafe { ffi::Sleep(1000) };
+            unsafe { pad::try_hook_gameinput(game_base) };
             if watcher.reload(false) {
                 crate::apply_all(&watcher.current, false);
                 first_person::set_enabled(watcher.current.first_person);
+                d3d12_overlay::set_hdr_paper_white_nits(watcher.current.hdr_paper_white_nits);
                 crate::log(&format!("villain-fps: reloaded {}", watcher.path().display()));
             }
         }

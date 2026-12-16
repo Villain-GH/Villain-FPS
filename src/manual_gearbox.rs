@@ -49,19 +49,19 @@ pub mod pad {
 
     pub fn named(name: &str) -> Option<u32> {
         Some(match name.trim().to_ascii_uppercase().as_str() {
-            "A" => A,
-            "B" => B,
-            "X" => X,
-            "Y" => Y,
+            "A" | "CROSS" => A,
+            "B" | "CIRCLE" => B,
+            "X" | "SQUARE" => X,
+            "Y" | "TRIANGLE" => Y,
             "UP" => UP,
             "DOWN" => DOWN,
             "LEFT" => LEFT,
             "RIGHT" => RIGHT,
-            "LB" => LB,
-            "RB" => RB,
+            "LB" | "L1" => LB,
+            "RB" | "R1" => RB,
             "LS" | "L3" => LS,
             "RS" | "R3" => RS,
-            "VIEW" => VIEW,
+            "VIEW" | "CREATE" | "SHARE" | "TOUCHPAD" => VIEW,
             _ => return None,
         })
     }

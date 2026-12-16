@@ -1,9 +1,13 @@
 //! XInput IAT hook bridging `XInputGetState` into `manual_gearbox::filter_pad`.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::ffi::c_void;
+use std::ptr::null_mut;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use crate::manual_gearbox::pad;
+use crate::win::ffi::{make_rwx, restore_protect};
 use crate::win::iat::{find_iat_slot, hook_iat};
 
 // Standard Win32 XINPUT_GAMEPAD button bitmasks.
@@ -80,6 +84,154 @@ type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
 const XINPUT_DLLS: [&str; 3] = ["xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"];
 static ORIG: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 
+// GameInput (build 1.0.2.1): covers ALL controllers fed into the title (DualSense, DualShock 4,
+// Xbox, Switch Pro, DirectInput, HID) by hooking IGameInputReading::GetGamepadState (vtable +0xb0).
+const GAMEINPUT_SINGLETON_RVA: usize = 0x09ab_15e8;
+const GAMEINPUT_KIND_GAMEPAD: u32 = 0x0004_0000;
+const GI_GET_CURRENT_READING_SLOT: usize = 4; // 0x20
+const READING_RELEASE_SLOT: usize = 2; // 0x10
+const READING_SEQ_SLOT: usize = 4; // 0x20
+const READING_GET_GAMEPAD_STATE_SLOT: usize = 22; // 0xb0
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GameInputGamepadState {
+    buttons: u32,
+    left_trigger: f32,
+    right_trigger: f32,
+    left_x: f32,
+    left_y: f32,
+    right_x: f32,
+    right_y: f32,
+}
+
+type GiGetCurrentReadingFn =
+    unsafe extern "system" fn(*mut c_void, u32, *mut c_void, *mut *mut c_void) -> i32;
+type ReadingReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+type ReadingSeqFn = unsafe extern "system" fn(*mut c_void) -> u64;
+type ReadingGetGamepadStateFn =
+    unsafe extern "system" fn(*mut c_void, *mut GameInputGamepadState) -> bool;
+
+static GAMEINPUT_HOOKED: AtomicBool = AtomicBool::new(false);
+static ORIG_GET_GAMEPAD_STATE: AtomicUsize = AtomicUsize::new(0);
+static LAST_READING: Mutex<(usize, u64, u32)> = Mutex::new((0, 0, 0));
+
+unsafe extern "system" fn hk_get_gamepad_state(
+    this: *mut c_void,
+    out: *mut GameInputGamepadState,
+) -> bool {
+    let orig: ReadingGetGamepadStateFn =
+        unsafe { std::mem::transmute(ORIG_GET_GAMEPAD_STATE.load(Ordering::Acquire)) };
+    let ok = unsafe { orig(this, out) };
+    if !ok || this.is_null() || out.is_null() {
+        return ok;
+    }
+    let st = unsafe { &mut *out };
+    let vtable = unsafe { *(this as *const *const usize) };
+    let seq = if !vtable.is_null() {
+        let get_seq: ReadingSeqFn = unsafe { std::mem::transmute(*vtable.add(READING_SEQ_SLOT)) };
+        unsafe { get_seq(this) }
+    } else {
+        0
+    };
+    let key = (this as usize, seq);
+    if let Ok(mut cache) = LAST_READING.lock() {
+        if key.1 != 0 && cache.0 == key.0 && cache.1 == key.1 {
+            st.buttons = cache.2;
+            return true;
+        }
+        let filtered = crate::manual_gearbox::filter_pad(
+            st.buttons,
+            st.left_trigger,
+            st.right_trigger,
+            Instant::now(),
+        );
+        st.buttons = filtered;
+        *cache = (key.0, key.1, filtered);
+    }
+    true
+}
+
+/// Attempts to hook `IGameInputReading::GetGamepadState` via the title's `IGameInput*` singleton.
+/// Safe to poll periodically until a gamepad reading exists (e.g. DualSense plugged in later).
+pub unsafe fn try_hook_gameinput(game_base: usize) -> bool {
+    if GAMEINPUT_HOOKED.load(Ordering::Acquire) {
+        return true;
+    }
+    let Some(gi_ptr) = crate::read_mem::<usize>(game_base + GAMEINPUT_SINGLETON_RVA) else {
+        return false;
+    };
+    if gi_ptr < 0x10000 {
+        return false;
+    }
+    let Some(gi_vtable) = crate::read_mem::<usize>(gi_ptr) else {
+        return false;
+    };
+    if gi_vtable < 0x10000 {
+        return false;
+    }
+    let Some(get_current_addr) =
+        crate::read_mem::<usize>(gi_vtable + GI_GET_CURRENT_READING_SLOT * size_of::<usize>())
+    else {
+        return false;
+    };
+    if get_current_addr < 0x10000 {
+        return false;
+    }
+    let get_current: GiGetCurrentReadingFn = unsafe { std::mem::transmute(get_current_addr) };
+    let mut reading: *mut c_void = null_mut();
+    let hr = unsafe {
+        get_current(
+            gi_ptr as *mut c_void,
+            GAMEINPUT_KIND_GAMEPAD,
+            null_mut(),
+            &mut reading,
+        )
+    };
+    if hr < 0 || reading.is_null() {
+        return false;
+    }
+
+    let mut hooked = false;
+    if let Some(r_vtable) = crate::read_mem::<usize>(reading as usize)
+        && r_vtable >= 0x10000
+    {
+        let slot_addr = r_vtable + READING_GET_GAMEPAD_STATE_SLOT * size_of::<usize>();
+        if let Some(cur) = crate::read_mem::<usize>(slot_addr)
+            && cur >= 0x10000
+        {
+            let hook_addr = hk_get_gamepad_state as *const () as usize;
+            if cur == hook_addr {
+                GAMEINPUT_HOOKED.store(true, Ordering::Release);
+                hooked = true;
+            } else {
+                ORIG_GET_GAMEPAD_STATE.store(cur, Ordering::SeqCst);
+                if let Some(old_prot) = unsafe { make_rwx(slot_addr, size_of::<usize>()) } {
+                    unsafe {
+                        std::ptr::write_volatile(slot_addr as *mut usize, hook_addr);
+                        restore_protect(slot_addr, size_of::<usize>(), old_prot);
+                    }
+                    GAMEINPUT_HOOKED.store(true, Ordering::Release);
+                    crate::log(&format!(
+                        "pad: hooked IGameInputReading::GetGamepadState at {slot_addr:#x} (DualSense/Xbox/all pads)"
+                    ));
+                    hooked = true;
+                } else {
+                    ORIG_GET_GAMEPAD_STATE.store(0, Ordering::Release);
+                }
+            }
+        }
+        if let Some(release_addr) =
+            crate::read_mem::<usize>(r_vtable + READING_RELEASE_SLOT * size_of::<usize>())
+            && release_addr >= 0x10000
+        {
+            let release: ReadingReleaseFn = unsafe { std::mem::transmute(release_addr) };
+            unsafe { release(reading) };
+        }
+    }
+    hooked
+}
+
 fn xinput_to_gi(w: u16) -> u32 {
     let mut gi = 0u32;
     for &(xi_bit, gi_bit) in &MAP {
@@ -103,6 +255,9 @@ fn gi_to_xinput(gi: u32, orig_w: u16) -> u16 {
 unsafe fn handle_get_state(slot: usize, user_index: u32, state: *mut XInputState) -> u32 {
     let orig: XInputGetStateFn = unsafe { std::mem::transmute(ORIG[slot].load(Ordering::Acquire)) };
     let res = unsafe { orig(user_index, state) };
+    if GAMEINPUT_HOOKED.load(Ordering::Acquire) {
+        return res;
+    }
     if res == 0 && !state.is_null() {
         let gp = unsafe { &mut (*state).gamepad };
         let gi = xinput_to_gi(gp.w_buttons);

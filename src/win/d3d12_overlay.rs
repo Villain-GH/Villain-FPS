@@ -150,6 +150,7 @@ const L_BARRIER: usize = 26;
 const L_SETHEAPS: usize = 28;
 const L_SETROOTSIG: usize = 30;
 const L_SETROOTTABLE: usize = 32;
+const L_SETROOTCONSTANTS: usize = 36;
 const L_SETRT: usize = 46;
 
 // ID3DBlob
@@ -158,6 +159,8 @@ const BLOB_SIZE: usize = 4;
 
 // ---- DXGI / D3D12 constants ----
 
+const FMT_R16G16B16A16_TYPELESS: u32 = 9;
+const FMT_R16G16B16A16_FLOAT: u32 = 10;
 const FMT_R10G10B10A2_TYPELESS: u32 = 23;
 const FMT_R10G10B10A2_UNORM: u32 = 24;
 const FMT_R8G8B8A8_TYPELESS: u32 = 27;
@@ -186,12 +189,32 @@ const PLACEMENT_ALIGN: u64 = 512;
 const RING_LEN: usize = 3;
 const MAX_STRIKES: u32 = 3;
 
+static HDR_PAPER_WHITE_BITS: AtomicU32 = AtomicU32::new(250.0f32.to_bits());
+
+pub fn set_hdr_paper_white_nits(nits: f32) {
+    let clamped = if nits.is_finite() {
+        nits.clamp(80.0, 1000.0)
+    } else {
+        250.0
+    };
+    HDR_PAPER_WHITE_BITS.store(clamped.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 fn rtv_format_for(backbuffer_format: u32) -> Option<u32> {
     match backbuffer_format {
         FMT_R8G8B8A8_UNORM | FMT_R8G8B8A8_TYPELESS => Some(FMT_R8G8B8A8_UNORM),
         FMT_B8G8R8A8_UNORM | FMT_B8G8R8A8_TYPELESS => Some(FMT_B8G8R8A8_UNORM),
         FMT_R10G10B10A2_UNORM | FMT_R10G10B10A2_TYPELESS => Some(FMT_R10G10B10A2_UNORM),
+        FMT_R16G16B16A16_FLOAT | FMT_R16G16B16A16_TYPELESS => Some(FMT_R16G16B16A16_FLOAT),
         _ => None,
+    }
+}
+
+fn hdr_mode_for(rtv_fmt: u32) -> u32 {
+    match rtv_fmt {
+        FMT_R10G10B10A2_UNORM => 1,  // HDR10 (BT.2020 + ST.2084 PQ)
+        FMT_R16G16B16A16_FLOAT => 2, // scRGB linear (1.0 = 80 nits)
+        _ => 0,                      // SDR sRGB
     }
 }
 
@@ -318,17 +341,34 @@ struct DescRange {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct TableParam {
     num_ranges: u32,
     ranges: *const DescRange,
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+struct RootConstants {
+    shader_register: u32,
+    space: u32,
+    num_32bit_values: u32,
+}
+
+#[repr(C)]
+union RootParamData {
+    table: TableParam,
+    constants: RootConstants,
+}
+
+#[repr(C)]
 struct RootParam {
     ty: u32,
-    table: TableParam,
+    data: RootParamData,
     visibility: u32,
 }
+
+const _: () = assert!(std::mem::size_of::<RootParam>() == 32);
 
 #[repr(C)]
 struct StaticSampler {
@@ -644,10 +684,41 @@ VSOut vs_main(uint id : SV_VertexID) {
     o.uv = p;
     return o;
 }
+cbuffer HdrParams : register(b0) {
+    float paper_white_nits;
+    uint hdr_mode;
+};
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
+float3 srgb_to_linear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+    return lerp(lo, hi, step(0.04045, c));
+}
+float3 rec709_to_rec2020(float3 c) {
+    return float3(
+        dot(c, float3(0.6274040, 0.3292820, 0.0433136)),
+        dot(c, float3(0.0690970, 0.9195400, 0.0113612)),
+        dot(c, float3(0.0163916, 0.0880132, 0.8955950))
+    );
+}
+float3 linear_to_pq(float3 nits) {
+    float3 y = saturate(nits / 10000.0);
+    float3 ym1 = pow(y, 0.1593017578125);
+    float3 num = 0.8359375 + 18.8515625 * ym1;
+    float3 den = 1.0 + 18.6875 * ym1;
+    return pow(num / den, 78.84375);
+}
 float4 ps_main(VSOut i) : SV_Target {
-    return tex.Sample(smp, i.uv);
+    float4 c = tex.Sample(smp, i.uv);
+    if (hdr_mode == 1u) {
+        float3 lin2020 = max(rec709_to_rec2020(srgb_to_linear(c.rgb)), 0.0);
+        return float4(linear_to_pq(lin2020 * paper_white_nits), c.a);
+    }
+    if (hdr_mode == 2u) {
+        return float4(srgb_to_linear(c.rgb) * (paper_white_nits / 80.0), c.a);
+    }
+    return c;
 }
 ";
 
@@ -958,14 +1029,29 @@ impl Gpu {
             space: 0,
             offset: 0xFFFF_FFFF,
         };
-        let param = RootParam {
-            ty: 0, // DESCRIPTOR_TABLE
-            table: TableParam {
-                num_ranges: 1,
-                ranges: &range,
+        let params = [
+            RootParam {
+                ty: 0, // DESCRIPTOR_TABLE
+                data: RootParamData {
+                    table: TableParam {
+                        num_ranges: 1,
+                        ranges: &range,
+                    },
+                },
+                visibility: 5, // PIXEL
             },
-            visibility: 5, // PIXEL
-        };
+            RootParam {
+                ty: 1, // 32BIT_CONSTANTS
+                data: RootParamData {
+                    constants: RootConstants {
+                        shader_register: 0,
+                        space: 0,
+                        num_32bit_values: 2,
+                    },
+                },
+                visibility: 5, // PIXEL
+            },
+        ];
         let samp = StaticSampler {
             filter: 0, // MIN_MAG_MIP_POINT (1:1 pixel overlay)
             address_u: 3,
@@ -982,8 +1068,8 @@ impl Gpu {
             visibility: 5, // PIXEL
         };
         let rs = RootSigDesc {
-            num_params: 1,
-            params: &param,
+            num_params: params.len() as u32,
+            params: params.as_ptr(),
             num_samplers: 1,
             samplers: &samp,
             flags: 0,
@@ -1315,11 +1401,16 @@ impl Gpu {
             bottom: (dst_y + tex_h) as i32,
         };
         let heaps = [srv.heap.ptr()];
+        let hdr_consts: [u32; 2] = [
+            HDR_PAPER_WHITE_BITS.load(std::sync::atomic::Ordering::Relaxed),
+            hdr_mode_for(pipe.fmt),
+        ];
         unsafe {
             vcall!(list, L_SETROOTSIG, (*mut c_void); pipe.root.ptr());
             vcall!(list, L_SETPSO, (*mut c_void); pipe.pso.ptr());
             vcall!(list, L_SETHEAPS, (u32, *const *mut c_void); 1, heaps.as_ptr());
             vcall!(list, L_SETROOTTABLE, (u32, u64); 0, srv.gpu);
+            vcall!(list, L_SETROOTCONSTANTS, (u32, u32, *const c_void, u32); 1, 2, hdr_consts.as_ptr().cast::<c_void>(), 0);
             vcall!(list, L_SETRT, (u32, *const usize, i32, *const usize); 1, &rtv, 0, null());
             vcall!(list, L_VIEWPORTS, (u32, *const Viewport); 1, &vp);
             vcall!(list, L_SCISSOR, (u32, *const RectI); 1, &sc);

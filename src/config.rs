@@ -29,6 +29,7 @@ pub struct Config {
     pub speedometer_layout: SpeedoLayout,
     pub speedometer_scale: f32,
     pub speedometer_demo: bool,
+    pub hdr_paper_white_nits: f32,
     pub dial_colors: DialColors,
 
     pub manual_enabled: bool,
@@ -58,6 +59,7 @@ impl Default for Config {
             speedometer_layout: SpeedoLayout::Dial,
             speedometer_scale: 1.0,
             speedometer_demo: false,
+            hdr_paper_white_nits: 250.0,
             dial_colors: DialColors::default(),
 
             manual_enabled: true,
@@ -103,6 +105,8 @@ impl Config {
             "speedometer_scale = 1.0\n",
             "# demo: show speedometer on foot with sample values (true | false)\n",
             "speedometer_demo = false\n",
+            "# hdr_paper_white_nits: Windows HDR overlay brightness in nits (80 to 1000, default 250)\n",
+            "hdr_paper_white_nits = 250\n",
             "\n",
             "# --- Custom Speedometer Color Zones (optional #RRGGBB hex; \"default\" uses the layout palette) ---\n",
             "dial_color_low = default\n",
@@ -115,7 +119,7 @@ impl Config {
             "\n",
             "# --- Manual 6 Gearbox (by jackonick) ---\n",
             "# Press manual_up + manual_down together in a vehicle to toggle manual/auto.\n",
-            "# Button names: A B X Y LB RB LS RS UP DOWN LEFT RIGHT VIEW (clutch: or off)\n",
+            "# Button names: A B X Y LB RB LS RS UP DOWN LEFT RIGHT VIEW (or PlayStation: CROSS CIRCLE SQUARE TRIANGLE L1 R1 L3 R3 CREATE; clutch: or off)\n",
             "manual_enabled = true\n",
             "manual_start_on = false\n",
             "manual_up = B\n",
@@ -176,6 +180,13 @@ impl Config {
                 "dial_color_low" => {
                     if let Some(c) = parse_hex_color(val) {
                         cfg.dial_colors.low = c;
+                    }
+                }
+                "hdr_paper_white_nits" | "hdr_paper_white" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.hdr_paper_white_nits = v.clamp(80.0, 1000.0);
                     }
                 }
                 "dial_color_mid" => {
