@@ -9,7 +9,12 @@ First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-came
 ## What is included
 
 - **First Person (View's 4th step)** — press View / `V` to cycle into first person on foot and in vehicles (`first_person = true` in `villain_fps.ini`; skips cleanly if your launcher already enables it).
-- **Speedometer** — round dial (RPM/speed arc, redline, ticks, eased needle, center gear ring, `MAN`/`AUTO`, MPH or KM/H, curved NOS & Fuel/Charge bars) or compact `man6` box layout.
+- **Speedometer (4 layouts + live custom color zones)** — crisp anti-aliased RGBA8 renderer with live-reloaded `speedometer_layout` in `villain_fps.ini`:
+  - `dial` *(default)*: classic round dial with fine ticks, scale numbers, redline band, eased needle, center gear ring, `MAN`/`AUTO`, slanted digital speed with dim leading zeros, and curved NOS & Fuel/Charge bars with icon/% readouts.
+  - `forza`: Forza Horizon/Motorsport-inspired sweeping tach arc with glowing fill, racing needle, rounded gear badge, and oversized digital speed.
+  - `nfs`: Need for Speed-inspired 28-block segmented neon RPM arc, redline shift-light flash, angled gear badge, and glowing NOS bar.
+  - `man6`: compact digital box layout.
+  - **Custom color zones** (`#RRGGBB` or `default` in `villain_fps.ini`): `dial_color_low`, `dial_color_mid`, `dial_color_redline`, `dial_color_needle`, `dial_color_gear`, `dial_color_nos`, `dial_color_fuel`.
 - **Manual 6 Gearbox with Clutch** (by jackonick, up to `b81bb19`) — press `B + X` together in a vehicle to toggle manual/auto, tap `B` / `X` to shift up/down with over-rev protection, hold `LB` for clutch.
 - **First-Person Driving Camera (`fp-drivecam` v0.5.2 by Stygia, `622aef9`)** — braking/accel/cornering/bump/impact head dynamics, bike/quad/boat/aircraft horizon leveling, wheelie side-peek, gear-shift head response, and dynamic speed/accel/braking FOV (`fp-drivecam.ini`, live-reloaded).
 - **Per-Camera Gameplay FOV (4 cameras, no F10 menu needed)** — independent horizontal FOV at 16:9 (`60`–`130` or `default`) for:
@@ -23,7 +28,7 @@ First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-came
 
 ## Install — Windows (VODKA / LARP / GIMZZY drop-in plugin, no `.exe` replacement)
 
-1. Download **`Villain-FPS-v1.1.0-VODKA-LARP-plugin-windows-x64.zip`** (or bare **`villain_fps.dll`**) from [Releases](https://github.com/Villain-GH/Villain-FPS/releases/latest).
+1. Download **`Villain-FPS-v1.2.0-VODKA-LARP-plugin-windows-x64.zip`** (or bare **`villain_fps.dll`**) from [Releases](https://github.com/Villain-GH/Villain-FPS/releases/latest).
 2. Open your VODKA / LARP / GIMZZY **`mods\`** folder (beside `vodka.exe` or `larp.exe`, or click **Mods -> Open folder** in the VODKA launcher).
 3. Copy **`villain_fps.dll`** into `mods\`. Do **not** replace `vodka.exe` or `larp.exe`.
 4. Launch the game normally. On first run, `villain_fps.dll` creates **`villain_fps.ini`**, **`fp-drivecam.ini`**, and **`villain_fps.log`** in `mods\`.
@@ -35,7 +40,7 @@ First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-came
 
 ## Install — Linux (PengVIn drop-in native `.so` mod)
 
-1. Download **`Villain-FPS-v1.1.0-PengVIn-linux-x64.tar.gz`** (or bare **`villain_fps.so`**) from [Releases](https://github.com/Villain-GH/Villain-FPS/releases/latest).
+1. Download **`Villain-FPS-v1.2.0-PengVIn-linux-x64.tar.gz`** (or bare **`villain_fps.so`**) from [Releases](https://github.com/Villain-GH/Villain-FPS/releases/latest).
 2. Copy **`villain_fps.so`** into your PengVIn `mods/` folder (`<pengvin>/mods/` or the path set in `title.mods` in `config.toml`).
 3. Launch the game. PengVIn loads `villain_fps.so` automatically and creates **`villain_fps.ini`** and **`fp-drivecam.ini`** beside it on first run.
 4. Edit `villain_fps.ini` or `fp-drivecam.ini` in any text editor and save — changes apply **live in-game every second** (no restart, no F10 menu).

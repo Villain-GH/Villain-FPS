@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::dial::Colors as DialColors;
 use crate::fov::{MAX_DEG, MIN_DEG};
 use crate::manual_gearbox::pad;
 
@@ -17,6 +18,8 @@ pub enum SpeedoUnits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeedoLayout {
     Dial,
+    Forza,
+    Nfs,
     Man6,
 }
 
@@ -26,6 +29,7 @@ pub struct Config {
     pub speedometer_layout: SpeedoLayout,
     pub speedometer_scale: f32,
     pub speedometer_demo: bool,
+    pub dial_colors: DialColors,
 
     pub manual_enabled: bool,
     pub manual_start_on: bool,
@@ -51,6 +55,7 @@ impl Default for Config {
             speedometer_layout: SpeedoLayout::Dial,
             speedometer_scale: 1.0,
             speedometer_demo: false,
+            dial_colors: DialColors::default(),
 
             manual_enabled: true,
             manual_start_on: false,
@@ -82,12 +87,25 @@ impl Config {
             "# --- Speedometer ---\n",
             "# units: mph | kmh | off\n",
             "speedometer = mph\n",
-            "# layout: dial (round rev/speed dial + curved NOS/fuel bars) | man6 (compact box)\n",
+            "# layout:\n",
+            "#   dial  (default: crisp classic round dial + curved NOS/fuel bars)\n",
+            "#   forza (Forza Horizon/Motorsport sweeping tach arc + gear badge)\n",
+            "#   nfs   (Need for Speed segmented neon RPM blocks + shift light)\n",
+            "#   man6  (compact digital box)\n",
             "speedometer_layout = dial\n",
             "# scale: HUD size multiplier (0.5 to 2.5)\n",
             "speedometer_scale = 1.0\n",
             "# demo: show speedometer on foot with sample values (true | false)\n",
             "speedometer_demo = false\n",
+            "\n",
+            "# --- Custom Speedometer Color Zones (optional #RRGGBB hex; \"default\" uses the layout palette) ---\n",
+            "dial_color_low = default\n",
+            "dial_color_mid = default\n",
+            "dial_color_redline = default\n",
+            "dial_color_needle = default\n",
+            "dial_color_gear = default\n",
+            "dial_color_nos = default\n",
+            "dial_color_fuel = default\n",
             "\n",
             "# --- Manual 6 Gearbox (by jackonick) ---\n",
             "# Press manual_up + manual_down together in a vehicle to toggle manual/auto.\n",
@@ -137,10 +155,47 @@ impl Config {
                     _ => {}
                 },
                 "speedometer_layout" => match val.to_ascii_lowercase().as_str() {
-                    "dial" => cfg.speedometer_layout = SpeedoLayout::Dial,
+                    "dial" | "classic" => cfg.speedometer_layout = SpeedoLayout::Dial,
+                    "forza" => cfg.speedometer_layout = SpeedoLayout::Forza,
+                    "nfs" | "needforspeed" | "street" => cfg.speedometer_layout = SpeedoLayout::Nfs,
                     "man6" | "box" => cfg.speedometer_layout = SpeedoLayout::Man6,
                     _ => {}
                 },
+                "dial_color_low" => {
+                    if let Some(c) = parse_hex_color(val) {
+                        cfg.dial_colors.low = c;
+                    }
+                }
+                "dial_color_mid" => {
+                    if let Some(c) = parse_hex_color(val) {
+                        cfg.dial_colors.mid = c;
+                    }
+                }
+                "dial_color_redline" => {
+                    if let Some(c) = parse_hex_color(val) {
+                        cfg.dial_colors.redline = c;
+                    }
+                }
+                "dial_color_needle" => {
+                    if let Some(c) = parse_hex_color(val) {
+                        cfg.dial_colors.needle = c;
+                    }
+                }
+                "dial_color_gear" => {
+                    if let Some(c) = parse_hex_color(val) {
+                        cfg.dial_colors.gear = c;
+                    }
+                }
+                "dial_color_nos" => {
+                    if let Some(c) = parse_hex_color(val) {
+                        cfg.dial_colors.nos = c;
+                    }
+                }
+                "dial_color_fuel" => {
+                    if let Some(c) = parse_hex_color(val) {
+                        cfg.dial_colors.fuel = c;
+                    }
+                }
                 "speedometer_scale" => {
                     if let Ok(n) = val.parse::<f32>()
                         && n.is_finite()
@@ -228,14 +283,45 @@ impl Config {
 }
 
 fn ini_key_val(raw: &str) -> Option<(&str, &str)> {
-    let line = raw
-        .trim_start_matches('\u{feff}')
-        .split(['#', ';'])
-        .next()?
-        .trim();
-    let (k, v) = line.split_once('=')?;
+    let s = raw.trim_start_matches('\u{feff}').trim();
+    if s.is_empty() || s.starts_with('#') || s.starts_with(';') {
+        return None;
+    }
+    let (k, v) = s.split_once('=')?;
     let key = k.trim();
-    (!key.is_empty()).then_some((key, v.trim()))
+    if key.is_empty() {
+        return None;
+    }
+    let v = v.split(';').next().unwrap_or("").trim();
+    let val = if let Some(rest) = v.strip_prefix('#') {
+        let hex = rest.split_whitespace().next().unwrap_or("");
+        if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            &v[..7]
+        } else {
+            ""
+        }
+    } else {
+        v.split('#').next().unwrap_or("").trim()
+    };
+    Some((key, val))
+}
+
+fn parse_hex_color(raw: &str) -> Option<Option<[u8; 3]>> {
+    let s = raw.trim();
+    if matches!(
+        s.to_ascii_lowercase().as_str(),
+        "default" | "auto" | "none" | "off"
+    ) {
+        return Some(None);
+    }
+    let hex = s.strip_prefix('#').or_else(|| s.strip_prefix("0x")).unwrap_or(s);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(Some([r, g, b]))
 }
 
 fn parse_bool(v: &str) -> Option<bool> {

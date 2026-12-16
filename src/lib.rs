@@ -11,6 +11,7 @@
 //! are created automatically beside it on first launch.
 
 mod config;
+mod dial;
 mod drivecam;
 mod fov;
 mod manual_gearbox;

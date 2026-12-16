@@ -7,9 +7,16 @@
 //! a frame (e.g. player is on foot), `draw()` returns `None` so the GPU upload and draw are
 //! skipped completely.
 
+use std::collections::HashMap;
 use std::mem::size_of;
 
 use pengvin_mod::hud::{MeshVertex, Overlay, Utf8};
+
+struct SubCanvas {
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+}
 
 /// Bottom-right sub-region RGBA8 canvas for `speedometer::draw`.
 pub struct SpeedoCanvas {
@@ -20,6 +27,8 @@ pub struct SpeedoCanvas {
     pixels: Vec<u8>,
     dirty: bool,
     was_dirty: bool,
+    next_canvas_id: u32,
+    canvases: HashMap<u32, SubCanvas>,
 }
 
 impl Default for SpeedoCanvas {
@@ -38,6 +47,8 @@ impl SpeedoCanvas {
             pixels: Vec::new(),
             dirty: false,
             was_dirty: false,
+            next_canvas_id: 1,
+            canvases: HashMap::new(),
         }
     }
 
@@ -90,17 +101,17 @@ impl SpeedoCanvas {
             image: stub_image,
             push_clip: stub_push_clip,
             pop_clip: stub_pop_clip,
-            canvas_create: stub_canvas_create,
-            canvas_update: stub_canvas_update,
-            canvas_draw: stub_canvas_draw,
-            canvas_destroy: stub_canvas_destroy,
+            canvas_create: cb_canvas_create,
+            canvas_update: cb_canvas_update,
+            canvas_draw: cb_canvas_draw,
+            canvas_destroy: cb_canvas_destroy,
             image_add: stub_image,
             image_release: stub_image_release,
             image_load_memory: stub_image_load_memory,
             image_draw_memory: stub_image_draw_memory,
             image_release_memory: stub_image_release_memory,
             canvas_update_rect: stub_canvas_update_rect,
-            canvas_draw_add: stub_canvas_draw,
+            canvas_draw_add: cb_canvas_draw,
             circle: cb_circle,
             triangle: stub_triangle,
             rect_gradient: stub_rect_gradient,
@@ -578,33 +589,110 @@ unsafe extern "C" fn stub_image(
 
 unsafe extern "C" fn stub_push_clip(_ctx: usize, _x: f32, _y: f32, _w: f32, _h: f32) {}
 unsafe extern "C" fn stub_pop_clip(_ctx: usize) {}
-unsafe extern "C" fn stub_canvas_create(_ctx: usize, _w: u32, _h: u32) -> u32 {
-    0
+unsafe extern "C" fn cb_canvas_create(ctx: usize, w: u32, h: u32) -> u32 {
+    if ctx == 0 || w == 0 || h == 0 || w > 2048 || h > 2048 {
+        return 0;
+    }
+    let c = unsafe { &mut *(ctx as *mut SpeedoCanvas) };
+    let id = c.next_canvas_id;
+    c.next_canvas_id = c.next_canvas_id.wrapping_add(1).max(1);
+    c.canvases.insert(
+        id,
+        SubCanvas {
+            w,
+            h,
+            rgba: vec![0u8; (w as usize) * (h as usize) * 4],
+        },
+    );
+    id
 }
-unsafe extern "C" fn stub_canvas_update(
-    _ctx: usize,
-    _id: u32,
-    _rgba: *const u8,
-    _len: usize,
-    _stride: u32,
+
+unsafe extern "C" fn cb_canvas_update(
+    ctx: usize,
+    id: u32,
+    rgba: *const u8,
+    len: usize,
+    stride: u32,
 ) -> i32 {
-    0
+    if ctx == 0 || id == 0 || rgba.is_null() {
+        return 0;
+    }
+    let c = unsafe { &mut *(ctx as *mut SpeedoCanvas) };
+    let Some(sub) = c.canvases.get_mut(&id) else {
+        return 0;
+    };
+    let row_bytes = (sub.w as usize) * 4;
+    let s = if stride == 0 { row_bytes } else { stride as usize };
+    if s < row_bytes || len < (sub.h as usize - 1) * s + row_bytes {
+        return 0;
+    }
+    let src = unsafe { std::slice::from_raw_parts(rgba, len) };
+    if s == row_bytes {
+        sub.rgba.copy_from_slice(&src[..row_bytes * sub.h as usize]);
+    } else {
+        for y in 0..sub.h as usize {
+            sub.rgba[y * row_bytes..(y + 1) * row_bytes]
+                .copy_from_slice(&src[y * s..y * s + row_bytes]);
+        }
+    }
+    1
 }
-unsafe extern "C" fn stub_canvas_draw(
-    _ctx: usize,
-    _id: u32,
-    _x: f32,
-    _y: f32,
-    _w: f32,
-    _h: f32,
-    _r: f32,
-    _g: f32,
-    _b: f32,
-    _a: f32,
+
+unsafe extern "C" fn cb_canvas_draw(
+    ctx: usize,
+    id: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
 ) -> i32 {
-    0
+    if ctx == 0 || id == 0 || w <= 0.0 || h <= 0.0 || a <= 0.0 {
+        return 0;
+    }
+    let c = unsafe { &mut *(ctx as *mut SpeedoCanvas) };
+    let Some(sub) = c.canvases.get(&id) else {
+        return 0;
+    };
+    let (sw, sh) = (sub.w, sub.h);
+    let src = sub.rgba.clone();
+    let ox = x - c.origin_x as f32;
+    let oy = y - c.origin_y as f32;
+    let x0 = ox.floor().max(0.0) as u32;
+    let y0 = oy.floor().max(0.0) as u32;
+    let x1 = (ox + w).ceil().min(c.buf_w as f32).max(0.0) as u32;
+    let y1 = (oy + h).ceil().min(c.buf_h as f32).max(0.0) as u32;
+    if x0 >= x1 || y0 >= y1 {
+        return 1;
+    }
+    for py in y0..y1 {
+        let sy = (((py as f32 + 0.5 - oy) / h) * sh as f32).floor().clamp(0.0, (sh - 1) as f32) as u32;
+        for px in x0..x1 {
+            let sx = (((px as f32 + 0.5 - ox) / w) * sw as f32).floor().clamp(0.0, (sw - 1) as f32) as u32;
+            let si = ((sy as usize) * (sw as usize) + (sx as usize)) * 4;
+            let sa = src[si + 3] as f32 * (1.0 / 255.0) * a;
+            if sa > (0.5 / 255.0) {
+                let sr = src[si] as f32 * (1.0 / 255.0) * r;
+                let sg = src[si + 1] as f32 * (1.0 / 255.0) * g;
+                let sb = src[si + 2] as f32 * (1.0 / 255.0) * b;
+                c.blend_pixel(px, py, sr, sg, sb, sa);
+            }
+        }
+    }
+    c.dirty = true;
+    1
 }
-unsafe extern "C" fn stub_canvas_destroy(_ctx: usize, _id: u32) {}
+
+unsafe extern "C" fn cb_canvas_destroy(ctx: usize, id: u32) {
+    if ctx == 0 || id == 0 {
+        return;
+    }
+    let c = unsafe { &mut *(ctx as *mut SpeedoCanvas) };
+    c.canvases.remove(&id);
+}
 unsafe extern "C" fn stub_image_release(_ctx: usize, _path: Utf8) -> i32 {
     0
 }

@@ -3,13 +3,13 @@
 //!   center gear ring, MAN/AUTO tag, big speed readout, and curved NOS + Fuel/Charge side arcs.
 //! - Compact `man6` layout: gear, mode, RPM, speed, segmented rev bar, NOS & Fuel/Charge bars.
 
-use std::f32::consts::PI;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use pengvin_mod::hud::{Overlay, Utf8};
 
 use crate::config::{Config, SpeedoLayout, SpeedoUnits};
+use crate::dial::{self, Colors as DialColors, Dial, Kind as GaugeKind, Level as GaugeLevel, Style as DialStyle};
 use crate::manual_gearbox::{self, GearboxShown};
 
 const ABOARD: usize = 0x856_87f7;
@@ -60,11 +60,21 @@ const DEMO: Reading = Reading {
     fuel: Some((0.38, false)),
 };
 
+struct CanvasCache {
+    id: u32,
+    w: u32,
+    h: u32,
+    style: DialStyle,
+    dial: Dial,
+    k_bits: u32,
+}
+
 struct State {
     units: SpeedoUnits,
     layout: SpeedoLayout,
     scale: f32,
     demo: bool,
+    colors: DialColors,
     last: Option<Instant>,
     needle: f32,
     needle_revs: bool,
@@ -73,6 +83,7 @@ struct State {
     nos_seen: bool,
     fuel_start: Option<f32>,
     fuel_seen: bool,
+    canvas: Option<CanvasCache>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -80,6 +91,15 @@ static STATE: Mutex<State> = Mutex::new(State {
     layout: SpeedoLayout::Dial,
     scale: 1.0,
     demo: false,
+    colors: DialColors {
+        low: None,
+        mid: None,
+        redline: None,
+        needle: None,
+        gear: None,
+        nos: None,
+        fuel: None,
+    },
     last: None,
     needle: 0.0,
     needle_revs: false,
@@ -88,6 +108,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     nos_seen: false,
     fuel_start: None,
     fuel_seen: false,
+    canvas: None,
 });
 
 pub fn apply_config(cfg: &Config) {
@@ -96,6 +117,7 @@ pub fn apply_config(cfg: &Config) {
     s.layout = cfg.speedometer_layout;
     s.scale = cfg.speedometer_scale;
     s.demo = cfg.speedometer_demo;
+    s.colors = cfg.dial_colors;
 }
 
 impl SpeedoUnits {
@@ -247,37 +269,10 @@ pub fn draw(ov: &Overlay, base: usize) {
     let frac = (s.needle / f32::from(scale.top)).clamp(0.0, 1.0);
     let ui_scale = (ov.height / 1080.0).max(0.5) * s.scale;
     match s.layout {
-        SpeedoLayout::Dial => draw_dial(ov, &r, s.units, scale, frac, ui_scale),
+        SpeedoLayout::Dial => draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Classic),
+        SpeedoLayout::Forza => draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Forza),
+        SpeedoLayout::Nfs => draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Nfs),
         SpeedoLayout::Man6 => draw_man6(ov, &r, s.units, ui_scale),
-    }
-}
-
-fn draw_arc(
-    ov: &Overlay,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    a0: f32,
-    a1: f32,
-    steps: usize,
-    thickness: f32,
-    rgba: [f32; 4],
-) {
-    if steps == 0 || (a1 - a0).abs() < 1e-4 {
-        return;
-    }
-    for i in 0..steps {
-        let t0 = a0 + (a1 - a0) * (i as f32 / steps as f32);
-        let t1 = a0 + (a1 - a0) * ((i + 1) as f32 / steps as f32);
-        let x0 = cx + radius * t0.cos();
-        let y0 = cy + radius * t0.sin();
-        let x1 = cx + radius * t1.cos();
-        let y1 = cy + radius * t1.sin();
-        unsafe {
-            (ov.line)(
-                ov.ctx, x0, y0, x1, y1, rgba[0], rgba[1], rgba[2], rgba[3], thickness,
-            );
-        }
     }
 }
 
@@ -298,201 +293,90 @@ fn draw_text(ov: &Overlay, x: f32, y: f32, text: &str, scale: f32, rgba: [f32; 4
     }
 }
 
-fn draw_dial(ov: &Overlay, r: &Reading, units: SpeedoUnits, scale: Scale, frac: f32, s: f32) {
-    let radius = 84.0 * s;
-    let margin = 34.0 * s;
-    let cx = ov.width - margin - radius;
-    let cy = ov.height - margin - radius;
-
-    // Backing disc + outer bezel ring.
-    unsafe {
-        (ov.circle)(ov.ctx, cx, cy, radius, 0.05, 0.06, 0.08, 0.80, 0.0);
-        (ov.circle)(ov.ctx, cx, cy, radius, 0.35, 0.40, 0.48, 0.70, 2.0 * s);
-    }
-
-    // Main sweep: 135 deg (bottom-left) clockwise 270 deg to 405 deg (bottom-right).
-    let start_ang = 135.0_f32.to_radians();
-    let sweep = 270.0_f32.to_radians();
-    let arc_r = radius * 0.83;
-
-    // Dim track + redline segment.
-    let red_start = start_ang + sweep * scale.red_frac;
-    let end_ang = start_ang + sweep;
-    draw_arc(ov, cx, cy, arc_r, start_ang, red_start, 36, 4.0 * s, [0.30, 0.34, 0.40, 0.55]);
-    draw_arc(ov, cx, cy, arc_r, red_start, end_ang, 16, 4.5 * s, [0.92, 0.28, 0.25, 0.85]);
-
-    // Active filled sweep up to needle.
-    if frac > 0.005 {
-        let cur_ang = start_ang + sweep * frac;
-        let fill_col = if frac >= scale.red_frac {
-            [0.95, 0.33, 0.28, 0.95]
-        } else {
-            [0.95, 0.97, 1.0, 0.90]
-        };
-        draw_arc(
-            ov,
-            cx,
-            cy,
-            arc_r,
-            start_ang,
-            cur_ang,
-            ((frac * 44.0) as usize).max(2),
-            4.5 * s,
-            fill_col,
-        );
-    }
-
-    // Ticks & scale numbers.
-    let steps = (scale.top / scale.step.max(1)) as usize;
-    for i in 0..=steps {
-        let f = i as f32 / steps.max(1) as f32;
-        let ang = start_ang + sweep * f;
-        let in_red = f >= scale.red_frac;
-        let col = if in_red {
-            [0.95, 0.34, 0.30, 0.95]
-        } else {
-            [0.85, 0.89, 0.95, 0.85]
-        };
-        let r0 = radius * 0.72;
-        let r1 = radius * 0.86;
-        unsafe {
-            (ov.line)(
-                ov.ctx,
-                cx + r0 * ang.cos(),
-                cy + r0 * ang.sin(),
-                cx + r1 * ang.cos(),
-                cy + r1 * ang.sin(),
-                col[0],
-                col[1],
-                col[2],
-                col[3],
-                2.0 * s,
-            );
-        }
-        let label_r = radius * 0.59;
-        let val = (i as u32 * u32::from(scale.step)) / u32::from(scale.per.max(1));
-        let lbl = val.to_string();
-        draw_text(
-            ov,
-            cx + label_r * ang.cos(),
-            cy + label_r * ang.sin() - 6.0 * s,
-            &lbl,
-            0.72 * s,
-            col,
-            1,
-        );
-    }
-
-    // Curved NOS & Fuel/Charge side arcs wrapping the left rim.
-    let mut side_gauges: [Option<(f32, [f32; 4], &'static str)>; 2] = [None, None];
-    let mut idx = 0;
+fn draw_dial_canvas(
+    ov: &Overlay,
+    s: &mut State,
+    r: &Reading,
+    scale: Scale,
+    frac: f32,
+    ui_scale: f32,
+    style: DialStyle,
+) {
+    let mut gauges = Vec::with_capacity(2);
     if let Some(nos) = r.nos {
-        side_gauges[idx] = Some((nos, [0.45, 0.76, 1.0, 0.95], "N"));
-        idx += 1;
+        gauges.push(GaugeLevel {
+            kind: GaugeKind::Nos,
+            percent: (nos.clamp(0.0, 1.0) * 100.0).round() as u8,
+        });
     }
     if let Some((fuel, electric)) = r.fuel {
-        let col = if electric {
-            [0.36, 0.88, 0.52, 0.95]
-        } else {
-            [1.0, 0.77, 0.36, 0.95]
-        };
-        side_gauges[idx] = Some((fuel, col, if electric { "E" } else { "F" }));
+        gauges.push(GaugeLevel {
+            kind: if electric { GaugeKind::Charge } else { GaugeKind::Fuel },
+            percent: (fuel.clamp(0.0, 1.0) * 100.0).round() as u8,
+        });
     }
-    for (g_idx, item) in side_gauges.iter().flatten().enumerate() {
-        let (lvl, col, tag) = *item;
-        let gr = radius + (10.0 + g_idx as f32 * 10.0) * s;
-        let g_start = 152.0_f32.to_radians();
-        let g_end = 216.0_f32.to_radians();
-        draw_arc(ov, cx, cy, gr, g_start, g_end, 16, 4.5 * s, [0.16, 0.19, 0.24, 0.75]);
-        if lvl > 0.01 {
-            draw_arc(
-                ov,
-                cx,
-                cy,
-                gr,
-                g_start,
-                g_start + (g_end - g_start) * lvl.clamp(0.0, 1.0),
-                ((lvl * 16.0) as usize).max(2),
-                4.5 * s,
-                col,
-            );
+    let d = Dial {
+        scale: dial::Scale {
+            top: scale.top,
+            step: scale.step,
+            per: scale.per,
+            red: (scale.red_frac * 1000.0).round().clamp(0.0, 1000.0) as u16,
+        },
+        needle: (frac * 1000.0).round().clamp(0.0, 1000.0) as u16,
+        gear: gear_text(r),
+        manual: r.gearbox.map(|g| g.manual),
+        speed: (r.speed * s.units.per_mps()).round().max(0.0) as u32,
+        unit: s.units.label(),
+        alert: r.gearbox.is_some_and(|g| g.refused),
+        gauges,
+        colors: s.colors,
+    };
+    let k = (ui_scale * 0.90).clamp(0.45, 2.5);
+    let k_bits = k.to_bits();
+
+    let needs_render = match s.canvas.as_ref() {
+        Some(c) => c.style != style || c.dial != d || c.k_bits != k_bits,
+        None => true,
+    };
+
+    if needs_render {
+        let (rgba, w, h) = dial::render_rgba(style, &d, k);
+        let recreate = s.canvas.as_ref().is_none_or(|c| c.w != w || c.h != h);
+        let id = if recreate {
+            if let Some(old) = s.canvas.take() {
+                unsafe { (ov.canvas_destroy)(ov.ctx, old.id) };
+            }
+            unsafe { (ov.canvas_create)(ov.ctx, w, h) }
+        } else {
+            s.canvas.as_ref().map_or(0, |c| c.id)
+        };
+        if id == 0 {
+            return;
         }
-        draw_text(
-            ov,
-            cx + (gr + 2.0 * s) * (g_end + 0.08).cos(),
-            cy + (gr + 2.0 * s) * (g_end + 0.08).sin() - 6.0 * s,
-            tag,
-            0.65 * s,
-            col,
-            1,
-        );
+        let ok = unsafe { (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), w * 4) };
+        if ok == 0 {
+            unsafe { (ov.canvas_destroy)(ov.ctx, id) };
+            s.canvas = None;
+            return;
+        }
+        s.canvas = Some(CanvasCache {
+            id,
+            w,
+            h,
+            style,
+            dial: d,
+            k_bits,
+        });
     }
 
-    // Needle.
-    let n_ang = start_ang + sweep * frac;
-    let tail = -radius * 0.14;
-    let tip = radius * 0.76;
-    let n_col = if r.gearbox.is_some_and(|g| g.refused) || frac >= scale.red_frac {
-        [0.98, 0.32, 0.28, 1.0]
-    } else {
-        [1.0, 0.56, 0.22, 1.0]
-    };
-    unsafe {
-        (ov.line)(
-            ov.ctx,
-            cx + tail * n_ang.cos(),
-            cy + tail * n_ang.sin(),
-            cx + tip * n_ang.cos(),
-            cy + tip * n_ang.sin(),
-            n_col[0],
-            n_col[1],
-            n_col[2],
-            n_col[3],
-            3.0 * s,
-        );
+    if let Some(c) = s.canvas.as_ref() {
+        let margin = 20.0 * ui_scale;
+        let x = (ov.width - margin - c.w as f32).max(0.0);
+        let y = (ov.height - margin - c.h as f32).max(0.0);
+        unsafe {
+            (ov.canvas_draw)(ov.ctx, c.id, x, y, c.w as f32, c.h as f32, 1.0, 1.0, 1.0, 1.0);
+        }
     }
-
-    // Center gear ring.
-    let alert = r.gearbox.is_some_and(|g| g.refused);
-    let ring_col = if alert {
-        [0.95, 0.30, 0.26, 1.0]
-    } else {
-        [0.86, 0.90, 0.96, 0.85]
-    };
-    let gear_r = 18.0 * s;
-    unsafe {
-        (ov.circle)(ov.ctx, cx, cy, gear_r, 0.07, 0.08, 0.11, 0.95, 0.0);
-        (ov.circle)(ov.ctx, cx, cy, gear_r, ring_col[0], ring_col[1], ring_col[2], ring_col[3], 1.8 * s);
-    }
-    let gtxt = gear_text(r);
-    draw_text(ov, cx, cy - 10.0 * s, &gtxt, 1.15 * s, ring_col, 1);
-
-    // Mode tag (MAN / AUTO) just below gear ring.
-    if let Some(g) = r.gearbox {
-        let mode = if g.manual { "MAN" } else { "AUTO" };
-        let mcol = if alert {
-            [0.95, 0.30, 0.26, 1.0]
-        } else if g.manual {
-            [1.0, 0.62, 0.26, 0.95]
-        } else {
-            [0.65, 0.72, 0.80, 0.90]
-        };
-        draw_text(ov, cx, cy + 21.0 * s, mode, 0.68 * s, mcol, 1);
-    }
-
-    // Big speed digits + units at bottom cutout.
-    let spd = (r.speed * units.per_mps()).round() as u32;
-    let spd_s = spd.to_string();
-    draw_text(ov, cx, cy + 36.0 * s, &spd_s, 1.45 * s, [0.96, 0.98, 1.0, 1.0], 1);
-    draw_text(
-        ov,
-        cx,
-        cy + 61.0 * s,
-        units.label(),
-        0.65 * s,
-        [0.36, 0.88, 0.52, 0.92],
-        1,
-    );
 }
 
 fn draw_man6(ov: &Overlay, r: &Reading, units: SpeedoUnits, s: f32) {
@@ -630,5 +514,4 @@ fn draw_man6(ov: &Overlay, r: &Reading, units: SpeedoUnits, s: f32) {
             },
         );
     }
-    let _ = PI;
 }
