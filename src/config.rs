@@ -39,6 +39,8 @@ pub struct Config {
 
     pub first_person: bool,
     pub phone_focus: bool,
+    pub fp_vehicle_exposure_ev: f32,
+    pub fp_vehicle_speed_exposure_ev: f32,
 
     pub drivecam_enabled: bool,
 
@@ -66,6 +68,8 @@ impl Default for Config {
 
             first_person: true,
             phone_focus: true,
+            fp_vehicle_exposure_ev: 0.0,
+            fp_vehicle_speed_exposure_ev: -1.2,
 
             drivecam_enabled: true,
 
@@ -122,6 +126,10 @@ impl Config {
             "first_person = true\n",
             "# phone_focus: keep the world sharp during first-person phone calls (true | false)\n",
             "phone_focus = true\n",
+            "# First-person vehicle exposure compensation (EV, -4.0 to 2.0; 0 = off)\n",
+            "# Counteracts exterior overexposure when driving fast in 1st person.\n",
+            "fp_vehicle_exposure_ev = 0.0\n",
+            "fp_vehicle_speed_exposure_ev = -1.2\n",
             "\n",
             "# --- First-Person Driving Camera (fp-drivecam v0.5.2 by Stygia) ---\n",
             "# Fine-tune all camera physics in fp-drivecam.ini beside villain_fps.so.\n",
@@ -248,6 +256,20 @@ impl Config {
                 "phone_focus" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.phone_focus = b;
+                    }
+                }
+                "fp_vehicle_exposure_ev" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.fp_vehicle_exposure_ev = v.clamp(-4.0, 2.0);
+                    }
+                }
+                "fp_vehicle_speed_exposure_ev" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.fp_vehicle_speed_exposure_ev = v.clamp(-4.0, 2.0);
                     }
                 }
                 "drivecam_enabled" => {

@@ -13,6 +13,7 @@
 mod config;
 mod dial;
 mod drivecam;
+mod exposure;
 mod fov;
 mod manual_gearbox;
 mod phone_focus;
@@ -62,6 +63,7 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     speedometer::apply_config(cfg);
     manual_gearbox::apply_config(cfg, initial);
     drivecam::set_enabled(cfg.drivecam_enabled);
+    exposure::apply_config(cfg);
     phone_focus::set_enabled(cfg.phone_focus);
     fov::apply_config(cfg);
 }
@@ -103,7 +105,7 @@ extern "C" fn on_overlay(ov: &Overlay) {
 #[cfg(unix)]
 #[used]
 #[unsafe(link_section = ".pengvin.mod")]
-static PENGVIN_MOD_META: [u8; 259] = *br#"{"name":"Villain-FPS","author":"Villain-GH","version":"1.2.2","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.2), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#;
+static PENGVIN_MOD_META: [u8; 259] = *br#"{"name":"Villain-FPS","author":"Villain-GH","version":"1.2.3","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.2), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#;
 
 #[cfg(unix)]
 #[unsafe(no_mangle)]
@@ -132,6 +134,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let base = session.host.base;
     let mg = manual_gearbox::install(base, install);
     let dc = drivecam::install(base, install, mod_dir);
+    let exp = exposure::install(base, install);
     let pf = phone_focus::start(base).is_ok();
     let fovs = fov::install(base);
 
@@ -140,10 +143,11 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     listeners.overlay = Some(on_overlay);
 
     log(&format!(
-        "villain-fps v1.2.2 loaded (ini={}, manual6={}, drivecam={}, phone_focus={}, fov={}/3)",
+        "villain-fps v1.2.3 loaded (ini={}, manual6={}, drivecam={}, exposure={}, phone_focus={}, fov={}/3)",
         ini.display(),
         mg,
         dc,
+        exp,
         pf,
         fovs
     ));

@@ -59,6 +59,7 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
     if base == 0 || !game::ptr_ok(cam as u64) {
         return;
     }
+    crate::exposure::note_first_person();
     let Some(rt_lock) = RUNTIME.get() else {
         return;
     };
