@@ -63,8 +63,7 @@ impl SpeedoCanvas {
         // up to large `speedometer_scale` values while staying compact.
         let want_w = ((480.0 * ui_hint).ceil() as u32).clamp(256, 960).min(screen_w);
         let want_h = ((440.0 * ui_hint).ceil() as u32).clamp(256, 880).min(screen_h);
-        let want_ox = screen_w.saturating_sub(want_w);
-        let want_oy = screen_h.saturating_sub(want_h);
+        let (want_ox, want_oy) = crate::speedometer::canvas_origin(screen_w, screen_h, want_w, want_h);
 
         let resized = self.buf_w != want_w || self.buf_h != want_h;
         self.origin_x = want_ox;
@@ -901,14 +900,15 @@ mod tests {
     fn rect_and_outline_draw_nonzero_pixels() {
         let mut c = SpeedoCanvas::new();
         c.begin_frame(1920, 1080);
+        let (ox, oy) = (c.origin_x as f32, c.origin_y as f32);
         let ov = unsafe { c.as_overlay(1920, 1080) };
         unsafe {
-            (ov.rect)(ov.ctx, 1700.0, 950.0, 180.0, 90.0, 0.05, 0.06, 0.08, 0.82, 8.0);
-            (ov.outline)(ov.ctx, 1700.0, 950.0, 180.0, 90.0, 0.35, 0.40, 0.48, 0.65, 8.0, 2.0);
+            (ov.rect)(ov.ctx, ox + 120.0, oy + 120.0, 180.0, 90.0, 0.05, 0.06, 0.08, 0.82, 8.0);
+            (ov.outline)(ov.ctx, ox + 120.0, oy + 120.0, 180.0, 90.0, 0.35, 0.40, 0.48, 0.65, 8.0, 2.0);
         }
         let (dx, dy, w, h, rgba) = c.finish_frame().expect("rect frame should be dirty");
-        assert_eq!(dx + w, 1920);
-        assert_eq!(dy + h, 1080);
+        assert!(dx + w <= 1920);
+        assert!(dy + h <= 1080);
         assert!(count_nonzero_alpha(rgba) > 10_000);
     }
 
@@ -916,10 +916,11 @@ mod tests {
     fn circle_filled_and_stroked_draw_nonzero_pixels() {
         let mut c = SpeedoCanvas::new();
         c.begin_frame(1920, 1080);
+        let (ox, oy) = (c.origin_x as f32, c.origin_y as f32);
         let ov = unsafe { c.as_overlay(1920, 1080) };
         unsafe {
-            (ov.circle)(ov.ctx, 1800.0, 960.0, 84.0, 0.05, 0.06, 0.08, 0.80, 0.0);
-            (ov.circle)(ov.ctx, 1800.0, 960.0, 84.0, 0.90, 0.30, 0.25, 0.90, 2.5);
+            (ov.circle)(ov.ctx, ox + 220.0, oy + 200.0, 84.0, 0.05, 0.06, 0.08, 0.80, 0.0);
+            (ov.circle)(ov.ctx, ox + 220.0, oy + 200.0, 84.0, 0.90, 0.30, 0.25, 0.90, 2.5);
         }
         let (_, _, _, _, rgba) = c.finish_frame().expect("circle frame should be dirty");
         assert!(count_nonzero_alpha(rgba) > 15_000);

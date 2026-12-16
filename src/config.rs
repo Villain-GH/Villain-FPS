@@ -28,6 +28,9 @@ pub struct Config {
     pub speedometer: SpeedoUnits,
     pub speedometer_layout: SpeedoLayout,
     pub speedometer_scale: f32,
+    pub speedometer_opacity: f32,
+    pub speedometer_x: f32,
+    pub speedometer_y: f32,
     pub speedometer_demo: bool,
     pub hdr_paper_white_nits: f32,
     pub dial_colors: DialColors,
@@ -58,6 +61,9 @@ impl Default for Config {
             speedometer: SpeedoUnits::Mph,
             speedometer_layout: SpeedoLayout::Dial,
             speedometer_scale: 1.0,
+            speedometer_opacity: 0.80,
+            speedometer_x: 98.0,
+            speedometer_y: 84.0,
             speedometer_demo: false,
             hdr_paper_white_nits: 250.0,
             dial_colors: DialColors::default(),
@@ -103,6 +109,12 @@ impl Config {
             "speedometer_layout = dial\n",
             "# scale: HUD size multiplier (0.5 to 2.5)\n",
             "speedometer_scale = 1.0\n",
+            "# opacity: HUD opacity (0.1 to 1.0; default 0.80)\n",
+            "speedometer_opacity = 0.80\n",
+            "# position: screen placement in percent (0 = left/top, 50 = center, 100 = right/bottom)\n",
+            "# default (98, 84) sits above the bottom-right Camera Menu / story prompts\n",
+            "speedometer_x = 98.0\n",
+            "speedometer_y = 84.0\n",
             "# demo: show speedometer on foot with sample values (true | false)\n",
             "speedometer_demo = false\n",
             "# hdr_paper_white_nits: Windows HDR overlay brightness in nits (80 to 1000, default 250)\n",
@@ -224,6 +236,27 @@ impl Config {
                         && n.is_finite()
                     {
                         cfg.speedometer_scale = n.clamp(0.5, 2.5);
+                    }
+                }
+                "speedometer_opacity" | "speedometer_alpha" => {
+                    if let Ok(n) = val.parse::<f32>()
+                        && n.is_finite()
+                    {
+                        cfg.speedometer_opacity = n.clamp(0.1, 1.0);
+                    }
+                }
+                "speedometer_x" | "speedometer_pos_x" => {
+                    if let Ok(n) = val.parse::<f32>()
+                        && n.is_finite()
+                    {
+                        cfg.speedometer_x = n.clamp(0.0, 100.0);
+                    }
+                }
+                "speedometer_y" | "speedometer_pos_y" => {
+                    if let Ok(n) = val.parse::<f32>()
+                        && n.is_finite()
+                    {
+                        cfg.speedometer_y = n.clamp(0.0, 100.0);
                     }
                 }
                 "speedometer_demo" => {

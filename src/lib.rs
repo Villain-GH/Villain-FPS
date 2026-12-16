@@ -170,6 +170,9 @@ mod tests {
             speedometer = kmh\n\
             speedometer_layout = man6\n\
             speedometer_scale = 1.4\n\
+            speedometer_opacity = 0.65\n\
+            speedometer_x = 50\n\
+            speedometer_y = 92.5\n\
             speedometer_demo = true\n\
             manual_start_on = true\n\
             manual_up = RB\n\
@@ -182,6 +185,9 @@ mod tests {
         assert_eq!(cfg.speedometer, SpeedoUnits::Kmh);
         assert_eq!(cfg.speedometer_layout, SpeedoLayout::Man6);
         assert!((cfg.speedometer_scale - 1.4).abs() < 1e-4);
+        assert!((cfg.speedometer_opacity - 0.65).abs() < 1e-4);
+        assert!((cfg.speedometer_x - 50.0).abs() < 1e-4);
+        assert!((cfg.speedometer_y - 92.5).abs() < 1e-4);
         assert!(cfg.speedometer_demo);
         assert!(cfg.manual_start_on);
         assert_eq!(cfg.manual_clutch, 0);
