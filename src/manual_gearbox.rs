@@ -220,7 +220,8 @@ fn step(
     let mut out = buttons;
     let mut shift = 0;
     let mut toggled = false;
-    if !driving {
+    let hud_menu = (buttons & pad::DOWN != 0) && keys.0 != pad::DOWN && keys.1 != pad::DOWN;
+    if !driving || hud_menu {
         for i in 0..2 {
             side.keys[i] = if buttons & masks[i] != 0 {
                 Key::Passed
