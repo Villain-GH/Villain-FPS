@@ -154,10 +154,10 @@ pub(super) fn face(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial) {
     let (zeros, rest) = digits.split_at(zeros);
     c.text(
         &[(zeros, ZEROS), (rest, WHITE)],
-        centre.0 + 4.0 * unit,
-        centre.1 + 18.0 * unit,
-        1.85 * unit,
+        centre.0,
+        centre.1 + 20.0 * unit,
+        1.55 * unit,
         SLANT,
     );
-    c.text(&[(dial.unit, LABEL)], centre.0 + 10.0 * unit, centre.1 + 48.0 * unit, 0.52 * unit, SLANT);
+    c.text(&[(dial.unit, LABEL)], centre.0 + 2.0 * unit, centre.1 + 46.0 * unit, 0.50 * unit, SLANT);
 }

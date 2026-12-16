@@ -618,4 +618,102 @@ mod tests {
             assert_eq!(rgba[3], 0, "{style:?} top-left corner should stay transparent");
         }
     }
+
+    #[test]
+    #[ignore = "writes docs preview images as raw RGBA when VILLAIN_FPS_DOCS_OUT is set"]
+    fn render_docs_previews() {
+        let Ok(dir) = std::env::var("VILLAIN_FPS_DOCS_OUT") else { return };
+        let cases: [(&str, Style, Dial); 4] = [
+            (
+                "speedometer-dial",
+                Style::Classic,
+                Dial {
+                    scale: Scale { top: 8000, step: 1000, per: 1000, red: 860 },
+                    needle: 460,
+                    gear: "3".to_owned(),
+                    manual: Some(true),
+                    speed: 68,
+                    unit: "MPH",
+                    alert: false,
+                    gauges: vec![
+                        Level { kind: Kind::Nos, percent: 64 },
+                        Level { kind: Kind::Fuel, percent: 72 },
+                    ],
+                    colors: Colors::default(),
+                },
+            ),
+            (
+                "speedometer-forza",
+                Style::Forza,
+                Dial {
+                    scale: Scale { top: 9000, step: 1000, per: 1000, red: 850 },
+                    needle: 780,
+                    gear: "4".to_owned(),
+                    manual: Some(true),
+                    speed: 124,
+                    unit: "MPH",
+                    alert: false,
+                    gauges: vec![
+                        Level { kind: Kind::Nos, percent: 82 },
+                        Level { kind: Kind::Fuel, percent: 54 },
+                    ],
+                    colors: Colors::default(),
+                },
+            ),
+            (
+                "speedometer-nfs",
+                Style::Nfs,
+                Dial {
+                    scale: Scale { top: 8000, step: 1000, per: 1000, red: 850 },
+                    needle: 910,
+                    gear: "5".to_owned(),
+                    manual: Some(true),
+                    speed: 158,
+                    unit: "MPH",
+                    alert: false,
+                    gauges: vec![
+                        Level { kind: Kind::Nos, percent: 90 },
+                        Level { kind: Kind::Fuel, percent: 41 },
+                    ],
+                    colors: Colors::default(),
+                },
+            ),
+            (
+                "speedometer-custom",
+                Style::Forza,
+                Dial {
+                    scale: Scale { top: 8000, step: 1000, per: 1000, red: 850 },
+                    needle: 760,
+                    gear: "4".to_owned(),
+                    manual: Some(true),
+                    speed: 112,
+                    unit: "MPH",
+                    alert: false,
+                    gauges: vec![
+                        Level { kind: Kind::Nos, percent: 75 },
+                        Level { kind: Kind::Charge, percent: 88 },
+                    ],
+                    colors: Colors {
+                        low: Some([0x39, 0xFF, 0x88]),
+                        mid: Some([0xFF, 0xD4, 0x26]),
+                        redline: Some([0xFF, 0x2E, 0x93]),
+                        needle: Some([0xFF, 0xFF, 0xFF]),
+                        gear: Some([0x39, 0xFF, 0x88]),
+                        nos: Some([0x00, 0xE5, 0xFF]),
+                        fuel: Some([0x7A, 0xFF, 0x5C]),
+                    },
+                },
+            ),
+        ];
+        for (name, style, d) in cases {
+            let (rgba, w, h) = render_rgba(style, &d, 2.0);
+            let path = format!("{dir}/{name}.pam");
+            let mut out = format!(
+                "P7\nWIDTH {w}\nHEIGHT {h}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
+            )
+            .into_bytes();
+            out.extend_from_slice(&rgba);
+            std::fs::write(path, out).expect("write preview pam");
+        }
+    }
 }

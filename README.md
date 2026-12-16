@@ -2,7 +2,9 @@
 
 ![First-person driving with the speedometer dial](docs/first-person.jpg)
 
-<p align="center"><img src="docs/speedometer-dial.png" alt="The speedometer dial: gear, MAN/AUTO, MPH, NOS and fuel bars" width="320"></p>
+| Classic (`dial`, default) | Forza (`forza`) | Need for Speed (`nfs`) | Custom Color Zones (`dial_color_*`) |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/speedometer-dial.png" alt="Classic dial" width="210"> | <img src="docs/speedometer-forza.png" alt="Forza dial" width="210"> | <img src="docs/speedometer-nfs.png" alt="Need for Speed dial" width="210"> | <img src="docs/speedometer-custom.png" alt="Custom color zones example" width="210"> |
 
 First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-camera gameplay FOV for GTA VI (build 1.0.2.1), supporting **Windows (VODKA / LARP / GIMZZY drop-in `villain_fps.dll`)** and **Linux (PengVIn drop-in `villain_fps.so`, or Proton VODKA/LARP)**.
 
