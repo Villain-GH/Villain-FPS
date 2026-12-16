@@ -14,7 +14,7 @@ version = "0.2.3"
 
 [[package]]
 name = "villain-fps"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "libc",
  "pengvin-mod",

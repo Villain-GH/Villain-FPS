@@ -25,8 +25,8 @@ const REVERSE: u64 = 0xe4;
 const FIRST: u64 = 0xe8;
 const DRIVE_NONE: i32 = 3;
 
-const TAP: Duration = Duration::from_millis(250);
-const TOGETHER: Duration = Duration::from_millis(150);
+const TAP: Duration = Duration::from_millis(300);
+const TOGETHER: Duration = Duration::from_millis(250);
 const PULSE: Duration = Duration::from_millis(60);
 const OVER_REV: f32 = 1.15;
 const NEEDED: u32 = 20;
@@ -336,6 +336,9 @@ impl Finder {
             let best = self.candidates.iter().map(|c| c.1).max().unwrap_or(0);
             if score >= best {
                 self.player = gearbox;
+                crate::log(&format!(
+                    "manual6: locked onto player vehicle gearbox ({gearbox:#x})"
+                ));
             }
         }
         self.player == gearbox

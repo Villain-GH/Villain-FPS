@@ -185,7 +185,7 @@ mod runtime {
             false
         };
         crate::log(&format!(
-            "villain-fps v1.2.4 (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
+            "villain-fps v1.2.5 (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
             mod_dir.display()
         ));
 
@@ -214,7 +214,7 @@ mod runtime {
         let pf = crate::phone_focus::start(game_base).is_ok();
         let fovs = crate::fov::install(game_base);
         crate::log(&format!(
-            "villain-fps v1.2.4 loaded (ini={}, first_person={fp}, manual6={mg}, gameinput_pad={gi_pad}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3)",
+            "villain-fps v1.2.5 loaded (ini={}, first_person={fp}, manual6={mg}, gameinput_pad={gi_pad}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3)",
             ini_path.display()
         ));
 

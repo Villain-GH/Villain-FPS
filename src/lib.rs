@@ -105,7 +105,7 @@ extern "C" fn on_overlay(ov: &Overlay) {
 #[cfg(unix)]
 #[used]
 #[unsafe(link_section = ".pengvin.mod")]
-static PENGVIN_MOD_META: [u8; 259] = *br#"{"name":"Villain-FPS","author":"Villain-GH","version":"1.2.4","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.2), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#;
+static PENGVIN_MOD_META: [u8; 259] = *br#"{"name":"Villain-FPS","author":"Villain-GH","version":"1.2.5","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.2), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#;
 
 #[cfg(unix)]
 #[unsafe(no_mangle)]
@@ -143,7 +143,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     listeners.overlay = Some(on_overlay);
 
     log(&format!(
-        "villain-fps v1.2.4 loaded (ini={}, manual6={}, drivecam={}, exposure={}, phone_focus={}, fov={}/3)",
+        "villain-fps v1.2.5 loaded (ini={}, manual6={}, drivecam={}, exposure={}, phone_focus={}, fov={}/3)",
         ini.display(),
         mg,
         dc,
