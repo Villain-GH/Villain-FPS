@@ -8,7 +8,7 @@
 pub mod d3d12_overlay;
 #[cfg(windows)]
 pub mod ffi;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub mod first_person;
 #[cfg(windows)]
 pub mod hook;
@@ -184,7 +184,7 @@ mod runtime {
             false
         };
         crate::log(&format!(
-            "villain-fps v1.1.0 (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
+            "villain-fps v1.2.2 (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
             mod_dir.display()
         ));
 
@@ -211,7 +211,7 @@ mod runtime {
         let pf = crate::phone_focus::start(game_base).is_ok();
         let fovs = crate::fov::install(game_base);
         crate::log(&format!(
-            "villain-fps v1.2.1 loaded (ini={}, first_person={fp}, manual6={mg}, drivecam={dc}, phone_focus={pf}, fov={fovs}/3)",
+            "villain-fps v1.2.2 loaded (ini={}, first_person={fp}, manual6={mg}, drivecam={dc}, phone_focus={pf}, fov={fovs}/3)",
             ini_path.display()
         ));
 
