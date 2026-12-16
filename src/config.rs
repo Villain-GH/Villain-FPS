@@ -38,6 +38,7 @@ pub struct Config {
     pub manual_clutch: u32,
 
     pub first_person: bool,
+    pub phone_focus: bool,
 
     pub drivecam_enabled: bool,
 
@@ -64,6 +65,7 @@ impl Default for Config {
             manual_clutch: pad::LB,
 
             first_person: true,
+            phone_focus: true,
 
             drivecam_enabled: true,
 
@@ -118,6 +120,8 @@ impl Config {
             "\n",
             "# --- First Person (View's 4th step, Windows VODKA/LARP/GIMZZY) ---\n",
             "first_person = true\n",
+            "# phone_focus: keep the world sharp during first-person phone calls (true | false)\n",
+            "phone_focus = true\n",
             "\n",
             "# --- First-Person Driving Camera (fp-drivecam v0.5.2 by Stygia) ---\n",
             "# Fine-tune all camera physics in fp-drivecam.ini beside villain_fps.so.\n",
@@ -239,6 +243,11 @@ impl Config {
                 "first_person" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.first_person = b;
+                    }
+                }
+                "phone_focus" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.phone_focus = b;
                     }
                 }
                 "drivecam_enabled" => {

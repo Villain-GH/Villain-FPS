@@ -15,6 +15,7 @@ mod dial;
 mod drivecam;
 mod fov;
 mod manual_gearbox;
+mod phone_focus;
 mod speedometer;
 #[cfg(any(windows, test))]
 mod win;
@@ -61,6 +62,7 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     speedometer::apply_config(cfg);
     manual_gearbox::apply_config(cfg, initial);
     drivecam::set_enabled(cfg.drivecam_enabled);
+    phone_focus::set_enabled(cfg.phone_focus);
     fov::apply_config(cfg);
 }
 
@@ -125,6 +127,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let base = session.host.base;
     let mg = manual_gearbox::install(base, install);
     let dc = drivecam::install(base, install, mod_dir);
+    let pf = phone_focus::start(base).is_ok();
     let fovs = fov::install(base);
 
     listeners.input.reload = Some(on_reload);
@@ -132,10 +135,11 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     listeners.overlay = Some(on_overlay);
 
     log(&format!(
-        "villain-fps v1.0.0 loaded (ini={}, manual6={}, drivecam={}, fov={}/3)",
+        "villain-fps v1.2.1 loaded (ini={}, manual6={}, drivecam={}, phone_focus={}, fov={}/3)",
         ini.display(),
         mg,
         dc,
+        pf,
         fovs
     ));
     true
