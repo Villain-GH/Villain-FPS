@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::Relaxed};
 #[cfg(windows)]
 use crate::win::ffi::{flush_icache, make_rwx, restore_protect};
 #[cfg(windows)]
-use crate::win::hook::alloc_near;
+use crate::win::hook::{alloc_near, seal_near_rx};
 
 const UPDATE: usize = 0x422_40e0;
 const UPDATE_LEN: usize = 0x203;
@@ -310,7 +310,9 @@ unsafe fn patch_call_stub(site: usize, patch_len: usize, stub: &[u8]) -> Result<
     };
     unsafe {
         std::ptr::copy_nonoverlapping(stub.as_ptr(), stub_ptr, stub.len());
-        flush_icache(stub_addr, stub.len());
+        if !seal_near_rx(stub_ptr, stub.len()) {
+            return Err("VirtualProtect RX failed on stub");
+        }
 
         let Some(old_prot) = make_rwx(site, patch_len) else {
             return Err("VirtualProtect RWX failed");

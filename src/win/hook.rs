@@ -7,20 +7,15 @@ use std::sync::Mutex;
 use pengvin_mod::HookEx;
 
 use crate::win::ffi::{
-    MEM_COMMIT, MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE,
-    VirtualAlloc, VirtualQuery, flush_icache, make_rwx, restore_protect,
+    MEM_COMMIT, MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
+    PAGE_READWRITE, VirtualAlloc, VirtualProtect, VirtualQuery, flush_icache, make_rwx,
+    restore_protect,
 };
 
 const ALLOC_GRANULARITY: usize = 0x1_0000; // 64 KiB
 const MAX_NEAR_DIST: usize = 0x7000_0000; // 1.75 GiB (safely within ±2 GiB rel32)
 
-struct Page {
-    base: usize,
-    used: usize,
-    cap: usize,
-}
-
-static POOL: Mutex<Vec<Page>> = Mutex::new(Vec::new());
+static POOL: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 thread_local! {
     static RET_STACK: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
@@ -34,7 +29,7 @@ unsafe extern "win64" fn pop_ret() -> u64 {
     RET_STACK.with(|s| s.borrow_mut().pop().unwrap_or(0))
 }
 
-unsafe fn try_alloc_page_near(target: usize) -> Option<Page> {
+unsafe fn try_alloc_page_near(target: usize) -> Option<usize> {
     let min_addr = target.saturating_sub(MAX_NEAR_DIST).max(ALLOC_GRANULARITY);
     let max_addr = target.saturating_add(MAX_NEAR_DIST);
 
@@ -59,17 +54,13 @@ unsafe fn try_alloc_page_near(target: usize) -> Option<Page> {
                 let ptr = unsafe {
                     VirtualAlloc(
                         cand as *const c_void,
-                        ALLOC_GRANULARITY,
+                        0x1000,
                         MEM_COMMIT | MEM_RESERVE,
-                        PAGE_EXECUTE_READWRITE,
+                        PAGE_READWRITE,
                     )
                 };
                 if !ptr.is_null() {
-                    return Some(Page {
-                        base: ptr as usize,
-                        used: 0,
-                        cap: ALLOC_GRANULARITY,
-                    });
+                    return Some(ptr as usize);
                 }
             }
         }
@@ -104,17 +95,13 @@ unsafe fn try_alloc_page_near(target: usize) -> Option<Page> {
                 let ptr = unsafe {
                     VirtualAlloc(
                         cand as *const c_void,
-                        ALLOC_GRANULARITY,
+                        0x1000,
                         MEM_COMMIT | MEM_RESERVE,
-                        PAGE_EXECUTE_READWRITE,
+                        PAGE_READWRITE,
                     )
                 };
                 if !ptr.is_null() {
-                    return Some(Page {
-                        base: ptr as usize,
-                        used: 0,
-                        cap: ALLOC_GRANULARITY,
-                    });
+                    return Some(ptr as usize);
                 }
             }
         }
@@ -127,25 +114,28 @@ unsafe fn try_alloc_page_near(target: usize) -> Option<Page> {
     None
 }
 
-/// Allocates `len` bytes of RWX memory within ±2 GiB of `target` (16-byte aligned).
+/// Allocates a dedicated W^X (`PAGE_READWRITE`) 4 KiB page within ±2 GiB of `target`.
+/// Call [`seal_near_rx`] after writing machine code to transition it to `PAGE_EXECUTE_READ`.
 pub unsafe fn alloc_near(target: usize, len: usize) -> Option<*mut u8> {
-    let aligned = len.next_multiple_of(16);
-    if aligned == 0 || aligned > ALLOC_GRANULARITY {
+    if len == 0 || len > 0x1000 {
         return None;
     }
+    let base = unsafe { try_alloc_page_near(target)? };
+    let ptr = base as *mut u8;
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    for page in pool.iter_mut() {
-        if page.base.abs_diff(target) <= MAX_NEAR_DIST && page.used + aligned <= page.cap {
-            let ptr = (page.base + page.used) as *mut u8;
-            page.used += aligned;
-            return Some(ptr);
-        }
-    }
-    let mut page = unsafe { try_alloc_page_near(target)? };
-    let ptr = page.base as *mut u8;
-    page.used = aligned;
-    pool.push(page);
+    pool.push(base);
     Some(ptr)
+}
+
+/// Transitions a trampoline page allocated by [`alloc_near`] from `PAGE_READWRITE` to
+/// `PAGE_EXECUTE_READ` (W^X) and flushes the instruction cache.
+pub unsafe fn seal_near_rx(ptr: *mut u8, len: usize) -> bool {
+    let mut old = 0u32;
+    let ok = unsafe { VirtualProtect(ptr.cast::<c_void>(), len, PAGE_EXECUTE_READ, &mut old) != 0 };
+    if ok {
+        unsafe { flush_icache(ptr as usize, len) };
+    }
+    ok
 }
 
 /// Saves all GPRs, RFLAGS, entry RSP, and XMM0..XMM15 onto the stack in exact `pengvin_mod::RegsEx`
@@ -405,7 +395,9 @@ pub unsafe extern "C" fn stage_ex(
 
     unsafe {
         std::ptr::copy_nonoverlapping(code.as_ptr(), tramp_ptr, code.len());
-        flush_icache(tramp_addr, code.len());
+        if !seal_near_rx(tramp_ptr, code.len()) {
+            return false;
+        }
 
         let Some(old_prot) = make_rwx(address, patch_len) else {
             return false;
