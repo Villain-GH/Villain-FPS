@@ -51,6 +51,32 @@ mod runtime {
         }
     }
 
+    /// `2026-12-17T04:55:47.490Z ` (UTC, same clock as other mods' logs for side-by-side reading).
+    fn utc_stamp() -> String {
+        let d = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = d.as_secs();
+        let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+        // Howard Hinnant's civil_from_days.
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        format!(
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z ",
+            rem / 3600,
+            rem % 3600 / 60,
+            rem % 60,
+            d.subsec_millis()
+        )
+    }
+
     unsafe extern "C" fn host_log(_ctx: usize, ptr: *const u8, len: usize) {
         if ptr.is_null() || len == 0 {
             return;
@@ -58,6 +84,7 @@ mod runtime {
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
         if let Ok(mut g) = LOG_FILE.lock() {
             if let Some(f) = g.as_mut() {
+                let _ = f.write_all(utc_stamp().as_bytes());
                 let _ = f.write_all(bytes);
                 let _ = f.write_all(b"\n");
                 let _ = f.flush();
@@ -185,7 +212,7 @@ mod runtime {
             false
         };
         crate::log(&format!(
-            "villain-fps v1.2.6 (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
+            "villain-fps v1.2.8 (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
             mod_dir.display()
         ));
 
@@ -214,7 +241,7 @@ mod runtime {
         let pf = crate::phone_focus::start(game_base).is_ok();
         let fovs = crate::fov::install(game_base);
         crate::log(&format!(
-            "villain-fps v1.2.6 loaded (ini={}, first_person={fp}, manual6={mg}, gameinput_pad={gi_pad}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3)",
+            "villain-fps v1.2.8 loaded (ini={}, first_person={fp}, manual6={mg}, gameinput_pad={gi_pad}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3)",
             ini_path.display()
         ));
 
@@ -222,6 +249,7 @@ mod runtime {
         loop {
             unsafe { ffi::Sleep(1000) };
             unsafe { pad::try_hook_gameinput(game_base) };
+            unsafe { d3d12_overlay::maintain() };
             if watcher.reload(false) {
                 crate::apply_all(&watcher.current, false);
                 first_person::set_enabled(watcher.current.first_person);

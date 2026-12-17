@@ -12,7 +12,7 @@ use std::cell::{Cell, UnsafeCell};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 use crate::win::ffi::{
     CloseHandle, GetModuleHandleW, GetProcAddress, LoadLibraryW, Sleep, make_rw, restore_protect,
@@ -1644,7 +1644,11 @@ const TABLE_LEN: usize = 8;
 
 struct VtEntry {
     vtable: AtomicUsize,
+    /// Current chain target per slot (updated when another mod replaces our slot and we re-hook).
     orig: [AtomicUsize; 4],
+    /// Target captured at first hook; used when a re-entrant call shows the chain loops back to us.
+    first: [AtomicUsize; 4],
+    rehooks: [AtomicU32; 4],
 }
 
 impl VtEntry {
@@ -1652,6 +1656,8 @@ impl VtEntry {
         Self {
             vtable: AtomicUsize::new(0),
             orig: [const { AtomicUsize::new(0) }; 4],
+            first: [const { AtomicUsize::new(0) }; 4],
+            rehooks: [const { AtomicU32::new(0) }; 4],
         }
     }
 }
@@ -1688,6 +1694,21 @@ const REG_LEN: usize = 8;
 static REG_SC: [AtomicUsize; REG_LEN] = [const { AtomicUsize::new(0) }; REG_LEN];
 static REG_QUEUE: [AtomicUsize; REG_LEN] = [const { AtomicUsize::new(0) }; REG_LEN];
 static PRIMARY_SC: AtomicUsize = AtomicUsize::new(0);
+/// Presents from other registered swapchains since the primary last presented.
+static PRIMARY_IDLE: AtomicU32 = AtomicU32::new(0);
+/// Another registered swapchain takes over as primary after this many presents without the
+/// primary presenting (a mod's throwaway swapchain made after the game's must not hide the HUD).
+const PRIMARY_SWITCH_PRESENTS: u32 = 30;
+/// Present / Present1 calls that reached our hooks (maintain() uses it to see if the chain still
+/// passes through us).
+static PRESENT_HITS: AtomicU64 = AtomicU64::new(0);
+static LAST_PRESENT_HITS: AtomicU64 = AtomicU64::new(0);
+static MAINTAIN_TICKS: AtomicU32 = AtomicU32::new(0);
+const MAX_REHOOKS: u32 = 3;
+static LOGGED_UNREGISTERED: AtomicBool = AtomicBool::new(false);
+static LOGGED_FIRST_DRAW: AtomicBool = AtomicBool::new(false);
+static LOGGED_NO_SWAPCHAIN: AtomicBool = AtomicBool::new(false);
+static LOGGED_CHAINED: AtomicBool = AtomicBool::new(false);
 
 fn register_swapchain(sc: usize, queue: usize) {
     for i in 0..REG_LEN {
@@ -1768,6 +1789,7 @@ fn spin_lock(flag: &'static AtomicBool, max_ms: u32) -> Option<BusyGuard> {
 thread_local! {
     static IN_PRESENT: Cell<bool> = const { Cell::new(false) };
     static IN_RESIZE: Cell<bool> = const { Cell::new(false) };
+    static IN_CREATE: Cell<bool> = const { Cell::new(false) };
 }
 
 // ---- Vtable patching helpers ----
@@ -1785,6 +1807,21 @@ fn entry_for(table: &'static Table, vt: usize) -> Option<&'static VtEntry> {
         }
     }
     None
+}
+
+/// Chain target for a call that re-entered our hook on the same thread: another mod's hook sits
+/// between us and saved *our* hook as its original. Skip to what we first captured so the chain
+/// ends instead of looping.
+fn first_for(table: &'static Table, vt: usize, kind: usize) -> usize {
+    for e in table.iter() {
+        if e.vtable.load(Acquire) == vt {
+            let o = e.first[kind].load(Acquire);
+            if o != 0 {
+                return o;
+            }
+        }
+    }
+    orig_for(table, vt, kind)
 }
 
 fn orig_for(table: &'static Table, vt: usize, kind: usize) -> usize {
@@ -1828,9 +1865,11 @@ unsafe fn hook_vtable_slot(
     if cur == 0 || cur == ours {
         return false;
     }
+    entry.first[kind].store(cur, Release);
     entry.orig[kind].store(cur, Release);
     if !unsafe { write_word(addr, ours) } {
         entry.orig[kind].store(0, Release);
+        entry.first[kind].store(0, Release);
         return false;
     }
     true
@@ -1955,6 +1994,10 @@ unsafe fn after_create(hr: HRESULT, device: *mut c_void, pp: *mut *mut c_void) {
         hook_swapchain(sc);
     }
     register_swapchain(sc as usize, device as usize);
+    crate::log(&format!(
+        "villain-fps: overlay: swapchain {:#x} created on queue {:#x}; hooked, now primary",
+        sc as usize, device as usize
+    ));
 }
 
 unsafe extern "system" fn hk_create_factory1(riid: *const Guid, pp: *mut *mut c_void) -> HRESULT {
@@ -1995,12 +2038,23 @@ unsafe extern "system" fn hk_create_swapchain(
     desc: *mut c_void,
     pp: *mut *mut c_void,
 ) -> HRESULT {
-    let orig = orig_for(&FACTORIES, unsafe { vtable_of(this) }, F_CREATE);
+    let vt = unsafe { vtable_of(this) };
+    if IN_CREATE.get() {
+        let first = first_for(&FACTORIES, vt, F_CREATE);
+        if first == 0 {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        let f: CreateSwapChainFn = unsafe { std::mem::transmute(first) };
+        return unsafe { f(this, device, desc, pp) };
+    }
+    let orig = orig_for(&FACTORIES, vt, F_CREATE);
     if orig == 0 {
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: CreateSwapChainFn = unsafe { std::mem::transmute(orig) };
+    IN_CREATE.set(true);
     let hr = unsafe { f(this, device, desc, pp) };
+    IN_CREATE.set(false);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { after_create(hr, device, pp) }));
     hr
 }
@@ -2014,12 +2068,23 @@ unsafe extern "system" fn hk_create_for_hwnd(
     output: *mut c_void,
     pp: *mut *mut c_void,
 ) -> HRESULT {
-    let orig = orig_for(&FACTORIES, unsafe { vtable_of(this) }, F_HWND);
+    let vt = unsafe { vtable_of(this) };
+    if IN_CREATE.get() {
+        let first = first_for(&FACTORIES, vt, F_HWND);
+        if first == 0 {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        let f: CreateForHwndFn = unsafe { std::mem::transmute(first) };
+        return unsafe { f(this, device, hwnd, desc, fullscreen, output, pp) };
+    }
+    let orig = orig_for(&FACTORIES, vt, F_HWND);
     if orig == 0 {
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: CreateForHwndFn = unsafe { std::mem::transmute(orig) };
+    IN_CREATE.set(true);
     let hr = unsafe { f(this, device, hwnd, desc, fullscreen, output, pp) };
+    IN_CREATE.set(false);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { after_create(hr, device, pp) }));
     hr
 }
@@ -2032,12 +2097,23 @@ unsafe extern "system" fn hk_create_for_core_window(
     output: *mut c_void,
     pp: *mut *mut c_void,
 ) -> HRESULT {
-    let orig = orig_for(&FACTORIES, unsafe { vtable_of(this) }, F_CORE);
+    let vt = unsafe { vtable_of(this) };
+    if IN_CREATE.get() {
+        let first = first_for(&FACTORIES, vt, F_CORE);
+        if first == 0 {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        let f: CreateForCoreWindowFn = unsafe { std::mem::transmute(first) };
+        return unsafe { f(this, device, window, desc, output, pp) };
+    }
+    let orig = orig_for(&FACTORIES, vt, F_CORE);
     if orig == 0 {
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: CreateForCoreWindowFn = unsafe { std::mem::transmute(orig) };
+    IN_CREATE.set(true);
     let hr = unsafe { f(this, device, window, desc, output, pp) };
+    IN_CREATE.set(false);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { after_create(hr, device, pp) }));
     hr
 }
@@ -2049,12 +2125,23 @@ unsafe extern "system" fn hk_create_for_composition(
     output: *mut c_void,
     pp: *mut *mut c_void,
 ) -> HRESULT {
-    let orig = orig_for(&FACTORIES, unsafe { vtable_of(this) }, F_COMP);
+    let vt = unsafe { vtable_of(this) };
+    if IN_CREATE.get() {
+        let first = first_for(&FACTORIES, vt, F_COMP);
+        if first == 0 {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        let f: CreateForCompositionFn = unsafe { std::mem::transmute(first) };
+        return unsafe { f(this, device, desc, output, pp) };
+    }
+    let orig = orig_for(&FACTORIES, vt, F_COMP);
     if orig == 0 {
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: CreateForCompositionFn = unsafe { std::mem::transmute(orig) };
+    IN_CREATE.set(true);
     let hr = unsafe { f(this, device, desc, output, pp) };
+    IN_CREATE.set(false);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { after_create(hr, device, pp) }));
     hr
 }
@@ -2066,12 +2153,26 @@ unsafe fn on_present(sc: *mut c_void) {
         return;
     }
     let sc_addr = sc as usize;
-    if PRIMARY_SC.load(Acquire) != sc_addr {
-        return;
-    }
     let Some(queue_addr) = queue_of_swapchain(sc_addr) else {
+        if !LOGGED_UNREGISTERED.swap(true, Relaxed) {
+            crate::log(&format!(
+                "villain-fps: overlay: present on swapchain {sc_addr:#x} that was not created through our hooks; no queue known, nothing drawn on it"
+            ));
+        }
         return;
     };
+    let primary = PRIMARY_SC.load(Acquire);
+    if primary == sc_addr {
+        PRIMARY_IDLE.store(0, Relaxed);
+    } else if PRIMARY_IDLE.fetch_add(1, Relaxed) + 1 >= PRIMARY_SWITCH_PRESENTS {
+        PRIMARY_SC.store(sc_addr, Release);
+        PRIMARY_IDLE.store(0, Relaxed);
+        crate::log(&format!(
+            "villain-fps: overlay: primary swapchain {primary:#x} stopped presenting; drawing on {sc_addr:#x}"
+        ));
+    } else {
+        return;
+    }
     let game_base = GAME_BASE.load(Acquire);
     if game_base == 0 {
         return;
@@ -2086,6 +2187,11 @@ unsafe fn on_present(sc: *mut c_void) {
     match unsafe { st.present(sc, queue_addr as *mut c_void, game_base) } {
         Ok(()) => {
             STRIKES.store(0, Relaxed);
+            if !LOGGED_FIRST_DRAW.swap(true, Relaxed) {
+                crate::log(&format!(
+                    "villain-fps: overlay: rendering on swapchain {sc_addr:#x}"
+                ));
+            }
         }
         Err(e) => {
             let n = STRIKES.fetch_add(1, Relaxed) + 1;
@@ -2102,14 +2208,25 @@ unsafe fn on_present(sc: *mut c_void) {
 }
 
 unsafe extern "system" fn hk_present(this: *mut c_void, sync: u32, flags: u32) -> HRESULT {
-    let orig = orig_for(&SWAPCHAINS, unsafe { vtable_of(this) }, S_PRESENT);
+    let vt = unsafe { vtable_of(this) };
+    if IN_PRESENT.get() {
+        let first = first_for(&SWAPCHAINS, vt, S_PRESENT);
+        if first == 0 {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        let f: PresentFn = unsafe { std::mem::transmute(first) };
+        return unsafe { f(this, sync, flags) };
+    }
+    let orig = orig_for(&SWAPCHAINS, vt, S_PRESENT);
     if orig == 0 {
         return DXGI_ERROR_INVALID_CALL;
     }
+    PRESENT_HITS.fetch_add(1, Relaxed);
     let f: PresentFn = unsafe { std::mem::transmute(orig) };
-    if (flags & DXGI_PRESENT_TEST) != 0 || DISABLED.load(Relaxed) || IN_PRESENT.replace(true) {
+    if (flags & DXGI_PRESENT_TEST) != 0 || DISABLED.load(Relaxed) {
         return unsafe { f(this, sync, flags) };
     }
+    IN_PRESENT.set(true);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { on_present(this) }));
     let hr = unsafe { f(this, sync, flags) };
     IN_PRESENT.set(false);
@@ -2122,14 +2239,25 @@ unsafe extern "system" fn hk_present1(
     flags: u32,
     params: *const c_void,
 ) -> HRESULT {
-    let orig = orig_for(&SWAPCHAINS, unsafe { vtable_of(this) }, S_PRESENT1);
+    let vt = unsafe { vtable_of(this) };
+    if IN_PRESENT.get() {
+        let first = first_for(&SWAPCHAINS, vt, S_PRESENT1);
+        if first == 0 {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        let f: Present1Fn = unsafe { std::mem::transmute(first) };
+        return unsafe { f(this, sync, flags, params) };
+    }
+    let orig = orig_for(&SWAPCHAINS, vt, S_PRESENT1);
     if orig == 0 {
         return DXGI_ERROR_INVALID_CALL;
     }
+    PRESENT_HITS.fetch_add(1, Relaxed);
     let f: Present1Fn = unsafe { std::mem::transmute(orig) };
-    if (flags & DXGI_PRESENT_TEST) != 0 || DISABLED.load(Relaxed) || IN_PRESENT.replace(true) {
+    if (flags & DXGI_PRESENT_TEST) != 0 || DISABLED.load(Relaxed) {
         return unsafe { f(this, sync, flags, params) };
     }
+    IN_PRESENT.set(true);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { on_present(this) }));
     let hr = unsafe { f(this, sync, flags, params) };
     IN_PRESENT.set(false);
@@ -2155,14 +2283,21 @@ unsafe extern "system" fn hk_resize(
     fmt: u32,
     flags: u32,
 ) -> HRESULT {
-    let orig = orig_for(&SWAPCHAINS, unsafe { vtable_of(this) }, S_RESIZE);
+    let vt = unsafe { vtable_of(this) };
+    if IN_RESIZE.get() {
+        let first = first_for(&SWAPCHAINS, vt, S_RESIZE);
+        if first == 0 {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        let f: ResizeFn = unsafe { std::mem::transmute(first) };
+        return unsafe { f(this, count, w, h, fmt, flags) };
+    }
+    let orig = orig_for(&SWAPCHAINS, vt, S_RESIZE);
     if orig == 0 {
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: ResizeFn = unsafe { std::mem::transmute(orig) };
-    if IN_RESIZE.replace(true) {
-        return unsafe { f(this, count, w, h, fmt, flags) };
-    }
+    IN_RESIZE.set(true);
     let _held = catch_unwind(AssertUnwindSafe(|| unsafe { resize_enter(this) })).unwrap_or(None);
     let hr = unsafe { f(this, count, w, h, fmt, flags) };
     IN_RESIZE.set(false);
@@ -2179,18 +2314,118 @@ unsafe extern "system" fn hk_resize1(
     node_mask: *const u32,
     queues: *const *mut c_void,
 ) -> HRESULT {
-    let orig = orig_for(&SWAPCHAINS, unsafe { vtable_of(this) }, S_RESIZE1);
+    let vt = unsafe { vtable_of(this) };
+    if IN_RESIZE.get() {
+        let first = first_for(&SWAPCHAINS, vt, S_RESIZE1);
+        if first == 0 {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        let f: Resize1Fn = unsafe { std::mem::transmute(first) };
+        return unsafe { f(this, count, w, h, fmt, flags, node_mask, queues) };
+    }
+    let orig = orig_for(&SWAPCHAINS, vt, S_RESIZE1);
     if orig == 0 {
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: Resize1Fn = unsafe { std::mem::transmute(orig) };
-    if IN_RESIZE.replace(true) {
-        return unsafe { f(this, count, w, h, fmt, flags, node_mask, queues) };
-    }
+    IN_RESIZE.set(true);
     let _held = catch_unwind(AssertUnwindSafe(|| unsafe { resize_enter(this) })).unwrap_or(None);
     let hr = unsafe { f(this, count, w, h, fmt, flags, node_mask, queues) };
     IN_RESIZE.set(false);
     hr
+}
+
+// ---- Hook maintenance (other overlays sharing the DXGI vtables) ----
+
+fn factory_hook(kind: usize) -> usize {
+    match kind {
+        F_CREATE => hk_create_swapchain as *const () as usize,
+        F_HWND => hk_create_for_hwnd as *const () as usize,
+        F_CORE => hk_create_for_core_window as *const () as usize,
+        _ => hk_create_for_composition as *const () as usize,
+    }
+}
+
+fn swapchain_hook(kind: usize) -> usize {
+    match kind {
+        S_PRESENT => hk_present as *const () as usize,
+        S_PRESENT1 => hk_present1 as *const () as usize,
+        S_RESIZE => hk_resize as *const () as usize,
+        _ => hk_resize1 as *const () as usize,
+    }
+}
+
+/// Puts our hook back in any factory / swapchain slot another mod replaced without chaining to
+/// us, and chains to that mod's hook so both run. Swapchain slots are left alone while presents
+/// still reach us (the other mod chains through us already).
+unsafe fn repair_table(
+    table: &'static Table,
+    what: &str,
+    slots: &[usize; 4],
+    ours: fn(usize) -> usize,
+    chained: bool,
+) {
+    for e in table.iter() {
+        let vt = e.vtable.load(Acquire);
+        if vt == 0 {
+            continue;
+        }
+        for kind in 0..4 {
+            let orig = e.orig[kind].load(Acquire);
+            if orig == 0 {
+                continue;
+            }
+            let addr = vt + slots[kind] * size_of::<usize>();
+            let cur = unsafe { *(addr as *const usize) };
+            let our = ours(kind);
+            if cur == our || cur == 0 {
+                continue;
+            }
+            if chained {
+                if !LOGGED_CHAINED.swap(true, Relaxed) {
+                    crate::log(&format!(
+                        "villain-fps: overlay: {what} slot {kind} now {cur:#x}, but calls still reach our hooks (chained); left as is"
+                    ));
+                }
+                continue;
+            }
+            let n = e.rehooks[kind].load(Relaxed);
+            if n >= MAX_REHOOKS {
+                continue;
+            }
+            e.rehooks[kind].store(n + 1, Relaxed);
+            if cur != orig {
+                e.orig[kind].store(cur, Release);
+            }
+            let ok = unsafe { write_word(addr, our) };
+            crate::log(&format!(
+                "villain-fps: overlay: {what} slot {kind} (vtable {vt:#x}) was replaced by {cur:#x}; re-hooked={ok}, chaining to it ({}/{MAX_REHOOKS})",
+                n + 1
+            ));
+        }
+    }
+}
+
+/// Called about once a second from the worker loop.
+pub unsafe fn maintain() {
+    if !INSTALLED.load(Acquire) || DISABLED.load(Relaxed) {
+        return;
+    }
+    let ticks = MAINTAIN_TICKS.fetch_add(1, Relaxed) + 1;
+    if ticks == 20 && PRIMARY_SC.load(Acquire) == 0 && !LOGGED_NO_SWAPCHAIN.swap(true, Relaxed) {
+        crate::log(
+            "villain-fps: overlay: no swapchain seen 20 s after install (game or another mod created it outside our factory hooks)",
+        );
+    }
+    let Some(_lock) = try_lock(&HOOK_LOCK) else {
+        return;
+    };
+    let hits = PRESENT_HITS.load(Relaxed);
+    let reaching = hits != LAST_PRESENT_HITS.swap(hits, Relaxed);
+    unsafe {
+        repair_table(&FACTORIES, "factory", &FACTORY_SLOTS, factory_hook, false);
+        repair_table(&SWAPCHAINS, "swapchain", &SWAPCHAIN_SLOTS, swapchain_hook, reaching);
+    }
 }
 
 // ---- Public installer ----
