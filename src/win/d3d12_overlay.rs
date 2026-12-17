@@ -1787,9 +1787,13 @@ fn spin_lock(flag: &'static AtomicBool, max_ms: u32) -> Option<BusyGuard> {
 }
 
 thread_local! {
-    static IN_PRESENT: Cell<bool> = const { Cell::new(false) };
-    static IN_RESIZE: Cell<bool> = const { Cell::new(false) };
-    static IN_CREATE: Cell<bool> = const { Cell::new(false) };
+    // Object (`this`) of the outer hooked call on this thread, 0 when none. A re-entrant call on
+    // the SAME object is a hook loop (another mod saved our hook as its original); on a different
+    // object it is a legitimate nested call (frame generation / proxy swapchains) and must run the
+    // full chain so mods hooked after us still see it.
+    static IN_PRESENT: Cell<usize> = const { Cell::new(0) };
+    static IN_RESIZE: Cell<usize> = const { Cell::new(0) };
+    static IN_CREATE: Cell<usize> = const { Cell::new(0) };
 }
 
 // ---- Vtable patching helpers ----
@@ -1809,14 +1813,32 @@ fn entry_for(table: &'static Table, vt: usize) -> Option<&'static VtEntry> {
     None
 }
 
-/// Chain target for a call that re-entered our hook on the same thread: another mod's hook sits
-/// between us and saved *our* hook as its original. Skip to what we first captured so the chain
-/// ends instead of looping.
+/// Chain target for a call that re-entered our hook on the same thread for the same object:
+/// another mod's hook sits between us and saved *our* hook as its original. Skip to what we first
+/// captured so the chain ends instead of looping, and make that our chain target from now on:
+/// the mod above us already calls us, so chaining to it again would run it twice per call.
 fn first_for(table: &'static Table, vt: usize, kind: usize) -> usize {
     for e in table.iter() {
         if e.vtable.load(Acquire) == vt {
             let o = e.first[kind].load(Acquire);
             if o != 0 {
+                // Only when that mod holds the slot. If we hold it (after a repair), the loop
+                // ours -> it -> ours is how it gets called at all; dropping it would hide it.
+                let (slots, ours) = if std::ptr::eq(table, &FACTORIES) {
+                    (&FACTORY_SLOTS, factory_hook(kind))
+                } else {
+                    (&SWAPCHAIN_SLOTS, swapchain_hook(kind))
+                };
+                let held = unsafe { *((vt + slots[kind] * size_of::<usize>()) as *const usize) };
+                if held == ours {
+                    return o;
+                }
+                let was = e.orig[kind].swap(o, AcqRel);
+                if was != o {
+                    crate::log(&format!(
+                        "villain-fps: overlay: slot {kind} (vtable {vt:#x}): {was:#x} calls back into us; chaining past it to {o:#x}"
+                    ));
+                }
                 return o;
             }
         }
@@ -2039,7 +2061,7 @@ unsafe extern "system" fn hk_create_swapchain(
     pp: *mut *mut c_void,
 ) -> HRESULT {
     let vt = unsafe { vtable_of(this) };
-    if IN_CREATE.get() {
+    if IN_CREATE.get() == this as usize {
         let first = first_for(&FACTORIES, vt, F_CREATE);
         if first == 0 {
             return DXGI_ERROR_INVALID_CALL;
@@ -2052,9 +2074,9 @@ unsafe extern "system" fn hk_create_swapchain(
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: CreateSwapChainFn = unsafe { std::mem::transmute(orig) };
-    IN_CREATE.set(true);
+    let outer = IN_CREATE.replace(this as usize);
     let hr = unsafe { f(this, device, desc, pp) };
-    IN_CREATE.set(false);
+    IN_CREATE.set(outer);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { after_create(hr, device, pp) }));
     hr
 }
@@ -2069,7 +2091,7 @@ unsafe extern "system" fn hk_create_for_hwnd(
     pp: *mut *mut c_void,
 ) -> HRESULT {
     let vt = unsafe { vtable_of(this) };
-    if IN_CREATE.get() {
+    if IN_CREATE.get() == this as usize {
         let first = first_for(&FACTORIES, vt, F_HWND);
         if first == 0 {
             return DXGI_ERROR_INVALID_CALL;
@@ -2082,9 +2104,9 @@ unsafe extern "system" fn hk_create_for_hwnd(
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: CreateForHwndFn = unsafe { std::mem::transmute(orig) };
-    IN_CREATE.set(true);
+    let outer = IN_CREATE.replace(this as usize);
     let hr = unsafe { f(this, device, hwnd, desc, fullscreen, output, pp) };
-    IN_CREATE.set(false);
+    IN_CREATE.set(outer);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { after_create(hr, device, pp) }));
     hr
 }
@@ -2098,7 +2120,7 @@ unsafe extern "system" fn hk_create_for_core_window(
     pp: *mut *mut c_void,
 ) -> HRESULT {
     let vt = unsafe { vtable_of(this) };
-    if IN_CREATE.get() {
+    if IN_CREATE.get() == this as usize {
         let first = first_for(&FACTORIES, vt, F_CORE);
         if first == 0 {
             return DXGI_ERROR_INVALID_CALL;
@@ -2111,9 +2133,9 @@ unsafe extern "system" fn hk_create_for_core_window(
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: CreateForCoreWindowFn = unsafe { std::mem::transmute(orig) };
-    IN_CREATE.set(true);
+    let outer = IN_CREATE.replace(this as usize);
     let hr = unsafe { f(this, device, window, desc, output, pp) };
-    IN_CREATE.set(false);
+    IN_CREATE.set(outer);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { after_create(hr, device, pp) }));
     hr
 }
@@ -2126,7 +2148,7 @@ unsafe extern "system" fn hk_create_for_composition(
     pp: *mut *mut c_void,
 ) -> HRESULT {
     let vt = unsafe { vtable_of(this) };
-    if IN_CREATE.get() {
+    if IN_CREATE.get() == this as usize {
         let first = first_for(&FACTORIES, vt, F_COMP);
         if first == 0 {
             return DXGI_ERROR_INVALID_CALL;
@@ -2139,9 +2161,9 @@ unsafe extern "system" fn hk_create_for_composition(
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: CreateForCompositionFn = unsafe { std::mem::transmute(orig) };
-    IN_CREATE.set(true);
+    let outer = IN_CREATE.replace(this as usize);
     let hr = unsafe { f(this, device, desc, output, pp) };
-    IN_CREATE.set(false);
+    IN_CREATE.set(outer);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { after_create(hr, device, pp) }));
     hr
 }
@@ -2209,7 +2231,8 @@ unsafe fn on_present(sc: *mut c_void) {
 
 unsafe extern "system" fn hk_present(this: *mut c_void, sync: u32, flags: u32) -> HRESULT {
     let vt = unsafe { vtable_of(this) };
-    if IN_PRESENT.get() {
+    let outer = IN_PRESENT.get();
+    if outer == this as usize {
         let first = first_for(&SWAPCHAINS, vt, S_PRESENT);
         if first == 0 {
             return DXGI_ERROR_INVALID_CALL;
@@ -2223,13 +2246,13 @@ unsafe extern "system" fn hk_present(this: *mut c_void, sync: u32, flags: u32) -
     }
     PRESENT_HITS.fetch_add(1, Relaxed);
     let f: PresentFn = unsafe { std::mem::transmute(orig) };
-    if (flags & DXGI_PRESENT_TEST) != 0 || DISABLED.load(Relaxed) {
+    if (flags & DXGI_PRESENT_TEST) != 0 || DISABLED.load(Relaxed) || outer != 0 {
         return unsafe { f(this, sync, flags) };
     }
-    IN_PRESENT.set(true);
+    IN_PRESENT.set(this as usize);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { on_present(this) }));
     let hr = unsafe { f(this, sync, flags) };
-    IN_PRESENT.set(false);
+    IN_PRESENT.set(0);
     hr
 }
 
@@ -2240,7 +2263,8 @@ unsafe extern "system" fn hk_present1(
     params: *const c_void,
 ) -> HRESULT {
     let vt = unsafe { vtable_of(this) };
-    if IN_PRESENT.get() {
+    let outer = IN_PRESENT.get();
+    if outer == this as usize {
         let first = first_for(&SWAPCHAINS, vt, S_PRESENT1);
         if first == 0 {
             return DXGI_ERROR_INVALID_CALL;
@@ -2254,13 +2278,13 @@ unsafe extern "system" fn hk_present1(
     }
     PRESENT_HITS.fetch_add(1, Relaxed);
     let f: Present1Fn = unsafe { std::mem::transmute(orig) };
-    if (flags & DXGI_PRESENT_TEST) != 0 || DISABLED.load(Relaxed) {
+    if (flags & DXGI_PRESENT_TEST) != 0 || DISABLED.load(Relaxed) || outer != 0 {
         return unsafe { f(this, sync, flags, params) };
     }
-    IN_PRESENT.set(true);
+    IN_PRESENT.set(this as usize);
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe { on_present(this) }));
     let hr = unsafe { f(this, sync, flags, params) };
-    IN_PRESENT.set(false);
+    IN_PRESENT.set(0);
     hr
 }
 
@@ -2284,7 +2308,8 @@ unsafe extern "system" fn hk_resize(
     flags: u32,
 ) -> HRESULT {
     let vt = unsafe { vtable_of(this) };
-    if IN_RESIZE.get() {
+    let outer = IN_RESIZE.get();
+    if outer == this as usize {
         let first = first_for(&SWAPCHAINS, vt, S_RESIZE);
         if first == 0 {
             return DXGI_ERROR_INVALID_CALL;
@@ -2297,10 +2322,13 @@ unsafe extern "system" fn hk_resize(
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: ResizeFn = unsafe { std::mem::transmute(orig) };
-    IN_RESIZE.set(true);
+    if outer != 0 {
+        return unsafe { f(this, count, w, h, fmt, flags) };
+    }
+    IN_RESIZE.set(this as usize);
     let _held = catch_unwind(AssertUnwindSafe(|| unsafe { resize_enter(this) })).unwrap_or(None);
     let hr = unsafe { f(this, count, w, h, fmt, flags) };
-    IN_RESIZE.set(false);
+    IN_RESIZE.set(0);
     hr
 }
 
@@ -2315,7 +2343,8 @@ unsafe extern "system" fn hk_resize1(
     queues: *const *mut c_void,
 ) -> HRESULT {
     let vt = unsafe { vtable_of(this) };
-    if IN_RESIZE.get() {
+    let outer = IN_RESIZE.get();
+    if outer == this as usize {
         let first = first_for(&SWAPCHAINS, vt, S_RESIZE1);
         if first == 0 {
             return DXGI_ERROR_INVALID_CALL;
@@ -2328,10 +2357,13 @@ unsafe extern "system" fn hk_resize1(
         return DXGI_ERROR_INVALID_CALL;
     }
     let f: Resize1Fn = unsafe { std::mem::transmute(orig) };
-    IN_RESIZE.set(true);
+    if outer != 0 {
+        return unsafe { f(this, count, w, h, fmt, flags, node_mask, queues) };
+    }
+    IN_RESIZE.set(this as usize);
     let _held = catch_unwind(AssertUnwindSafe(|| unsafe { resize_enter(this) })).unwrap_or(None);
     let hr = unsafe { f(this, count, w, h, fmt, flags, node_mask, queues) };
-    IN_RESIZE.set(false);
+    IN_RESIZE.set(0);
     hr
 }
 
