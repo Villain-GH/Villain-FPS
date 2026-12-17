@@ -18,7 +18,7 @@ use crate::win::ffi::{
     CloseHandle, GetModuleHandleW, GetProcAddress, LoadLibraryW, Sleep, make_rw, restore_protect,
 };
 use crate::win::iat::hook_iat;
-use crate::win::raster::SpeedoCanvas;
+use crate::win::raster::{Frame, SpeedoCanvas};
 
 // ---- Additional kernel32 bindings not in crate::win::ffi ----
 
@@ -1451,6 +1451,8 @@ struct OverlayState {
     gpu: Option<Box<Gpu>>,
     shaders: Shaders,
     canvas: SpeedoCanvas,
+    /// The canvas changed since the texture was last uploaded.
+    upload_pending: bool,
     no_sc3: bool,
     present_count: u64,
 }
@@ -1481,6 +1483,7 @@ impl OverlayState {
             gpu: None,
             shaders: Shaders::NotTried,
             canvas: SpeedoCanvas::new(),
+            upload_pending: false,
             no_sc3: false,
             present_count: 0,
         }
@@ -1560,11 +1563,15 @@ impl OverlayState {
             gpu: gpu_slot,
             shaders,
             canvas,
+            upload_pending,
             ..
         } = self;
-        let Some((dst_x, dst_y, tex_w, tex_h, rgba)) = canvas.draw(bb_w, bb_h, game_base) else {
+        let Some(Frame { x: dst_x, y: dst_y, w: tex_w, h: tex_h, rgba, changed }) =
+            canvas.draw(bb_w, bb_h, game_base)
+        else {
             return Ok(());
         };
+        *upload_pending |= changed;
         if tex_w == 0 || tex_h == 0 || rgba.len() < (tex_w as usize) * (tex_h as usize) * 4 {
             return Ok(());
         }
@@ -1619,7 +1626,9 @@ impl OverlayState {
         if !upload_ready && !tex.valid {
             return Ok(());
         }
-        if upload_ready {
+        // Same pixels as the texture holds: draw it again without copying.
+        let upload_now = upload_ready && (*upload_pending || !tex.valid);
+        if upload_now {
             let dst_slice = unsafe { std::slice::from_raw_parts_mut(tex.mapped, tex.upload_len) };
             let row_bytes = (tex_w as usize) * 4;
             let pitch = tex.pitch as usize;
@@ -1634,7 +1643,11 @@ impl OverlayState {
             }
         }
 
-        unsafe { gpu.submit_quad(queue, bb.ptr(), rtv_fmt, slot, dst_x, dst_y, upload_ready) }
+        unsafe { gpu.submit_quad(queue, bb.ptr(), rtv_fmt, slot, dst_x, dst_y, upload_now)? };
+        if upload_now {
+            *upload_pending = false;
+        }
+        Ok(())
     }
 }
 

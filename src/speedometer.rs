@@ -87,6 +87,7 @@ struct State {
     fuel_start: Option<f32>,
     fuel_seen: bool,
     canvas: Option<CanvasCache>,
+    painter: dial::Painter,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -115,6 +116,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     fuel_start: None,
     fuel_seen: false,
     canvas: None,
+    painter: dial::Painter::new(),
 });
 
 pub fn apply_config(cfg: &Config) {
@@ -383,7 +385,7 @@ fn draw_dial_canvas(
     };
 
     if needs_render {
-        let (rgba, w, h) = dial::render_rgba(style, &d, k);
+        let (rgba, w, h) = s.painter.render(style, &d, k);
         let recreate = s.canvas.as_ref().is_none_or(|c| c.w != w || c.h != h);
         let id = if recreate {
             if let Some(old) = s.canvas.take() {

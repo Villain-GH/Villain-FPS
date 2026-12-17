@@ -53,7 +53,11 @@ END
 
     fs::write(&rc_path, rc).expect("write villain_fps.rc");
 
-    let status = Command::new("x86_64-w64-mingw32-windres")
+    // Resource compiler: `WINDRES` when set, else the mingw-w64 cross one. Without it the DLL
+    // builds fine, only without version details in its properties.
+    println!("cargo:rerun-if-env-changed=WINDRES");
+    let windres = env::var("WINDRES").unwrap_or_else(|_| "x86_64-w64-mingw32-windres".into());
+    let status = Command::new(&windres)
         .args([
             "-i",
             rc_path.to_str().unwrap(),
@@ -68,7 +72,7 @@ END
         Ok(s) if s.success() => {
             println!("cargo:rustc-link-arg={}", obj_path.display());
         }
-        Ok(s) => panic!("x86_64-w64-mingw32-windres failed with {s}"),
-        Err(e) => panic!("failed to run x86_64-w64-mingw32-windres: {e}"),
+        Ok(s) => println!("cargo:warning={windres} failed with {s}; building without VERSIONINFO"),
+        Err(e) => println!("cargo:warning=could not run {windres} ({e}); building without VERSIONINFO"),
     }
 }

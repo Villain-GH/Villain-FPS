@@ -163,6 +163,13 @@ fn along_scale(dx: f32, dy: f32) -> f32 {
     along_sweep(dx, dy, START, SWEEP)
 }
 
+/// `v` rounded to the nearest byte value, clamped to `0..=255`; `as` saturates, and adding a half
+/// then truncating rounds like `round()` for everything that is not clamped.
+#[inline(always)]
+fn to_u8(v: f32) -> u8 {
+    (v + 0.5) as u8
+}
+
 /// Straight-RGBA8 CPU canvas.
 pub(super) struct Canvas<'a> {
     rgba: &'a mut [u8],
@@ -177,20 +184,91 @@ impl Canvas<'_> {
             return;
         }
         let at = (y * self.width + x) as usize * 4;
+        let px = &mut self.rgba[at..at + 4];
         let a = alpha.min(1.0);
-        let behind = f32::from(self.rgba[at + 3]) / 255.0;
-        let out = a + behind * (1.0 - a);
-        if out <= 0.0 {
+        // Opaque paint, or paint over nothing: the colour as it is.
+        if a >= 1.0 || px[3] == 0 {
+            for n in 0..3 {
+                px[n] = to_u8(colour[n] * 255.0);
+            }
+            px[3] = to_u8(a * 255.0);
             return;
         }
+        let keep = f32::from(px[3]) / 255.0 * (1.0 - a);
+        let per = 1.0 / (a + keep);
+        let (paint, under) = (a * 255.0 * per, keep * per);
         for n in 0..3 {
-            let was = f32::from(self.rgba[at + n]) / 255.0;
-            self.rgba[at + n] =
-                ((colour[n] * a + was * behind * (1.0 - a)) / out * 255.0)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
+            px[n] = to_u8(colour[n] * paint + f32::from(px[n]) * under);
         }
-        self.rgba[at + 3] = (out * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[3] = to_u8((a + keep) * 255.0);
+    }
+
+    /// Calls `each(canvas, x, y, dx, dy, r)` for pixels whose centre is `inner..=outer` from
+    /// `centre`. With `arc`, only pixels in the box round that sector (angles `a0 <= a1`) are tried.
+    pub(super) fn ring(
+        &mut self,
+        (cx, cy): (f32, f32),
+        inner: f32,
+        outer: f32,
+        arc: Option<(f32, f32)>,
+        mut each: impl FnMut(&mut Self, i32, i32, f32, f32, f32),
+    ) {
+        if outer <= 0.0 {
+            return;
+        }
+        let inner = inner.max(0.0);
+        let (lo, hi) = match arc {
+            Some((a0, a1)) if a1 - a0 < TAU => sector_box(inner, outer, a0, a1),
+            _ => ((-outer, -outer), (outer, outer)),
+        };
+        let x0 = ((cx + lo.0 - 1.0).floor() as i32).max(0);
+        let y0 = ((cy + lo.1 - 1.0).floor() as i32).max(0);
+        let x1 = ((cx + hi.0 + 1.0).ceil() as i32).min(self.width - 1);
+        let y1 = ((cy + hi.1 + 1.0).ceil() as i32).min(self.height - 1);
+        let (in2, out2) = (inner * inner, outer * outer);
+        for y in y0..=y1 {
+            let dy = y as f32 + 0.5 - cy;
+            let dy2 = dy * dy;
+            if dy2 > out2 {
+                continue;
+            }
+            for x in x0..=x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let r2 = dx * dx + dy2;
+                if r2 <= out2 && r2 >= in2 {
+                    each(self, x, y, dx, dy, r2.sqrt());
+                }
+            }
+        }
+    }
+
+    /// Calls `each(canvas, x, y, along, across)` for pixels within `reach` of the line out of
+    /// `centre` along `dir` (a unit vector), `from - 1` to `to + 1` along it.
+    pub(super) fn strip(
+        &mut self,
+        (cx, cy): (f32, f32),
+        (dir_x, dir_y): (f32, f32),
+        (from, to): (f32, f32),
+        reach: f32,
+        mut each: impl FnMut(&mut Self, i32, i32, f32, f32),
+    ) {
+        let (ax, ay) = (cx + dir_x * (from - 1.0), cy + dir_y * (from - 1.0));
+        let (bx, by) = (cx + dir_x * (to + 1.0), cy + dir_y * (to + 1.0));
+        let x0 = ((ax.min(bx) - reach - 1.0).floor() as i32).max(0);
+        let y0 = ((ay.min(by) - reach - 1.0).floor() as i32).max(0);
+        let x1 = ((ax.max(bx) + reach + 1.0).ceil() as i32).min(self.width - 1);
+        let y1 = ((ay.max(by) + reach + 1.0).ceil() as i32).min(self.height - 1);
+        for y in y0..=y1 {
+            let dy = y as f32 + 0.5 - cy;
+            for x in x0..=x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let along = dx * dir_x + dy * dir_y;
+                let across = (dx * dir_y - dy * dir_x).abs();
+                if along > from - 1.0 && along < to + 1.0 && across < reach {
+                    each(self, x, y, along, across);
+                }
+            }
+        }
     }
 
     /// The rectangle from `(x0, y0)` to `(x1, y1)`, its edges anti-aliased.
@@ -246,29 +324,34 @@ impl Canvas<'_> {
             lo = (lo.0.min(x), lo.1.min(y));
             hi = (hi.0.max(x), hi.1.max(y));
         }
-        let inside_poly = |px: f32, py: f32| {
-            let mut crossings = 0;
-            for (i, &(ax, ay)) in points.iter().enumerate() {
-                let (bx, by) = points[(i + 1) % points.len()];
-                if (ay > py) != (by > py) && px < ax + (py - ay) / (by - ay) * (bx - ax) {
-                    crossings += 1;
-                }
-            }
-            crossings % 2 == 1
-        };
+        // Where each edge crosses a sample row; a sample is inside when an odd number lie right of it.
+        let mut cross: Vec<f32> = Vec::with_capacity(points.len());
         for y in lo.1.floor() as i32..hi.1.ceil() as i32 {
-            for x in lo.0.floor() as i32..hi.0.ceil() as i32 {
-                let mut hit = 0;
-                for sy in 0..4 {
-                    for sx in 0..4 {
-                        hit += u32::from(inside_poly(
-                            x as f32 + (sx as f32 + 0.5) / 4.0,
-                            y as f32 + (sy as f32 + 0.5) / 4.0,
-                        ));
+            let (x0, x1) = (lo.0.floor() as i32, hi.0.ceil() as i32);
+            let mut hits = vec![0u32; (x1 - x0).max(0) as usize];
+            for sy in 0..4 {
+                let py = y as f32 + (sy as f32 + 0.5) / 4.0;
+                cross.clear();
+                for (i, &(ax, ay)) in points.iter().enumerate() {
+                    let (bx, by) = points[(i + 1) % points.len()];
+                    if (ay > py) != (by > py) {
+                        cross.push(ax + (py - ay) / (by - ay) * (bx - ax));
                     }
                 }
-                if hit > 0 {
-                    self.over(x, y, colour, (hit as f32 / 16.0) * alpha);
+                if cross.is_empty() {
+                    continue;
+                }
+                for (n, x) in (x0..x1).enumerate() {
+                    for sx in 0..4 {
+                        let px = x as f32 + (sx as f32 + 0.5) / 4.0;
+                        let right = cross.iter().filter(|&&cx| px < cx).count();
+                        hits[n] += (right % 2) as u32;
+                    }
+                }
+            }
+            for (n, x) in (x0..x1).enumerate() {
+                if hits[n] > 0 {
+                    self.over(x, y, colour, (hits[n] as f32 / 16.0) * alpha);
                 }
             }
         }
@@ -279,18 +362,9 @@ impl Canvas<'_> {
         &mut self,
         (cx, cy): (f32, f32),
         radius: f32,
-        mut each: impl FnMut(&mut Self, i32, i32, f32, f32, f32),
+        each: impl FnMut(&mut Self, i32, i32, f32, f32, f32),
     ) {
-        let reach = radius + 2.0;
-        for y in (cy - reach).floor() as i32..=(cy + reach).ceil() as i32 {
-            for x in (cx - reach).floor() as i32..=(cx + reach).ceil() as i32 {
-                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                let r = (dx * dx + dy * dy).sqrt();
-                if r <= radius + 1.5 {
-                    each(self, x, y, dx, dy, r);
-                }
-            }
-        }
+        self.ring((cx, cy), 0.0, radius + 1.5, None, each);
     }
 
     pub(super) fn text(&mut self, runs: &[(&str, Rgb)], centre: f32, top: f32, size: f32, slant: f32) {
@@ -341,40 +415,140 @@ impl Canvas<'_> {
     }
 }
 
+/// The box `(min, max)`, from the centre, round the ring sector `inner..outer`, angles `a0..=a1`.
+fn sector_box(inner: f32, outer: f32, a0: f32, a1: f32) -> ((f32, f32), (f32, f32)) {
+    let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+    let mut take = |r: f32, a: f32| {
+        let (x, y) = (r * a.cos(), r * a.sin());
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    };
+    for a in [a0, a1] {
+        take(inner, a);
+        take(outer, a);
+    }
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let mut n = (a0 / quarter).ceil();
+    while n * quarter <= a1 {
+        take(outer, n * quarter);
+        n += 1.0;
+    }
+    (lo, hi)
+}
+
+/// Which parts of the dial a pass draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Layer {
+    /// What does not move: drawn once and kept while scale, colours, units and bars stay.
+    Back,
+    /// Needle, gear, speed, bar fill and percentages: drawn each time over a copy of `Back`.
+    Front,
+}
+
+/// The dial with what moves taken out: the key the kept `Back` layer is drawn for.
+fn fixed_parts(dial: &Dial) -> Dial {
+    Dial {
+        needle: 0,
+        gear: String::new(),
+        speed: 0,
+        alert: false,
+        gauges: dial.gauges.iter().map(|g| Level { kind: g.kind, percent: 0 }).collect(),
+        ..dial.clone()
+    }
+}
+
+/// One pixel of a face's moving band, found once while drawing the back layer so the front can
+/// draw it from this list instead of searching the ring (and taking angles) again. What `at`, `a`
+/// and `b` hold is up to the face.
+pub(super) struct Mark {
+    pub(super) x: u16,
+    pub(super) y: u16,
+    pub(super) at: f32,
+    pub(super) a: f32,
+    pub(super) b: f32,
+}
+
+impl Mark {
+    pub(super) fn new(x: i32, y: i32, at: f32, a: f32, b: f32) -> Self {
+        Self { x: x as u16, y: y as u16, at, a, b }
+    }
+
+    pub(super) fn xy(&self) -> (i32, i32) {
+        (i32::from(self.x), i32::from(self.y))
+    }
+}
+
+/// Band pixels kept with the back layer: `band` for the face's fill, `ticks` drawn over it.
+#[derive(Default)]
+pub(super) struct Marks {
+    pub(super) band: Vec<Mark>,
+    pub(super) ticks: Vec<Mark>,
+}
+
+/// Draws dials, keeping the parts that do not move between calls.
+pub struct Painter {
+    key: Option<(Style, u32, Dial)>,
+    back: Vec<u8>,
+    frame: Vec<u8>,
+    marks: Marks,
+}
+
+impl Default for Painter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Painter {
+    pub const fn new() -> Self {
+        Self { key: None, back: Vec::new(), frame: Vec::new(), marks: Marks { band: Vec::new(), ticks: Vec::new() } }
+    }
+
+    /// Renders `dial` in `style` at scale `k` into a tight straight-RGBA8 buffer.
+    /// Returns `(rgba_bytes, pixel_w, pixel_h)`.
+    pub fn render(&mut self, style: Style, dial: &Dial, k: f32) -> (&[u8], u32, u32) {
+        let k = k.clamp(0.4, 3.0);
+        let pad = 6.0;
+        let logical_w = dial.width() as f32 + pad * 2.0;
+        let logical_h = HEIGHT as f32 + pad * 2.0;
+        let w = (logical_w * k).ceil().max(8.0) as u32;
+        let h = (logical_h * k).ceil().max(8.0) as u32;
+        let unit = k * ZOOM;
+        let dial_x = dial.width() as f32 / ZOOM - SIZE;
+        let origin = (pad * k + dial_x * unit, pad * k);
+        let centre = (origin.0 + SIZE * unit / 2.0, origin.1 + SIZE * unit / 2.0);
+        let paint = |rgba: &mut [u8], marks: &mut Marks, layer: Layer| {
+            let mut c = Canvas { rgba, width: w as i32, height: h as i32 };
+            draw_side_bars(&mut c, origin, centre, unit, dial, style == Style::Nfs, layer);
+            match style {
+                Style::Classic => face_classic(&mut c, centre, unit, dial, layer),
+                Style::Forza => forza::face(&mut c, centre, unit, dial, layer, marks),
+                Style::Nfs => nfs::face(&mut c, centre, unit, dial, layer, marks),
+            }
+        };
+        let fixed = fixed_parts(dial);
+        if self.key.as_ref().is_none_or(|(s, kb, d)| *s != style || *kb != k.to_bits() || *d != fixed) {
+            self.back.clear();
+            self.back.resize((w as usize) * (h as usize) * 4, 0);
+            self.marks.band.clear();
+            self.marks.ticks.clear();
+            paint(&mut self.back, &mut self.marks, Layer::Back);
+            self.key = Some((style, k.to_bits(), fixed));
+        }
+        self.frame.clear();
+        self.frame.extend_from_slice(&self.back);
+        paint(&mut self.frame, &mut self.marks, Layer::Front);
+        (&self.frame, w, h)
+    }
+}
+
 /// Renders `dial` in the requested `style` at scale `k` into a tight straight-RGBA8 buffer.
 /// Returns `(rgba_bytes, pixel_w, pixel_h)`.
+#[cfg(test)]
 pub fn render_rgba(style: Style, dial: &Dial, k: f32) -> (Vec<u8>, u32, u32) {
-    let k = k.clamp(0.4, 3.0);
-    let pad = 6.0;
-    let logical_w = dial.width() as f32 + pad * 2.0;
-    let logical_h = HEIGHT as f32 + pad * 2.0;
-    let w = (logical_w * k).ceil().max(8.0) as u32;
-    let h = (logical_h * k).ceil().max(8.0) as u32;
-    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-    let mut c = Canvas {
-        rgba: &mut rgba,
-        width: w as i32,
-        height: h as i32,
-    };
-    let unit = k * ZOOM;
-    let dial_x = dial.width() as f32 / ZOOM - SIZE;
-    let origin = (pad * k + dial_x * unit, pad * k);
-    let centre = (origin.0 + SIZE * unit / 2.0, origin.1 + SIZE * unit / 2.0);
-    match style {
-        Style::Classic => {
-            draw_side_bars(&mut c, origin, centre, unit, dial, false);
-            face_classic(&mut c, centre, unit, dial);
-        }
-        Style::Forza => {
-            draw_side_bars(&mut c, origin, centre, unit, dial, false);
-            forza::face(&mut c, centre, unit, dial);
-        }
-        Style::Nfs => {
-            draw_side_bars(&mut c, origin, centre, unit, dial, true);
-            nfs::face(&mut c, centre, unit, dial);
-        }
-    }
-    (rgba, w, h)
+    let mut painter = Painter::new();
+    let (rgba, w, h) = painter.render(style, dial, k);
+    (rgba.to_vec(), w, h)
 }
 
 pub(super) fn draw_side_bars(
@@ -384,9 +558,14 @@ pub(super) fn draw_side_bars(
     unit: f32,
     dial: &Dial,
     neon_nos: bool,
+    layer: Layer,
 ) {
     for (i, level) in dial.gauges.iter().enumerate() {
-        bar(c, centre, bar_radius(i) * unit, unit, *level, neon_nos, &dial.colors);
+        let rc = bar_radius(i) * unit;
+        match layer {
+            Layer::Back => bar_track(c, centre, rc, unit, *level, neon_nos),
+            Layer::Front => bar_lit(c, centre, rc, unit, *level, neon_nos, &dial.colors),
+        }
         let right = (centre.0 - origin.0) / unit - READOUT_GAP - i as f32 * (READOUT_W + READOUT_GAP);
         readout(
             c,
@@ -394,11 +573,19 @@ pub(super) fn draw_side_bars(
             unit,
             *level,
             &dial.colors,
+            layer,
         );
     }
 }
 
-pub(super) fn readout(c: &mut Canvas, (x, y): (f32, f32), unit: f32, level: Level, colors: &Colors) {
+pub(super) fn readout(c: &mut Canvas, (x, y): (f32, f32), unit: f32, level: Level, colors: &Colors, layer: Layer) {
+    if layer == Layer::Front {
+        let size = 0.5 * unit;
+        let text = format!("{}%", level.percent.min(100));
+        let wide = text.chars().count() as f32 * CELL_W as f32 * size;
+        c.text(&[(&text, WHITE)], x + (ICON + 4.0) * unit + wide / 2.0, y + 3.5 * unit, size, 0.0);
+        return;
+    }
     let at = |dx: f32, dy: f32| (x + dx * unit, y + dy * unit);
     match level.kind {
         Kind::Nos => {
@@ -434,14 +621,10 @@ pub(super) fn readout(c: &mut Canvas, (x, y): (f32, f32), unit: f32, level: Leve
             c.polygon(&points, col);
         }
     }
-    let size = 0.5 * unit;
-    let text = format!("{}%", level.percent.min(100));
-    let wide = text.chars().count() as f32 * CELL_W as f32 * size;
-    c.text(&[(&text, WHITE)], x + (ICON + 4.0) * unit + wide / 2.0, y + 3.5 * unit, size, 0.0);
 }
 
-pub(super) fn arc_distance(dx: f32, dy: f32, rc: f32, from: f32, to: f32) -> f32 {
-    let angle = dy.atan2(dx).rem_euclid(TAU);
+/// Distance from `(dx, dy)`, at `angle` (`atan2` in `0..TAU`), to the arc of radius `rc` from `from` to `to`.
+fn arc_distance(angle: f32, dx: f32, dy: f32, rc: f32, from: f32, to: f32) -> f32 {
     if angle >= from && angle <= to {
         return ((dx * dx + dy * dy).sqrt() - rc).abs();
     }
@@ -449,55 +632,84 @@ pub(super) fn arc_distance(dx: f32, dy: f32, rc: f32, from: f32, to: f32) -> f32
     end(from).min(end(to))
 }
 
-fn bar(c: &mut Canvas, (cx, cy): (f32, f32), rc: f32, unit: f32, level: Level, neon_nos: bool, colors: &Colors) {
-    let half = (if neon_nos && level.kind == Kind::Nos { BAR * 1.2 } else { BAR }) * unit / 2.0;
+/// Half the bar's width, and how far its glow reaches past that.
+fn bar_half(unit: f32, level: Level, neon_nos: bool) -> (f32, f32) {
+    let neon = neon_nos && level.kind == Kind::Nos;
+    let half = (if neon { BAR * 1.2 } else { BAR }) * unit / 2.0;
+    (half, if neon { 2.2 * unit } else { 0.0 })
+}
+
+/// Bars sit left of the dial's centre, `BAR_FROM..=BAR_TO`, with half a radian either side.
+fn on_bar_side(x: i32, cx: f32, dx: f32, dy: f32) -> Option<f32> {
+    if x > cx.ceil() as i32 {
+        return None;
+    }
+    let angle = dy.atan2(dx).rem_euclid(TAU);
+    (BAR_FROM - 0.5..=BAR_TO + 0.5).contains(&angle).then_some(angle)
+}
+
+/// The bar's empty track.
+fn bar_track(c: &mut Canvas, centre: (f32, f32), rc: f32, unit: f32, level: Level, neon_nos: bool) {
+    let (half, _) = bar_half(unit, level, neon_nos);
+    let arc = Some((BAR_FROM - 0.5, BAR_TO + 0.5));
+    c.ring(centre, rc - half - 1.0, rc + half + 1.0, arc, |c, x, y, dx, dy, _| {
+        if let Some(angle) = on_bar_side(x, centre.0, dx, dy) {
+            c.over(x, y, DIM, inside(arc_distance(angle, dx, dy, rc, BAR_FROM, BAR_TO), half) * 0.65);
+        }
+    });
+}
+
+/// The bar's lit part, up to its level.
+fn bar_lit(c: &mut Canvas, centre: (f32, f32), rc: f32, unit: f32, level: Level, neon_nos: bool, colors: &Colors) {
+    if level.percent == 0 {
+        return;
+    }
+    let (half, glow) = bar_half(unit, level, neon_nos);
     let fill = f32::from(level.percent.min(100)) / 100.0;
     let lit_to = BAR_FROM + (BAR_TO - BAR_FROM) * fill;
-    let reach = rc + half + 3.0 * unit;
-    for y in (cy - reach).floor() as i32..=(cy + reach).ceil() as i32 {
-        for x in (cx - reach).floor() as i32..=cx.ceil() as i32 {
-            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-            let angle = dy.atan2(dx).rem_euclid(TAU);
-            if angle < BAR_FROM - 0.5 || angle > BAR_TO + 0.5 {
-                continue;
-            }
-            let t = ((angle - BAR_FROM) / (BAR_TO - BAR_FROM)).clamp(0.0, 1.0);
-            let lit = match level.kind {
-                Kind::Nos => {
-                    if let Some(custom) = colors.nos {
-                        let base = rgb_or(Some(custom), NOS);
-                        mix(mix(base, [0.0, 0.0, 0.0], 0.25), mix(base, WHITE, 0.25), t)
-                    } else if neon_nos {
-                        mix([0.05, 0.72, 1.0], [0.55, 0.96, 1.0], t)
-                    } else {
-                        mix([0.20, 0.45, 1.0], [0.55, 0.85, 1.0], t)
-                    }
-                }
-                _ => {
-                    if let Some(custom) = colors.fuel {
-                        let base = rgb_or(Some(custom), FUEL);
-                        mix(mix(base, [0.0, 0.0, 0.0], 0.25), mix(base, WHITE, 0.2), t)
-                    } else if t < 0.5 {
-                        mix([0.95, 0.20, 0.15], [1.0, 0.75, 0.20], t * 2.0)
-                    } else {
-                        mix([1.0, 0.75, 0.20], [0.30, 0.90, 0.40], t * 2.0 - 1.0)
-                    }
-                }
-            };
-            c.over(x, y, DIM, inside(arc_distance(dx, dy, rc, BAR_FROM, BAR_TO), half) * 0.65);
-            if level.percent > 0 {
-                let d_lit = arc_distance(dx, dy, rc, BAR_FROM, lit_to);
-                if neon_nos && level.kind == Kind::Nos {
-                    c.over(x, y, lit, inside(d_lit, half + 2.2 * unit) * 0.28);
-                }
-                c.over(x, y, lit, inside(d_lit, half));
-            }
+    let reach = half + glow + 1.0;
+    // Past `lit_to` the distance is to the bar's end: nothing lit beyond this angle.
+    let past = (reach * 1.6 / (rc - reach).max(1.0)).min(std::f32::consts::PI);
+    let arc = Some((BAR_FROM - 0.5, (lit_to + past).min(BAR_TO + 0.5)));
+    c.ring(centre, rc - reach, rc + reach, arc, |c, x, y, dx, dy, _| {
+        let Some(angle) = on_bar_side(x, centre.0, dx, dy) else {
+            return;
+        };
+        let d_lit = arc_distance(angle, dx, dy, rc, BAR_FROM, lit_to);
+        let (core, halo) = (inside(d_lit, half), if glow > 0.0 { inside(d_lit, half + glow) * 0.28 } else { 0.0 });
+        if core <= 0.0 && halo <= 0.0 {
+            return;
         }
-    }
+        let t = ((angle - BAR_FROM) / (BAR_TO - BAR_FROM)).clamp(0.0, 1.0);
+        let lit = match level.kind {
+            Kind::Nos => {
+                if let Some(custom) = colors.nos {
+                    let base = rgb_or(Some(custom), NOS);
+                    mix(mix(base, [0.0, 0.0, 0.0], 0.25), mix(base, WHITE, 0.25), t)
+                } else if neon_nos {
+                    mix([0.05, 0.72, 1.0], [0.55, 0.96, 1.0], t)
+                } else {
+                    mix([0.20, 0.45, 1.0], [0.55, 0.85, 1.0], t)
+                }
+            }
+            _ => {
+                if let Some(custom) = colors.fuel {
+                    let base = rgb_or(Some(custom), FUEL);
+                    mix(mix(base, [0.0, 0.0, 0.0], 0.25), mix(base, WHITE, 0.2), t)
+                } else if t < 0.5 {
+                    mix([0.95, 0.20, 0.15], [1.0, 0.75, 0.20], t * 2.0)
+                } else {
+                    mix([1.0, 0.75, 0.20], [0.30, 0.90, 0.40], t * 2.0 - 1.0)
+                }
+            }
+        };
+        c.over(x, y, lit, halo);
+        c.over(x, y, lit, core);
+    });
 }
 
 /// Original classic round dial face.
-fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial) {
+fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
     let radius = RADIUS * unit;
     let ring = radius * 0.97;
     let top = f32::from(dial.scale.top.max(1));
@@ -509,75 +721,71 @@ fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial) {
     let needle_col = rgb_or(dial.colors.needle, NEEDLE);
     let gear_col = rgb_or(dial.colors.gear, GEAR);
     let alert_col = rgb_or(dial.colors.redline, GEAR_ALERT);
-    c.disc(centre, radius, |c, x, y, _, _, r| {
-        c.over(x, y, GLASS, inside(r, radius * 0.99) * 0.3);
-    });
-    c.disc(centre, radius, |c, x, y, dx, dy, r| {
-        if r < ring - 12.0 * unit {
-            return;
+    if layer == Layer::Back {
+        c.disc(centre, radius, |c, x, y, _, _, r| {
+            c.over(x, y, GLASS, inside(r, radius * 0.99) * 0.3);
+        });
+        c.ring(centre, ring - 12.0 * unit, radius + 1.5, None, |c, x, y, dx, dy, r| {
+            let t = along_scale(dx, dy);
+            if !(-0.012..=1.012).contains(&t) {
+                return;
+            }
+            let zone_col = if t >= red {
+                red_col
+            } else if t >= 0.55 {
+                mix(low_col, mid_col, ((t - 0.55) / (red - 0.55).max(0.05)).clamp(0.0, 1.0))
+            } else {
+                low_col
+            };
+            let on_arc = inside((r - ring).abs(), 0.6 * unit);
+            c.over(x, y, zone_col, on_arc);
+            if t >= red && t <= 1.0 {
+                c.over(x, y, red_col, inside((r - ring).abs(), 2.2 * unit));
+            }
+            let seg = t * steps * SUBS;
+            let near = seg.round();
+            if near < 0.0 || near > steps * SUBS {
+                return;
+            }
+            let major = near % SUBS < 0.5;
+            let (length, half, strength) = if major { (10.0, 0.8, 1.0) } else { (5.0, 0.5, 0.7) };
+            let across = (seg - near).abs() * SWEEP / (steps * SUBS) * r;
+            let inner = smooth(ring - length * unit - 0.75, ring - length * unit + 0.75, r);
+            c.over(
+                x,
+                y,
+                zone_col,
+                inside(across, half * unit) * inner * (1.0 - smooth(ring - 0.75, ring + 0.75, r)) * strength,
+            );
+        });
+        let label = 0.7 * unit;
+        for n in (0..=dial.scale.top).step_by(usize::from(dial.scale.step.max(1))) {
+            let angle = START + SWEEP * f32::from(n) / top;
+            let at = (centre.0 + angle.cos() * radius * 0.72, centre.1 + angle.sin() * radius * 0.72);
+            c.text(
+                &[(&(n / dial.scale.per.max(1)).to_string(), LABEL)],
+                at.0,
+                at.1 - 7.0 * label,
+                label,
+                0.0,
+            );
         }
-        let t = along_scale(dx, dy);
-        if !(-0.012..=1.012).contains(&t) {
-            return;
-        }
-        let zone_col = if t >= red {
-            red_col
-        } else if t >= 0.55 {
-            mix(low_col, mid_col, ((t - 0.55) / (red - 0.55).max(0.05)).clamp(0.0, 1.0))
-        } else {
-            low_col
-        };
-        let on_arc = inside((r - ring).abs(), 0.6 * unit);
-        c.over(x, y, zone_col, on_arc);
-        if t >= red && t <= 1.0 {
-            c.over(x, y, red_col, inside((r - ring).abs(), 2.2 * unit));
-        }
-        let seg = t * steps * SUBS;
-        let near = seg.round();
-        if near < 0.0 || near > steps * SUBS {
-            return;
-        }
-        let major = near % SUBS < 0.5;
-        let (length, half, strength) = if major { (10.0, 0.8, 1.0) } else { (5.0, 0.5, 0.7) };
-        let across = (seg - near).abs() * SWEEP / (steps * SUBS) * r;
-        let inner = smooth(ring - length * unit - 0.75, ring - length * unit + 0.75, r);
-        c.over(
-            x,
-            y,
-            zone_col,
-            inside(across, half * unit) * inner * (1.0 - smooth(ring - 0.75, ring + 0.75, r)) * strength,
-        );
-    });
-    let label = 0.7 * unit;
-    for n in (0..=dial.scale.top).step_by(usize::from(dial.scale.step.max(1))) {
-        let angle = START + SWEEP * f32::from(n) / top;
-        let at = (centre.0 + angle.cos() * radius * 0.72, centre.1 + angle.sin() * radius * 0.72);
-        c.text(
-            &[(&(n / dial.scale.per.max(1)).to_string(), LABEL)],
-            at.0,
-            at.1 - 7.0 * label,
-            label,
-            0.0,
-        );
+        return;
     }
     let gear_radius = radius * 0.2;
     let angle = START + SWEEP * f32::from(dial.needle.min(1000)) / 1000.0;
-    let (dir_x, dir_y) = (angle.cos(), angle.sin());
     let (from, to) = (gear_radius + 2.0 * unit, radius * 0.86);
-    c.disc(centre, radius, |c, x, y, dx, dy, _| {
-        let along = dx * dir_x + dy * dir_y;
-        let across = (dx * dir_y - dy * dir_x).abs();
-        if along > from - 1.0 && along < to + 1.0 && across < 3.0 * unit {
-            let half = (1.1 + (0.6 - 1.1) * ((along - from) / (to - from)).clamp(0.0, 1.0)) * unit;
-            let ends = smooth(from - 0.75, from + 0.75, along) * (1.0 - smooth(to - 0.75, to + 0.75, along));
-            c.over(x, y, needle_col, inside(across, half) * ends);
-        }
+    c.strip(centre, (angle.cos(), angle.sin()), (from, to), 3.0 * unit, |c, x, y, along, across| {
+        let half = (1.1 + (0.6 - 1.1) * ((along - from) / (to - from)).clamp(0.0, 1.0)) * unit;
+        let ends = smooth(from - 0.75, from + 0.75, along) * (1.0 - smooth(to - 0.75, to + 0.75, along));
+        c.over(x, y, needle_col, inside(across, half) * ends);
     });
     let colour = if dial.alert { alert_col } else { gear_col };
     c.disc(centre, gear_radius, |c, x, y, _, _, r| {
         c.over(x, y, colour, inside((r - gear_radius).abs(), 1.2 * unit));
     });
     c.text(&[(&dial.gear, colour)], centre.0, centre.1 - 7.7 * unit, 1.1 * unit, SLANT);
+    // The needle passes under these: they stay in front of it.
     if let Some(manual) = dial.manual {
         let (text, colour) = if manual { ("MAN", MANUAL) } else { ("AUTO", LABEL) };
         c.text(&[(text, colour)], centre.0 - radius * 0.46, centre.1 - 3.5 * unit, 0.5 * unit, 0.0);

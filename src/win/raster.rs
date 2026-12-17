@@ -16,6 +16,22 @@ struct SubCanvas {
     w: u32,
     h: u32,
     rgba: Vec<u8>,
+    /// Bumped on each update, so a draw of new content signs differently.
+    version: u64,
+}
+
+/// FNV-1a 64 offset basis: the signature of a frame before anything is drawn.
+const SIG_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// A drawn frame: `rgba` (`w x h`) goes at `(x, y)` on screen.
+pub struct Frame<'a> {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub rgba: &'a [u8],
+    /// False when the pixels equal the last frame returned.
+    pub changed: bool,
 }
 
 /// Bottom-right sub-region RGBA8 canvas for `speedometer::draw`.
@@ -28,7 +44,14 @@ pub struct SpeedoCanvas {
     dirty: bool,
     was_dirty: bool,
     next_canvas_id: u32,
+    next_version: u64,
     canvases: HashMap<u32, SubCanvas>,
+    /// Hash of this frame's draw calls; equal calls from a cleared canvas give equal pixels.
+    sig: u64,
+    /// `sig` of the last frame returned from `finish_frame`.
+    last_sig: u64,
+    /// Source column per destination column for `canvas_draw`, kept to reuse its allocation.
+    cols: Vec<u32>,
 }
 
 impl Default for SpeedoCanvas {
@@ -48,12 +71,17 @@ impl SpeedoCanvas {
             dirty: false,
             was_dirty: false,
             next_canvas_id: 1,
+            next_version: 1,
             canvases: HashMap::new(),
+            sig: SIG_START,
+            last_sig: 0,
+            cols: Vec::new(),
         }
     }
 
     /// Ensures the sub-region canvas is sized for `(screen_w, screen_h)` and clears it if needed.
     pub fn begin_frame(&mut self, screen_w: u32, screen_h: u32) {
+        self.sig = SIG_START;
         if screen_w == 0 || screen_h == 0 {
             self.dirty = false;
             return;
@@ -79,6 +107,24 @@ impl SpeedoCanvas {
             self.was_dirty = false;
         }
         self.dirty = false;
+        self.sign(&[self.origin_x, self.origin_y, self.buf_w, self.buf_h]);
+    }
+
+    /// Folds `words` into this frame's signature.
+    fn sign(&mut self, words: &[u32]) {
+        for w in words {
+            for b in w.to_le_bytes() {
+                self.sig = (self.sig ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+
+    /// Folds a draw call's float arguments into this frame's signature.
+    fn sign_f(&mut self, tag: u32, args: &[f32]) {
+        self.sign(&[tag]);
+        for a in args {
+            self.sign(&[a.to_bits()]);
+        }
     }
 
     /// Builds a `pengvin_mod::hud::Overlay` backed by `self` for the current frame.
@@ -119,14 +165,14 @@ impl SpeedoCanvas {
     }
 
     /// Renders `crate::speedometer::draw` into the sub-region canvas.
-    /// Returns `Some((dst_x, dst_y, w, h, rgba))` if any pixels were drawn, or `None` otherwise.
+    /// Returns the frame if any pixels were drawn, or `None` otherwise.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn draw(
         &mut self,
         screen_w: u32,
         screen_h: u32,
         game_base: usize,
-    ) -> Option<(u32, u32, u32, u32, &[u8])> {
+    ) -> Option<Frame<'_>> {
         if screen_w == 0 || screen_h == 0 {
             return None;
         }
@@ -139,18 +185,21 @@ impl SpeedoCanvas {
     }
 
     /// Finalizes the frame after drawing via `as_overlay`, returning the RGBA8 buffer if dirty.
-    pub fn finish_frame(&mut self) -> Option<(u32, u32, u32, u32, &[u8])> {
+    pub fn finish_frame(&mut self) -> Option<Frame<'_>> {
         if !self.dirty || self.buf_w == 0 || self.buf_h == 0 {
             return None;
         }
         self.was_dirty = true;
-        Some((
-            self.origin_x,
-            self.origin_y,
-            self.buf_w,
-            self.buf_h,
-            &self.pixels,
-        ))
+        let changed = self.sig != self.last_sig;
+        self.last_sig = self.sig;
+        Some(Frame {
+            x: self.origin_x,
+            y: self.origin_y,
+            w: self.buf_w,
+            h: self.buf_h,
+            rgba: &self.pixels,
+            changed,
+        })
     }
 
     /// Blends straight RGBA (`sr, sg, sb, sa` in `0..=1`) over pixel `(x, y)` in straight RGBA8.
@@ -476,6 +525,7 @@ unsafe extern "C" fn cb_rect(
     radius: f32,
 ) {
     if let Some(c) = unsafe { canvas_mut(ctx) } {
+        c.sign_f(1, &[x, y, w, h, r, g, b, a, radius]);
         c.draw_rounded_rect(x, y, w, h, r, g, b, a, radius, None);
     }
 }
@@ -494,6 +544,7 @@ unsafe extern "C" fn cb_outline(
     thickness: f32,
 ) {
     if let Some(c) = unsafe { canvas_mut(ctx) } {
+        c.sign_f(2, &[x, y, w, h, r, g, b, a, radius, thickness]);
         c.draw_rounded_rect(x, y, w, h, r, g, b, a, radius, Some(thickness));
     }
 }
@@ -511,6 +562,7 @@ unsafe extern "C" fn cb_line(
     thickness: f32,
 ) {
     if let Some(c) = unsafe { canvas_mut(ctx) } {
+        c.sign_f(3, &[x1, y1, x2, y2, r, g, b, a, thickness]);
         c.draw_line(x1, y1, x2, y2, r, g, b, a, thickness);
     }
 }
@@ -527,6 +579,7 @@ unsafe extern "C" fn cb_circle(
     thickness: f32,
 ) {
     if let Some(c) = unsafe { canvas_mut(ctx) } {
+        c.sign_f(4, &[cx, cy, radius, r, g, b, a, thickness]);
         c.draw_circle(cx, cy, radius, r, g, b, a, thickness);
     }
 }
@@ -549,6 +602,11 @@ unsafe extern "C" fn cb_text(
     let Some(s) = (unsafe { text.text(256) }) else {
         return;
     };
+    c.sign_f(5, &[x, y, scale, r, g, b, a]);
+    c.sign(&[align as u32, s.len() as u32]);
+    for ch in s.chars() {
+        c.sign(&[ch as u32]);
+    }
     c.draw_text(x, y, s, scale, r, g, b, a, align);
 }
 
@@ -595,12 +653,15 @@ unsafe extern "C" fn cb_canvas_create(ctx: usize, w: u32, h: u32) -> u32 {
     let c = unsafe { &mut *(ctx as *mut SpeedoCanvas) };
     let id = c.next_canvas_id;
     c.next_canvas_id = c.next_canvas_id.wrapping_add(1).max(1);
+    let version = c.next_version;
+    c.next_version += 1;
     c.canvases.insert(
         id,
         SubCanvas {
             w,
             h,
             rgba: vec![0u8; (w as usize) * (h as usize) * 4],
+            version,
         },
     );
     id
@@ -617,9 +678,12 @@ unsafe extern "C" fn cb_canvas_update(
         return 0;
     }
     let c = unsafe { &mut *(ctx as *mut SpeedoCanvas) };
+    let version = c.next_version;
+    c.next_version += 1;
     let Some(sub) = c.canvases.get_mut(&id) else {
         return 0;
     };
+    sub.version = version;
     let row_bytes = (sub.w as usize) * 4;
     let s = if stride == 0 { row_bytes } else { stride as usize };
     if s < row_bytes || len < (sub.h as usize - 1) * s + row_bytes {
@@ -656,8 +720,11 @@ unsafe extern "C" fn cb_canvas_draw(
     let Some(sub) = c.canvases.get(&id) else {
         return 0;
     };
+    let version = sub.version;
+    c.sign_f(6, &[x, y, w, h, r, g, b, a]);
+    c.sign(&[id, version as u32, (version >> 32) as u32]);
+    let sub = &c.canvases[&id];
     let (sw, sh) = (sub.w, sub.h);
-    let src = sub.rgba.clone();
     let ox = x - c.origin_x as f32;
     let oy = y - c.origin_y as f32;
     let x0 = ox.floor().max(0.0) as u32;
@@ -667,22 +734,59 @@ unsafe extern "C" fn cb_canvas_draw(
     if x0 >= x1 || y0 >= y1 {
         return 1;
     }
+    // Tint and opacity as 0..=256 multipliers.
+    let fixed = |v: f32| (v.clamp(0.0, 1.0) * 256.0 + 0.5) as u32;
+    let (tr, tg, tb, ta) = (fixed(r), fixed(g), fixed(b), fixed(a));
+    c.cols.clear();
+    c.cols.extend((x0..x1).map(|px| {
+        let sx = (((px as f32 + 0.5 - ox) / w) * sw as f32).floor().clamp(0.0, (sw - 1) as f32) as u32;
+        sx * 4
+    }));
+    let src = &sub.rgba;
+    let dst = &mut c.pixels;
+    let dst_w = c.buf_w as usize;
     for py in y0..y1 {
-        let sy = (((py as f32 + 0.5 - oy) / h) * sh as f32).floor().clamp(0.0, (sh - 1) as f32) as u32;
-        for px in x0..x1 {
-            let sx = (((px as f32 + 0.5 - ox) / w) * sw as f32).floor().clamp(0.0, (sw - 1) as f32) as u32;
-            let si = ((sy as usize) * (sw as usize) + (sx as usize)) * 4;
-            let sa = src[si + 3] as f32 * (1.0 / 255.0) * a;
-            if sa > (0.5 / 255.0) {
-                let sr = src[si] as f32 * (1.0 / 255.0) * r;
-                let sg = src[si + 1] as f32 * (1.0 / 255.0) * g;
-                let sb = src[si + 2] as f32 * (1.0 / 255.0) * b;
-                c.blend_pixel(px, py, sr, sg, sb, sa);
+        let sy = (((py as f32 + 0.5 - oy) / h) * sh as f32).floor().clamp(0.0, (sh - 1) as f32) as usize;
+        let src_row = &src[sy * (sw as usize) * 4..(sy + 1) * (sw as usize) * 4];
+        let dst_row = &mut dst[(py as usize * dst_w + x0 as usize) * 4..(py as usize * dst_w + x1 as usize) * 4];
+        for (d, &sx) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(c.cols.iter()) {
+            let s = &src_row[sx as usize..sx as usize + 4];
+            let sa = (u32::from(s[3]) * ta) >> 8;
+            if sa == 0 {
+                continue;
             }
+            let (sr, sg, sb) = (
+                (u32::from(s[0]) * tr) >> 8,
+                (u32::from(s[1]) * tg) >> 8,
+                (u32::from(s[2]) * tb) >> 8,
+            );
+            blend_u8(d, sr, sg, sb, sa);
         }
     }
     c.dirty = true;
     1
+}
+
+/// Straight-alpha source-over of `(sr, sg, sb, sa)` (each `0..=255`) onto the RGBA8 pixel `d`.
+#[inline(always)]
+fn blend_u8(d: &mut [u8; 4], sr: u32, sg: u32, sb: u32, sa: u32) {
+    let da = u32::from(d[3]);
+    // Opaque paint, or paint over nothing: the paint as it is.
+    if sa >= 255 || da == 0 {
+        d[0] = sr as u8;
+        d[1] = sg as u8;
+        d[2] = sb as u8;
+        d[3] = sa as u8;
+        return;
+    }
+    // Weights scaled by 255: paint `sa * 255`, what shows through `da * (255 - sa)`.
+    let (ws, wd) = (sa * 255, da * (255 - sa));
+    let total = ws + wd;
+    let mix = |s: u32, d: u8| ((s * ws + u32::from(d) * wd + total / 2) / total) as u8;
+    d[0] = mix(sr, d[0]);
+    d[1] = mix(sg, d[1]);
+    d[2] = mix(sb, d[2]);
+    d[3] = ((total + 127) / 255) as u8;
 }
 
 unsafe extern "C" fn cb_canvas_destroy(ctx: usize, id: u32) {
@@ -906,10 +1010,10 @@ mod tests {
             (ov.rect)(ov.ctx, ox + 120.0, oy + 120.0, 180.0, 90.0, 0.05, 0.06, 0.08, 0.82, 8.0);
             (ov.outline)(ov.ctx, ox + 120.0, oy + 120.0, 180.0, 90.0, 0.35, 0.40, 0.48, 0.65, 8.0, 2.0);
         }
-        let (dx, dy, w, h, rgba) = c.finish_frame().expect("rect frame should be dirty");
-        assert!(dx + w <= 1920);
-        assert!(dy + h <= 1080);
-        assert!(count_nonzero_alpha(rgba) > 10_000);
+        let f = c.finish_frame().expect("rect frame should be dirty");
+        assert!(f.x + f.w <= 1920);
+        assert!(f.y + f.h <= 1080);
+        assert!(count_nonzero_alpha(f.rgba) > 10_000);
     }
 
     #[test]
@@ -922,8 +1026,8 @@ mod tests {
             (ov.circle)(ov.ctx, ox + 220.0, oy + 200.0, 84.0, 0.05, 0.06, 0.08, 0.80, 0.0);
             (ov.circle)(ov.ctx, ox + 220.0, oy + 200.0, 84.0, 0.90, 0.30, 0.25, 0.90, 2.5);
         }
-        let (_, _, _, _, rgba) = c.finish_frame().expect("circle frame should be dirty");
-        assert!(count_nonzero_alpha(rgba) > 15_000);
+        let f = c.finish_frame().expect("circle frame should be dirty");
+        assert!(count_nonzero_alpha(f.rgba) > 15_000);
     }
 
     #[test]
@@ -937,8 +1041,72 @@ mod tests {
             (ov.text)(ov.ctx, 1700.0, 900.0, Utf8::new("MAN"), 0.8, 1.0, 0.6, 0.2, 0.95, 0);
             (ov.text)(ov.ctx, 1880.0, 900.0, Utf8::new("64%"), 0.8, 0.5, 0.8, 1.0, 0.95, 2);
         }
-        let (_, _, _, _, rgba) = c.finish_frame().expect("line+text frame should be dirty");
-        assert!(count_nonzero_alpha(rgba) > 500);
+        let f = c.finish_frame().expect("line+text frame should be dirty");
+        assert!(count_nonzero_alpha(f.rgba) > 500);
+    }
+
+    #[test]
+    fn unchanged_frame_is_reported_unchanged() {
+        let frame = |c: &mut SpeedoCanvas, text: &str, rgba: &[u8]| {
+            c.begin_frame(1920, 1080);
+            let ov = unsafe { c.as_overlay(1920, 1080) };
+            let id = unsafe { (ov.canvas_create)(ov.ctx, 2, 2) };
+            unsafe {
+                (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), 8);
+                (ov.canvas_draw)(ov.ctx, id, 1800.0, 1000.0, 2.0, 2.0, 1.0, 1.0, 1.0, 0.8);
+                (ov.text)(ov.ctx, 1800.0, 940.0, Utf8::new(text), 1.2, 1.0, 1.0, 1.0, 1.0, 1);
+                (ov.canvas_destroy)(ov.ctx, id);
+            }
+            c.finish_frame().expect("frame should be dirty").changed
+        };
+        let px = [255u8; 16];
+        let mut c = SpeedoCanvas::new();
+        assert!(frame(&mut c, "88", &px));
+        assert!(frame(&mut c, "88", &px), "canvas updated again: new content as far as it knows");
+        let mut c = SpeedoCanvas::new();
+        c.begin_frame(1920, 1080);
+        let ov = unsafe { c.as_overlay(1920, 1080) };
+        let id = unsafe { (ov.canvas_create)(ov.ctx, 2, 2) };
+        unsafe { (ov.canvas_update)(ov.ctx, id, px.as_ptr(), px.len(), 8) };
+        let draw = |c: &mut SpeedoCanvas, text: &str| {
+            c.begin_frame(1920, 1080);
+            let ov = unsafe { c.as_overlay(1920, 1080) };
+            unsafe {
+                (ov.canvas_draw)(ov.ctx, id, 1800.0, 1000.0, 2.0, 2.0, 1.0, 1.0, 1.0, 0.8);
+                (ov.text)(ov.ctx, 1800.0, 940.0, Utf8::new(text), 1.2, 1.0, 1.0, 1.0, 1.0, 1);
+            }
+            c.finish_frame().expect("frame should be dirty").changed
+        };
+        assert!(draw(&mut c, "88"));
+        assert!(!draw(&mut c, "88"), "same calls, same canvas content");
+        assert!(draw(&mut c, "89"));
+        unsafe { (ov.canvas_update)(ov.ctx, id, px.as_ptr(), px.len(), 8) };
+        assert!(draw(&mut c, "89"), "canvas content replaced");
+    }
+
+    #[test]
+    fn canvas_draw_copies_over_empty_and_blends_over_paint() {
+        let mut c = SpeedoCanvas::new();
+        c.begin_frame(1920, 1080);
+        let (ox, oy) = (c.origin_x as f32, c.origin_y as f32);
+        let ov = unsafe { c.as_overlay(1920, 1080) };
+        let src = [200u8, 100, 50, 255, 10, 20, 30, 128];
+        let id = unsafe { (ov.canvas_create)(ov.ctx, 2, 1) };
+        unsafe {
+            (ov.canvas_update)(ov.ctx, id, src.as_ptr(), src.len(), 8);
+            (ov.canvas_draw)(ov.ctx, id, ox, oy, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+        }
+        assert_eq!(&c.pixels[..8], &src);
+        unsafe { (ov.canvas_draw)(ov.ctx, id, ox + 1.0, oy, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0) };
+        // Opaque over half-covered: the paint.
+        assert_eq!(&c.pixels[4..8], &src[..4]);
+        // Half over empty: as it is.
+        assert_eq!(&c.pixels[8..12], &src[4..]);
+        // Half over half: alpha 128 + 128 * 127 / 255, colour a weighted mean.
+        let mut d = [0u8, 0, 200, 128];
+        blend_u8(&mut d, 200, 0, 0, 128);
+        assert_eq!(d[3], 192);
+        assert!((d[0] as i32 - 134).abs() <= 1 && (d[2] as i32 - 66).abs() <= 1, "{d:?}");
     }
 
     #[test]
@@ -956,3 +1124,4 @@ mod tests {
         assert!(c.finish_frame().is_none());
     }
 }
+
