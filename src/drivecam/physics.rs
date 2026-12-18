@@ -172,6 +172,11 @@ impl Spring1D {
         self.vel = 0.0;
     }
 
+    fn set(&mut self, val: f32) {
+        self.val = val;
+        self.vel = 0.0;
+    }
+
     fn step(&mut self, target: f32, smooth_time: f32, dt: f32) -> f32 {
         let omega = 2.0 / smooth_time.max(0.02);
         let delta = self.val - target;
@@ -183,6 +188,60 @@ impl Spring1D {
             self.reset();
         }
         self.val
+    }
+}
+
+const EYE_SPRING_SECS: f32 = 0.09;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EyeOffsetState {
+    veh_id: Option<u64>,
+    fwd: Spring1D,
+    up: Spring1D,
+}
+
+impl EyeOffsetState {
+    pub fn reset(&mut self) {
+        self.veh_id = None;
+        self.fwd.reset();
+        self.up.reset();
+    }
+
+    /// Returns the most recently stepped `(forward_m, up_m)` seat offset.
+    pub fn current(&self) -> (f32, f32) {
+        (self.fwd.val, self.up.val)
+    }
+
+    /// Advances the seat eye offset for one frame, snapping on vehicle entry or gaps.
+    pub fn step(
+        &mut self,
+        veh_id: u64,
+        base_fwd: f32,
+        base_up: f32,
+        keep: f32,
+        dt_wall: f32,
+    ) -> (f32, f32) {
+        if !base_fwd.is_finite()
+            || !base_up.is_finite()
+            || !keep.is_finite()
+            || !dt_wall.is_finite()
+        {
+            return self.current();
+        }
+        let keep = keep.clamp(0.0, 1.0);
+        if dt_wall > RESET_GAP_SECS || self.veh_id != Some(veh_id) {
+            self.veh_id = Some(veh_id);
+            let f = base_fwd * keep;
+            let u = base_up * keep;
+            self.fwd.set(f);
+            self.up.set(u);
+            return (f, u);
+        }
+        let dt_w = dt_wall.clamp(MIN_DT, MAX_DT);
+        (
+            self.fwd.step(base_fwd * keep, EYE_SPRING_SECS, dt_w),
+            self.up.step(base_up * keep, EYE_SPRING_SECS, dt_w),
+        )
     }
 }
 
@@ -350,6 +409,9 @@ pub struct DriveCamState {
     speed_fov: Spring1D,
     accel_fov: Spring1D,
     fov_gate: Spring1D,
+    phone: bool,
+    director_weight: f32,
+    looked_recently: Option<bool>,
     gearbox: Option<Gearbox>,
     prev_gearbox: Option<Gearbox>,
     gear_shift: Option<GearShift>,
@@ -357,6 +419,8 @@ pub struct DriveCamState {
     gear_neck: ImpulseSpring1D,
     /// Multiplier on the tangent of the half field of view; 1 leaves the title's view as it is.
     pub fov_scale: f32,
+    /// Seat eye-offset keep factor in `0..=1`; drops to `0` on free-look or aiming, stays `1` on phone.
+    pub eye_keep: f32,
     pub last_speed_mps: f32,
     pub last_slip_deg: f32,
     pub last_yaw_deg: f32,
@@ -409,12 +473,16 @@ impl Default for DriveCamState {
             speed_fov: Spring1D::default(),
             accel_fov: Spring1D::default(),
             fov_gate: Spring1D::default(),
+            phone: false,
+            director_weight: 1.0,
+            looked_recently: None,
             gearbox: None,
             prev_gearbox: None,
             gear_shift: None,
             gear_shown: Spring1D::default(),
             gear_neck: ImpulseSpring1D::default(),
             fov_scale: 1.0,
+            eye_keep: 1.0,
             last_speed_mps: 0.0,
             last_slip_deg: 0.0,
             last_yaw_deg: 0.0,
@@ -435,6 +503,22 @@ impl DriveCamState {
 
     pub fn set_gearbox(&mut self, gearbox: Option<Gearbox>) {
         self.gearbox = gearbox;
+    }
+
+    pub fn set_phone(&mut self, phone: bool) {
+        self.phone = phone;
+    }
+
+    pub fn set_director_weight(&mut self, weight: f32) {
+        self.director_weight = if weight.is_finite() {
+            weight.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+    }
+
+    pub fn set_looked_recently(&mut self, looked: Option<bool>) {
+        self.looked_recently = looked;
     }
 
     /// Moves the head to the acceleration a gear change is about to produce, before the measured motion shows it.
@@ -564,6 +648,7 @@ impl DriveCamState {
         self.gear_shown.reset();
         self.gear_neck.reset();
         self.fov_scale = 1.0;
+        self.eye_keep = 1.0;
         self.last_speed_mps = 0.0;
         self.last_slip_deg = 0.0;
         self.last_yaw_deg = 0.0;
@@ -592,6 +677,45 @@ impl DriveCamState {
             }
         }
         best
+    }
+
+    fn update_eye_keep(
+        &mut self,
+        class: VehicleClass,
+        veh: Pose,
+        cam_fwd: Vec3,
+        aiming: bool,
+        cfg: &DriveCamConfig,
+    ) -> (f32, f32) {
+        let horizontal_freelook =
+            class.uses_horizontal_freelook() || self.looked_recently == Some(false);
+        let look_angle_deg = if horizontal_freelook {
+            let ch = (cam_fwd.x * cam_fwd.x + cam_fwd.y * cam_fwd.y).sqrt();
+            let vh = (veh.fwd.x * veh.fwd.x + veh.fwd.y * veh.fwd.y).sqrt();
+            if ch > 0.15 && vh > 0.15 {
+                let dot =
+                    ((cam_fwd.x * veh.fwd.x + cam_fwd.y * veh.fwd.y) / (ch * vh)).clamp(-1.0, 1.0);
+                dot.acos().to_degrees()
+            } else {
+                cam_fwd.dot(veh.fwd).clamp(-1.0, 1.0).acos().to_degrees()
+            }
+        } else {
+            cam_fwd.dot(veh.fwd).clamp(-1.0, 1.0).acos().to_degrees()
+        };
+        let freelook_keep = 1.0
+            - smoothstep(
+                cfg.freelook_fade_start_deg,
+                cfg.freelook_fade_end_deg,
+                look_angle_deg,
+            );
+        self.eye_keep = if aiming {
+            0.0
+        } else if class == VehicleClass::Motorbike {
+            freelook_keep
+        } else {
+            1.0
+        };
+        (look_angle_deg, freelook_keep)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -633,6 +757,7 @@ impl DriveCamState {
             self.veh_ptr = veh_ptr;
             self.prev_pose = Some(veh);
             self.push_hist(0.0, veh.pos, Vec3::default());
+            self.update_eye_keep(class, veh, cam_fwd, aiming, cfg);
             self.last_trace = TraceSample {
                 dt_ms: dt_game * 1000.0,
                 wall_ms: dt_wall * 1000.0,
@@ -644,6 +769,7 @@ impl DriveCamState {
         let Some(prev) = self.prev_pose else {
             self.prev_pose = Some(veh);
             self.push_hist(self.sim_time, veh.pos, Vec3::default());
+            self.update_eye_keep(class, veh, cam_fwd, aiming, cfg);
             self.last_trace = TraceSample {
                 dt_ms: dt_game * 1000.0,
                 wall_ms: dt_wall * 1000.0,
@@ -662,6 +788,7 @@ impl DriveCamState {
             self.veh_ptr = veh_ptr;
             self.prev_pose = Some(veh);
             self.push_hist(0.0, veh.pos, Vec3::default());
+            self.update_eye_keep(class, veh, cam_fwd, aiming, cfg);
             self.last_trace = TraceSample {
                 dt_ms: dt_game * 1000.0,
                 wall_ms: dt_wall * 1000.0,
@@ -1155,29 +1282,18 @@ impl DriveCamState {
             (-bump_g * cfg.bump_shift_m_per_g * bump_scale).clamp(-clamp_z, clamp_z)
         };
 
-        let look_angle_deg = if class.uses_horizontal_freelook() {
-            let ch = (cam_fwd.x * cam_fwd.x + cam_fwd.y * cam_fwd.y).sqrt();
-            let vh = (veh.fwd.x * veh.fwd.x + veh.fwd.y * veh.fwd.y).sqrt();
-            if ch > 0.15 && vh > 0.15 {
-                let dot =
-                    ((cam_fwd.x * veh.fwd.x + cam_fwd.y * veh.fwd.y) / (ch * vh)).clamp(-1.0, 1.0);
-                dot.acos().to_degrees()
-            } else {
-                cam_fwd.dot(veh.fwd).clamp(-1.0, 1.0).acos().to_degrees()
-            }
+        let (look_angle_deg, freelook_keep) =
+            self.update_eye_keep(class, veh, cam_fwd, aiming, cfg);
+        let phone_scale = if self.phone {
+            cfg.phone_motion_scale
         } else {
-            cam_fwd.dot(veh.fwd).clamp(-1.0, 1.0).acos().to_degrees()
+            1.0
         };
-        let freelook_keep = 1.0
-            - smoothstep(
-                cfg.freelook_fade_start_deg,
-                cfg.freelook_fade_end_deg,
-                look_angle_deg,
-            );
+        let dir_weight = self.director_weight;
         let target_blend = if !active || aiming {
             0.0
         } else {
-            freelook_keep
+            freelook_keep * phone_scale * dir_weight
         };
 
         let blend = self
@@ -1185,9 +1301,10 @@ impl DriveCamState {
             .step(target_blend, 0.09, blend_dt)
             .clamp(0.0, 1.0);
         let fov_allowed = active && !aiming && !is_aircraft;
+        let target_fov_gate = f32::from(u8::from(fov_allowed)) * phone_scale * dir_weight;
         let fov_gate = self
             .fov_gate
-            .step(f32::from(u8::from(fov_allowed)), 0.25, blend_dt)
+            .step(target_fov_gate, 0.25, blend_dt)
             .clamp(0.0, 1.0);
         let target_speed_fov = if cfg.speed_fov_enabled {
             smoothstep(cfg.speed_fov_start_mps, cfg.speed_fov_full_mps, v_fwd) * cfg.speed_fov_deg
@@ -4133,5 +4250,209 @@ mod tests {
         assert_eq!(clamped.aircraft_roll_inertia, 1.0);
         assert_eq!(clamped.plane_horizon_level, 0.5);
         assert_eq!(clamped.heli_horizon_level, 0.6);
+    }
+
+    #[test]
+    fn director_weight_scales_offsets_and_fov() {
+        let cfg = DriveCamConfig::default();
+        let run = |weight: f32| {
+            let mut st = DriveCamState::default();
+            st.set_director_weight(weight);
+            let veh_id = 0x5555_0000;
+            let dt = 0.025;
+            let mut x = 0.0;
+            let mut y = 0.0;
+            let mut last = None;
+            for _ in 0..80 {
+                let p = identity_pose(x, y, 0.0);
+                last = st.step(
+                    veh_id,
+                    p,
+                    p.right,
+                    p.fwd,
+                    VehicleClass::Car,
+                    false,
+                    true,
+                    dt,
+                    dt,
+                    &cfg,
+                );
+                x += 8.0 * dt as f64;
+                y += 22.0 * dt as f64;
+            }
+            (last.unwrap(), st.fov_scale)
+        };
+        let (full, full_fov) = run(1.0);
+        let (half, half_fov) = run(0.5);
+        assert!((half.yaw_rad / full.yaw_rad - 0.5).abs() < 0.05);
+        assert!(((half_fov - 1.0) / (full_fov - 1.0) - 0.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn unlooked_vertical_pitch_lag_does_not_fade_car() {
+        let cfg = DriveCamConfig::default();
+        let run = |looked: Option<bool>, cam_fwd: Vec3| {
+            let mut st = DriveCamState::default();
+            st.set_looked_recently(looked);
+            let veh_id = 0x6666_0000;
+            let dt = 0.025;
+            let mut x = 0.0;
+            let mut y = 0.0;
+            for _ in 0..40 {
+                let p = identity_pose(x, y, 0.0);
+                st.step(
+                    veh_id,
+                    p,
+                    p.right,
+                    cam_fwd,
+                    VehicleClass::Car,
+                    false,
+                    true,
+                    dt,
+                    dt,
+                    &cfg,
+                );
+                x += 8.0 * dt as f64;
+                y += 18.0 * dt as f64;
+            }
+            st.last_trace.blend
+        };
+        let pitch_30 = Vec3::new(
+            0.0,
+            30.0_f32.to_radians().cos(),
+            30.0_f32.to_radians().sin(),
+        );
+        let side_60 = Vec3::new(
+            60.0_f32.to_radians().sin(),
+            60.0_f32.to_radians().cos(),
+            0.0,
+        );
+        assert!(run(Some(false), pitch_30) > 0.95);
+        assert!(run(Some(true), pitch_30) < 0.25);
+        assert!(run(Some(false), side_60) < 0.05);
+    }
+
+    #[test]
+    fn eye_offset_snaps_on_vehicle_entry_and_springs_on_toggle() {
+        let mut eye = EyeOffsetState::default();
+        let (f0, u0) = eye.step(0x1000, 0.03, 0.08, 1.0, 0.016);
+        assert!((f0 - 0.03).abs() < 1e-6);
+        assert!((u0 - 0.08).abs() < 1e-6);
+
+        let (f1, u1) = eye.step(0x1000, 0.03, 0.08, 0.0, 0.016);
+        assert!(u1 > 0.01 && u1 < 0.08);
+        assert!(f1 > 0.0 && f1 < 0.03);
+
+        let mut last = (f1, u1);
+        for _ in 0..60 {
+            last = eye.step(0x1000, 0.03, 0.08, 0.0, 0.016);
+        }
+        assert!(last.0.abs() < 1e-3 && last.1.abs() < 1e-3);
+
+        // Non-finite inputs hold current value; gap > RESET_GAP_SECS snaps cleanly
+        let held = eye.step(0x1000, 0.03, 0.08, f32::NAN, 0.016);
+        assert_eq!(held, last);
+        let snapped = eye.step(0x1000, 0.03, 0.08, 1.0, 2.0);
+        assert!((snapped.0 - 0.03).abs() < 1e-6 && (snapped.1 - 0.08).abs() < 1e-6);
+        eye.reset();
+        assert_eq!(eye.current(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn eye_keep_updates_on_first_frame_and_fades_on_bike_freelook_and_aiming() {
+        let cfg = DriveCamConfig::default();
+        let mut st = DriveCamState::default();
+        let p = identity_pose(0.0, 0.0, 0.0);
+        let side_45 = Vec3::new(
+            45.0_f32.to_radians().sin(),
+            45.0_f32.to_radians().cos(),
+            0.0,
+        );
+
+        // Entering a vehicle while aiming updates eye_keep immediately on the new_veh frame
+        st.step(
+            0x6999,
+            p,
+            p.right,
+            p.fwd,
+            VehicleClass::Motorbike,
+            true,
+            true,
+            0.016,
+            0.016,
+            &cfg,
+        );
+        assert!(st.eye_keep < 1e-5);
+
+        st.set_phone(true);
+        st.step(
+            0x7000,
+            p,
+            p.right,
+            p.fwd,
+            VehicleClass::Motorbike,
+            false,
+            true,
+            0.016,
+            0.016,
+            &cfg,
+        );
+        assert!((st.eye_keep - 1.0).abs() < 1e-5);
+
+        st.step(
+            0x7000,
+            p,
+            p.right,
+            side_45,
+            VehicleClass::Motorbike,
+            false,
+            true,
+            0.016,
+            0.016,
+            &cfg,
+        );
+        assert!(st.eye_keep < 1e-5);
+
+        st.step(
+            0x7000,
+            p,
+            p.right,
+            p.fwd,
+            VehicleClass::Motorbike,
+            true,
+            true,
+            0.016,
+            0.016,
+            &cfg,
+        );
+        assert!(st.eye_keep < 1e-5);
+
+        st.step(
+            0x7001,
+            p,
+            p.right,
+            side_45,
+            VehicleClass::Car,
+            false,
+            true,
+            0.016,
+            0.016,
+            &cfg,
+        );
+        assert!((st.eye_keep - 1.0).abs() < 1e-5);
+
+        st.step(
+            0x7001,
+            p,
+            p.right,
+            p.fwd,
+            VehicleClass::Car,
+            true,
+            true,
+            0.016,
+            0.016,
+            &cfg,
+        );
+        assert!(st.eye_keep < 1e-5);
     }
 }

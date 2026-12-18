@@ -46,6 +46,16 @@ pub const CAM_FWD_AT: usize = 0x30;
 pub const CAM_UP_AT: usize = 0x40;
 pub const CAM_POS_AT: usize = 0x50;
 pub const CAM_ZOOM_X_AT: usize = 0x1b20;
+const CAM_FP_VTABLE: usize = 0x065b_5f10;
+const CAM_FP_ANCHOR_OFF: u64 = 0x920;
+pub const CAM_FP_ANCHOR_UPDATE_SLOT: usize = 0x065b_88c8;
+pub const CAM_FP_ANCHOR_UPDATE_ORIG: usize = 0x020b_7ac0;
+pub const CAM_FP_ANCHOR_CUR_POS_OFF: usize = 0x10;
+pub const CAM_FP_ANCHOR_TGT_POS_OFF: usize = 0x60;
+const CAM_LOOK_HELPER_OFF: u64 = 0x1080;
+const CAM_LOOK_HELPER_VTABLE: usize = 0x065b_8c00;
+const CAM_LOOK_LAST_MS_AT: u64 = 0x1b80;
+const CAM_LOOK_ACTIVE_AT: u64 = 0x1b84;
 
 const UI_FRONTEND_ACTIVE: usize = 0x0984_8c01;
 const UI_HUD_MGR: usize = 0x0999_abd8;
@@ -56,6 +66,8 @@ const SYS_PAUSE: usize = 0x0744_6278;
 const LOCAL_PLAYER: usize = 0x0ab5_6e38;
 const CAM_GAMEPLAY_DIRECTOR: usize = 0x099f_ece8;
 const CAM_DOMINANT_DIRECTOR: usize = 0x098c_14e8;
+const CAM_DIRECTOR_STACK_COUNT: usize = 0x098c_14f4;
+const CAM_DIRECTOR_STACK: usize = 0x098c_14f8;
 
 /// Holds the globals of one entity component store and the handle type it serves.
 struct CompStore {
@@ -87,11 +99,17 @@ const TRANS_THROTTLE_OFF: u64 = 0x70;
 const TRANS_GEAR_OFF: u64 = 0xd4;
 const TRANS_NEXT_GEAR_OFF: u64 = 0xdc;
 const TRANS_FIRST_GEAR_OFF: u64 = 0xf8;
+const PED_COMP_EQUIPPED: usize = 0x19;
 const PED_COMP_VEH_ALT: usize = 0x46;
 const PED_COMP_VEHICLE: usize = 0x47;
-const PED_COMP_WEAPON: usize = 0x4b;
-const PED_WEAPON_HASH_OFF: u64 = 0x1714;
-const WEAPON_UNARMED_HASH: u32 = 0xa271_9263;
+const PED_EQUIPPED_HAND_SLOTS: [u64; 2] = [0x90, 0xb8];
+const EQUIP_SLOT_ITEM_OFF: u64 = 0x20;
+const EQUIP_ITEM_WEAPON_OFF: u64 = 0x28;
+const WEAPON_INFO_OFF: u64 = 0x10;
+const WEAPON_INFO_NON_WEAPON_BYTE_OFF: u64 = 0x34f;
+const WEAPON_INFO_NON_WEAPON_BIT: u8 = 0x20;
+const WEAPON_INFO_UNARMED_BYTE_OFF: u64 = 0x351;
+const WEAPON_INFO_UNARMED_BIT: u8 = 0x80;
 const PED_IN_VEHICLE_BIT: u32 = 0x20;
 const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
 
@@ -156,12 +174,19 @@ impl VehicleClass {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct LookInput {
+    pub last_ms: u32,
+    pub active: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct ActiveVehicle {
     pub ptr: u64,
     pub veh_type: u32,
     pub class: VehicleClass,
     pub armed: bool,
     pub bike_peek_scale: f32,
+    pub director_weight: f32,
     pub pose: Pose,
     pub gearbox: Option<Gearbox>,
 }
@@ -191,7 +216,10 @@ pub unsafe fn game_time(base: usize) -> (u32, f32) {
 
 pub unsafe fn fp_vehicle_toggle_view_state(base: usize, include_aircraft: bool) -> Option<*mut u8> {
     unsafe {
-        if phone_active(base) || player_vehicle(base, include_aircraft).is_none() {
+        if phone_active(base)
+            || !gameplay_dominant(base)
+            || player_vehicle(base, include_aircraft).is_none()
+        {
             return None;
         }
         let get_vs =
@@ -231,8 +259,91 @@ pub unsafe fn cam_cycle_prompt_fired(base: usize) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct VehicleSeat {
+    pub ptr: u64,
+    pub class: VehicleClass,
+    pub pose: Pose,
+    pub paused: bool,
+}
+
+/// Returns the active vehicle seat without reading weapon or gearbox state, preserving pause state so callers can hold offsets.
+pub unsafe fn active_vehicle_seat(base: usize, include_aircraft: bool) -> Option<VehicleSeat> {
+    unsafe {
+        let director_weight = gameplay_director_weight(base);
+        if director_weight <= 0.001 {
+            return None;
+        }
+        let paused = !in_play(base);
+        let (veh, _, _, class) = player_vehicle_raw(base, include_aircraft)?;
+        let pose = read_entity_pose(veh)?;
+        Some(VehicleSeat {
+            ptr: veh,
+            class,
+            pose,
+            paused,
+        })
+    }
+}
+
+/// Returns true when `comp` is the embedded anchor component (`+0x920`) inside a `camFirstPerson` instance.
+pub unsafe fn is_fp_anchor_component(base: usize, comp: *const u8) -> bool {
+    unsafe {
+        let comp_ptr = comp as u64;
+        if !ptr_ok(comp_ptr) {
+            return false;
+        }
+        let cam_ptr = comp_ptr - CAM_FP_ANCHOR_OFF;
+        ptr_ok(cam_ptr) && read::<u64>(cam_ptr) == Some((base + CAM_FP_VTABLE) as u64)
+    }
+}
+
+/// Adds a world-space delta to a packed 32 m sector position `(lx, ly, z, [sec_x, sec_y])`.
+pub fn add_packed_pos_offset(pos: [f32; 3], sec: [i16; 2], delta: Vec3) -> ([f32; 3], [i16; 2]) {
+    let x = pos[0] + delta.x;
+    let y = pos[1] + delta.y;
+    let z = pos[2] + delta.z;
+    let qx = (x / SECTOR_SIZE_M as f32).trunc();
+    let qy = (y / SECTOR_SIZE_M as f32).trunc();
+    let rx = x - qx * SECTOR_SIZE_M as f32;
+    let ry = y - qy * SECTOR_SIZE_M as f32;
+    (
+        [rx, ry, z],
+        [
+            sec[0].wrapping_add(qx as i16),
+            sec[1].wrapping_add(qy as i16),
+        ],
+    )
+}
+
+/// Shifts a packed 32 m sector position in place by `delta`.
+pub unsafe fn shift_packed_pos(addr: *mut u8, delta: Vec3) {
+    unsafe {
+        let p = addr as u64;
+        if !ptr_ok(p) || !delta.is_finite() {
+            return;
+        }
+        let Some(pos) = read::<[f32; 3]>(p) else {
+            return;
+        };
+        if !pos[0].is_finite() || !pos[1].is_finite() || !pos[2].is_finite() {
+            return;
+        }
+        let Some(sec) = read::<[i16; 2]>(p + 12) else {
+            return;
+        };
+        let (new_pos, new_sec) = add_packed_pos_offset(pos, sec, delta);
+        addr.cast::<[f32; 3]>().write_unaligned(new_pos);
+        addr.add(12).cast::<[i16; 2]>().write_unaligned(new_sec);
+    }
+}
+
 pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<ActiveVehicle> {
     unsafe {
+        let director_weight = gameplay_director_weight(base);
+        if director_weight <= 0.001 {
+            return None;
+        }
         let (veh, handle, veh_type, class) = player_vehicle(base, include_aircraft)?;
         let pose = read_entity_pose(veh)?;
         let armed = ped_is_armed(base, handle);
@@ -251,6 +362,7 @@ pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<Acti
             class,
             armed,
             bike_peek_scale,
+            director_weight,
             pose,
             gearbox: if geared { gearbox(base, veh) } else { None },
         })
@@ -263,9 +375,18 @@ unsafe fn player_vehicle(
     include_aircraft: bool,
 ) -> Option<(u64, u32, u32, VehicleClass)> {
     unsafe {
-        if !in_play(base) || !gameplay_dominant(base) {
+        if !in_play(base) {
             return None;
         }
+        player_vehicle_raw(base, include_aircraft)
+    }
+}
+
+unsafe fn player_vehicle_raw(
+    base: usize,
+    include_aircraft: bool,
+) -> Option<(u64, u32, u32, VehicleClass)> {
+    unsafe {
         let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
         if !ptr_ok(player) || read::<u8>(player + 0x30)? != ENTITY_TYPE_PED {
             return None;
@@ -305,7 +426,49 @@ unsafe fn gameplay_dominant(base: usize) -> bool {
     }
 }
 
-unsafe fn phone_active(base: usize) -> bool {
+/// Returns the gameplay director's composite render weight in `0..=1` from the finalized director stack.
+unsafe fn gameplay_director_weight(base: usize) -> f32 {
+    unsafe {
+        let gp = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
+        if !ptr_ok(gp) {
+            return 0.0;
+        }
+        let count = ((base + CAM_DIRECTOR_STACK_COUNT) as *const u32).read_unaligned();
+        if count > 8 {
+            return if gameplay_dominant(base) { 1.0 } else { 0.0 };
+        }
+        let mut total = 0.0f32;
+        for i in 0..usize::try_from(count).unwrap_or(0) {
+            let entry = (base + CAM_DIRECTOR_STACK + i * 16) as u64;
+            if let (Some(ptr), Some(w)) = (read::<u64>(entry), read::<f32>(entry + 8))
+                && ptr == gp
+                && w.is_finite()
+            {
+                total += w.clamp(0.0, 1.0);
+            }
+        }
+        total.clamp(0.0, 1.0)
+    }
+}
+
+/// Reads `LookInputBlock` from `camFirstPerson`'s embedded look helper after verifying its vtable.
+pub unsafe fn look_input(base: usize, cam: *const u8) -> Option<LookInput> {
+    unsafe {
+        let cam_ptr = cam as u64;
+        if !ptr_ok(cam_ptr) {
+            return None;
+        }
+        let vtbl = read::<u64>(cam_ptr + CAM_LOOK_HELPER_OFF)?;
+        if vtbl != (base + CAM_LOOK_HELPER_VTABLE) as u64 {
+            return None;
+        }
+        let last_ms = read::<u32>(cam_ptr + CAM_LOOK_LAST_MS_AT)?;
+        let active = read::<u8>(cam_ptr + CAM_LOOK_ACTIVE_AT)? != 0;
+        Some(LookInput { last_ms, active })
+    }
+}
+
+pub unsafe fn phone_active(base: usize) -> bool {
     unsafe {
         let mgr = ((base + UI_HUD_MGR) as *const u64).read_unaligned();
         ptr_ok(mgr) && hud_phone_visible(mgr).unwrap_or(false)
@@ -403,17 +566,41 @@ unsafe fn gearbox(base: usize, veh: u64) -> Option<Gearbox> {
     }
 }
 
+unsafe fn hand_slot_is_armed(slot: u64) -> bool {
+    unsafe {
+        if !ptr_ok(slot) {
+            return false;
+        }
+        let Some(item) = read::<u64>(slot + EQUIP_SLOT_ITEM_OFF).filter(|&p| ptr_ok(p)) else {
+            return false;
+        };
+        let Some(weapon) = read::<u64>(item + EQUIP_ITEM_WEAPON_OFF).filter(|&p| ptr_ok(p)) else {
+            return false;
+        };
+        let Some(info) = read::<u64>(weapon + WEAPON_INFO_OFF).filter(|&p| ptr_ok(p)) else {
+            return false;
+        };
+        let Some(unarmed) = read::<u8>(info + WEAPON_INFO_UNARMED_BYTE_OFF) else {
+            return false;
+        };
+        let Some(non_weapon) = read::<u8>(info + WEAPON_INFO_NON_WEAPON_BYTE_OFF) else {
+            return false;
+        };
+        (unarmed & WEAPON_INFO_UNARMED_BIT) == 0 && (non_weapon & WEAPON_INFO_NON_WEAPON_BIT) == 0
+    }
+}
+
 unsafe fn ped_is_armed(base: usize, ped_handle: u32) -> bool {
     unsafe {
-        let Some((comp, elem_size)) = comp_with_size(base, &PED_COMPS, ped_handle, PED_COMP_WEAPON)
+        let Some((comp, elem_size)) =
+            comp_with_size(base, &PED_COMPS, ped_handle, PED_COMP_EQUIPPED)
         else {
             return false;
         };
-        if elem_size < PED_WEAPON_HASH_OFF + 4 {
-            return false;
-        }
-        read::<u32>(comp + PED_WEAPON_HASH_OFF)
-            .is_some_and(|hash| hash != 0 && hash != WEAPON_UNARMED_HASH)
+        PED_EQUIPPED_HAND_SLOTS.iter().any(|&off| {
+            elem_size >= off + 8
+                && read::<u64>(comp + off).is_some_and(|slot| hand_slot_is_armed(slot))
+        })
     }
 }
 
@@ -560,5 +747,49 @@ unsafe fn bike_peek_scale(veh: u64) -> f32 {
         CACHED_SCALE.store(scale.to_bits(), Ordering::Relaxed);
         CACHED_BOUND.store(bound, Ordering::Release);
         scale
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_pos_offset_wraps_and_conserves_world_position() {
+        let unpack = |p: [f32; 3], s: [i16; 2]| {
+            [
+                p[0] as f64 + (s[0] as f64) * SECTOR_SIZE_M,
+                p[1] as f64 + (s[1] as f64) * SECTOR_SIZE_M,
+                p[2] as f64,
+            ]
+        };
+
+        let cases = [
+            (
+                [31.9, -31.9, 10.0],
+                [5, -3],
+                Vec3::new(0.2, -0.2, 0.1),
+                [6, -4],
+            ),
+            (
+                [0.05, 0.05, 4.0],
+                [10, -2],
+                Vec3::new(-0.1, -0.1, 0.08),
+                [10, -2],
+            ),
+            ([1.0, 2.0, 3.0], [0, 0], Vec3::new(0.0, 0.03, 0.08), [0, 0]),
+        ];
+        for (pos, sec, delta, want_sec) in cases {
+            let before = unpack(pos, sec);
+            let (new_pos, new_sec) = add_packed_pos_offset(pos, sec, delta);
+            let after = unpack(new_pos, new_sec);
+            assert_eq!(new_sec, want_sec);
+            assert!((after[0] - (before[0] + delta.x as f64)).abs() < 1e-4);
+            assert!((after[1] - (before[1] + delta.y as f64)).abs() < 1e-4);
+            assert!((after[2] - (before[2] + delta.z as f64)).abs() < 1e-4);
+            assert!(
+                new_pos[0].abs() < SECTOR_SIZE_M as f32 && new_pos[1].abs() < SECTOR_SIZE_M as f32
+            );
+        }
     }
 }

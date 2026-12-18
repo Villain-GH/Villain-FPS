@@ -1,4 +1,4 @@
-//! First-person driving camera dynamics by Stygia (fp-drivecam v0.5.2,
+//! First-person driving camera dynamics by Stygia (fp-drivecam v0.5.3 + per-class eye offsets (07d6ad1),
 //! github.com/reqlay/fp-drivecam, MIT, Copyright (c) 2026 reqlay), wired into PengVIn
 //! via `Install::call_ex`.
 
@@ -6,6 +6,7 @@ mod config;
 mod game;
 mod physics;
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ use std::time::Instant;
 use pengvin_mod::{Install, RegsEx};
 
 use self::config::ConfigWatcher;
-use self::physics::{DriveCamState, Vec3, apply_offset};
+use self::physics::{DriveCamState, EyeOffsetState, Vec3, apply_offset};
 
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static ENABLED_BY_MOD: AtomicBool = AtomicBool::new(true);
@@ -26,6 +27,8 @@ static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
 struct Runtime {
     config: ConfigWatcher,
     physics: DriveCamState,
+    eye: EyeOffsetState,
+    last_eye_frame: Option<Instant>,
     start: Instant,
     last_frame: Option<Instant>,
     last_game_ms: Option<u32>,
@@ -50,6 +53,97 @@ pub fn fov_scale_active() -> bool {
 pub fn player_in_vehicle() -> Option<bool> {
     let base = TITLE_BASE.load(Ordering::Acquire);
     (base != 0).then(|| unsafe { game::active_vehicle(base, false) }.is_some())
+}
+
+fn step_game_dt(last_ms: &mut Option<u32>, game_ms: u32, time_step: f32) -> f32 {
+    match *last_ms {
+        None => {
+            *last_ms = Some(game_ms);
+            if time_step.is_finite() && (0.0005..=0.25).contains(&time_step) {
+                time_step
+            } else {
+                0.016
+            }
+        }
+        Some(prev_ms) if game_ms == prev_ms => 0.0,
+        Some(prev_ms) => {
+            *last_ms = Some(game_ms);
+            let delta_ms = game_ms.wrapping_sub(prev_ms);
+            if delta_ms > 350 {
+                1.0
+            } else if time_step.is_finite() && (0.0005..=0.25).contains(&time_step) {
+                time_step
+            } else {
+                delta_ms as f32 * 0.001
+            }
+        }
+    }
+}
+
+/// `push r14; push rsi; push rdi; push rbx; sub rsp, 0x88` at the first-person anchor update.
+const FP_ANCHOR_UPDATE_PROLOGUE: [u8; 12] = [
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00,
+];
+
+thread_local! {
+    static ANCHOR_COMP: Cell<u64> = const { Cell::new(0) };
+}
+
+unsafe extern "win64" fn before_fp_anchor_update(regs: *mut RegsEx) {
+    let comp = unsafe { (*regs).rcx };
+    ANCHOR_COMP.with(|c| c.set(comp));
+}
+
+/// After the game updates the first-person anchor, shift it by the per-class seat eye offset.
+unsafe extern "win64" fn after_fp_anchor_update(_regs: *mut RegsEx) {
+    let comp = ANCHOR_COMP.with(|c| c.replace(0)) as *mut u8;
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    if base == 0 || comp.is_null() || !unsafe { game::is_fp_anchor_component(base, comp) } {
+        return;
+    }
+    let Some(rt_lock) = RUNTIME.get() else {
+        return;
+    };
+    let Ok(mut rt) = rt_lock.try_lock() else {
+        return;
+    };
+    let cfg = rt.config.current;
+    if !ENABLED_BY_MOD.load(Ordering::Acquire) || !cfg.enabled {
+        rt.eye.reset();
+        rt.last_eye_frame = None;
+        return;
+    }
+    let Some(seat) = (unsafe { game::active_vehicle_seat(base, cfg.aircraft_enabled) }) else {
+        rt.eye.reset();
+        rt.last_eye_frame = None;
+        return;
+    };
+    let (fwd_m, up_m) = if seat.paused {
+        rt.last_eye_frame = None;
+        rt.eye.current()
+    } else {
+        let now = Instant::now();
+        let dt_wall = rt.last_eye_frame.map_or(0.016, |prev| {
+            now.saturating_duration_since(prev).as_secs_f32()
+        });
+        if rt.last_eye_frame.is_none() || dt_wall >= 0.001 {
+            rt.last_eye_frame = Some(now);
+        }
+        let keep = if cfg.drivecam_active {
+            rt.physics.eye_keep
+        } else {
+            0.0
+        };
+        let (base_fwd, base_up) = cfg.eye_offset(seat.class);
+        rt.eye.step(seat.ptr, base_fwd, base_up, keep, dt_wall)
+    };
+    if fwd_m.abs() > 1e-5 || up_m.abs() > 1e-5 {
+        let delta = seat.pose.fwd.scale(fwd_m).add(seat.pose.up.scale(up_m));
+        unsafe {
+            game::shift_packed_pos(comp.add(game::CAM_FP_ANCHOR_CUR_POS_OFF), delta);
+            game::shift_packed_pos(comp.add(game::CAM_FP_ANCHOR_TGT_POS_OFF), delta);
+        }
+    }
 }
 
 unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
@@ -101,28 +195,7 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
     }
 
     let (game_ms, time_step) = unsafe { game::game_time(base) };
-    let dt_game = match rt.last_game_ms {
-        None => {
-            rt.last_game_ms = Some(game_ms);
-            if time_step.is_finite() && (0.0005..=0.25).contains(&time_step) {
-                time_step
-            } else {
-                0.016
-            }
-        }
-        Some(prev_ms) if game_ms == prev_ms => 0.0,
-        Some(prev_ms) => {
-            rt.last_game_ms = Some(game_ms);
-            let delta_ms = game_ms.wrapping_sub(prev_ms);
-            if delta_ms > 350 {
-                1.0
-            } else if time_step.is_finite() && (0.0005..=0.25).contains(&time_step) {
-                time_step
-            } else {
-                delta_ms as f32 * 0.001
-            }
-        }
-    };
+    let dt_game = step_game_dt(&mut rt.last_game_ms, game_ms, time_step);
     let effective_wall = if dt_game > 0.35 { 1.0 } else { dt_wall };
     let active = cfg.drivecam_active;
 
@@ -146,8 +219,16 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
         let zoom_x = cam.add(game::CAM_ZOOM_X_AT).cast::<f32>().read_unaligned();
         let aiming = veh.armed || (0.05..0.95).contains(&zoom_x);
 
+        const LOOK_RECENT_MS: u32 = 2500;
+        let looked_recently = game::look_input(base, cam).map(|l| {
+            l.active || (l.last_ms != 0 && game_ms.wrapping_sub(l.last_ms) < LOOK_RECENT_MS)
+        });
+
         rt.physics.set_bike_peek_scale(veh.bike_peek_scale);
         rt.physics.set_gearbox(veh.gearbox);
+        rt.physics.set_phone(game::phone_active(base));
+        rt.physics.set_director_weight(veh.director_weight);
+        rt.physics.set_looked_recently(looked_recently);
         let off = rt.physics.step(
             veh_ptr,
             veh_pose,
@@ -274,6 +355,8 @@ pub fn install(base: usize, inst: &mut Install, dir: PathBuf) -> bool {
     let _ = RUNTIME.set(Mutex::new(Runtime {
         config: watcher,
         physics: DriveCamState::default(),
+        eye: EyeOffsetState::default(),
+        last_eye_frame: None,
         start: Instant::now(),
         last_frame: None,
         last_game_ms: None,
@@ -288,8 +371,23 @@ pub fn install(base: usize, inst: &mut Install, dir: PathBuf) -> bool {
     if ok {
         TITLE_BASE.store(base, Ordering::Release);
         crate::log(&format!(
-            "fp-drivecam: hooked camFirstPerson::Finalize at {site:#x} (v0.5.2)"
+            "fp-drivecam: hooked camFirstPerson::Finalize at {site:#x} (v0.5.3)"
         ));
+        let anchor = base + game::CAM_FP_ANCHOR_UPDATE_ORIG;
+        let eye = unsafe {
+            inst.entry_ex(
+                anchor,
+                &FP_ANCHOR_UPDATE_PROLOGUE,
+                Some(before_fp_anchor_update),
+                Some(after_fp_anchor_update),
+                None,
+            )
+        };
+        crate::log(&if eye {
+            format!("fp-drivecam: 1P seat eye offset hook at {anchor:#x}")
+        } else {
+            format!("fp-drivecam: 1P seat eye offset hook failed at {anchor:#x}")
+        });
     } else {
         crate::log(&format!(
             "fp-drivecam: call_ex failed at {site:#x} (different build?)"

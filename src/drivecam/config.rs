@@ -9,6 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
+use super::game::VehicleClass;
+
 /// Side the head moves out to during a motorbike wheelie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeekSide {
@@ -50,6 +52,8 @@ pub struct DriveCamConfig {
     pub gforce_smooth_secs: f32,
     pub freelook_fade_start_deg: f32,
     pub freelook_fade_end_deg: f32,
+    /// Multiplier on the head's motion while the phone is up.
+    pub phone_motion_scale: f32,
     pub bike_wheelie_level: f32,
     pub bike_stoppie_level: f32,
     pub bike_horizon_deadzone_deg: f32,
@@ -88,6 +92,16 @@ pub struct DriveCamConfig {
     pub shift_jolt_enabled: bool,
     /// Multiplier on the head's response to the drive cut and return of a gear change.
     pub shift_jolt_scale: f32,
+    pub car_eye_up_m: f32,
+    pub car_eye_fwd_m: f32,
+    pub bike_eye_up_m: f32,
+    pub bike_eye_fwd_m: f32,
+    pub quad_eye_up_m: f32,
+    pub quad_eye_fwd_m: f32,
+    pub boat_eye_up_m: f32,
+    pub boat_eye_fwd_m: f32,
+    pub aircraft_eye_up_m: f32,
+    pub aircraft_eye_fwd_m: f32,
     pub debug_log: bool,
     pub trace_csv: bool,
 }
@@ -125,6 +139,7 @@ impl Default for DriveCamConfig {
             gforce_smooth_secs: 0.18,
             freelook_fade_start_deg: 10.0,
             freelook_fade_end_deg: 35.0,
+            phone_motion_scale: 0.5,
             bike_wheelie_level: 0.72,
             bike_stoppie_level: 0.35,
             bike_horizon_deadzone_deg: 6.0,
@@ -161,6 +176,16 @@ impl Default for DriveCamConfig {
             accel_fov_smooth_secs: 0.25,
             shift_jolt_enabled: true,
             shift_jolt_scale: 1.0,
+            car_eye_up_m: 0.0,
+            car_eye_fwd_m: 0.0,
+            bike_eye_up_m: 0.075,
+            bike_eye_fwd_m: 0.025,
+            quad_eye_up_m: 0.075,
+            quad_eye_fwd_m: 0.0,
+            boat_eye_up_m: 0.050,
+            boat_eye_fwd_m: 0.020,
+            aircraft_eye_up_m: 0.0,
+            aircraft_eye_fwd_m: 0.0,
             debug_log: false,
             trace_csv: false,
         }
@@ -342,6 +367,11 @@ impl DriveCamConfig {
                 "freelook_fade_end_deg" => {
                     if let Some(n) = parse_f32(5.0, 90.0) {
                         cfg.freelook_fade_end_deg = n;
+                    }
+                }
+                "phone_motion_scale" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.phone_motion_scale = n;
                     }
                 }
                 "bike_horizon_level" => {
@@ -531,6 +561,56 @@ impl DriveCamConfig {
                         cfg.shift_jolt_scale = n;
                     }
                 }
+                "car_eye_up_m" => {
+                    if let Some(n) = parse_f32(-0.25, 0.25) {
+                        cfg.car_eye_up_m = n;
+                    }
+                }
+                "car_eye_fwd_m" => {
+                    if let Some(n) = parse_f32(-0.25, 0.25) {
+                        cfg.car_eye_fwd_m = n;
+                    }
+                }
+                "bike_eye_up_m" => {
+                    if let Some(n) = parse_f32(-0.25, 0.25) {
+                        cfg.bike_eye_up_m = n;
+                    }
+                }
+                "bike_eye_fwd_m" => {
+                    if let Some(n) = parse_f32(-0.25, 0.25) {
+                        cfg.bike_eye_fwd_m = n;
+                    }
+                }
+                "quad_eye_up_m" => {
+                    if let Some(n) = parse_f32(-0.25, 0.25) {
+                        cfg.quad_eye_up_m = n;
+                    }
+                }
+                "quad_eye_fwd_m" => {
+                    if let Some(n) = parse_f32(-0.25, 0.25) {
+                        cfg.quad_eye_fwd_m = n;
+                    }
+                }
+                "boat_eye_up_m" => {
+                    if let Some(n) = parse_f32(-0.25, 0.25) {
+                        cfg.boat_eye_up_m = n;
+                    }
+                }
+                "boat_eye_fwd_m" => {
+                    if let Some(n) = parse_f32(-0.25, 0.25) {
+                        cfg.boat_eye_fwd_m = n;
+                    }
+                }
+                "aircraft_eye_up_m" => {
+                    if let Some(n) = parse_f32(-0.25, 0.25) {
+                        cfg.aircraft_eye_up_m = n;
+                    }
+                }
+                "aircraft_eye_fwd_m" => {
+                    if let Some(n) = parse_f32(-0.25, 0.25) {
+                        cfg.aircraft_eye_fwd_m = n;
+                    }
+                }
                 "debug_log" => {
                     if let Some(b) = parse_bool() {
                         cfg.debug_log = b;
@@ -554,6 +634,20 @@ impl DriveCamConfig {
             cfg.freelook_fade_end_deg = cfg.freelook_fade_start_deg + 5.0;
         }
         cfg
+    }
+
+    /// Returns `(forward_m, up_m)` seat eye offset for `class`.
+    pub fn eye_offset(&self, class: VehicleClass) -> (f32, f32) {
+        match class {
+            VehicleClass::Car => (self.car_eye_fwd_m, self.car_eye_up_m),
+            VehicleClass::Motorbike => (self.bike_eye_fwd_m, self.bike_eye_up_m),
+            VehicleClass::Bicycle => (0.0, 0.0),
+            VehicleClass::Quad => (self.quad_eye_fwd_m, self.quad_eye_up_m),
+            VehicleClass::Watercraft => (self.boat_eye_fwd_m, self.boat_eye_up_m),
+            VehicleClass::Plane | VehicleClass::Helicopter => {
+                (self.aircraft_eye_fwd_m, self.aircraft_eye_up_m)
+            }
+        }
     }
 
     pub fn default_ini() -> &'static str {
@@ -595,6 +689,7 @@ impl DriveCamConfig {
             "gforce_smooth_secs = 0.18\n",
             "freelook_fade_start_deg = 10.0\n",
             "freelook_fade_end_deg = 35.0\n",
+            "phone_motion_scale = 0.5\n",
             "\n",
             "# Bike and quad horizon leveling, cornering lean, and wheelie peek\n",
             "bike_wheelie_level = 0.72\n",
@@ -641,6 +736,18 @@ impl DriveCamConfig {
             "# Gear-shift head nod and push-back (cars, motorbikes and quads)\n",
             "shift_jolt_enabled = true\n",
             "shift_jolt_scale = 1.0\n",
+            "\n",
+            "# First-person camera offsets in metres (up/down and forward/back)\n",
+            "car_eye_up_m = 0.000\n",
+            "car_eye_fwd_m = 0.000\n",
+            "bike_eye_up_m = 0.075\n",
+            "bike_eye_fwd_m = 0.025\n",
+            "quad_eye_up_m = 0.075\n",
+            "quad_eye_fwd_m = 0.000\n",
+            "boat_eye_up_m = 0.050\n",
+            "boat_eye_fwd_m = 0.020\n",
+            "aircraft_eye_up_m = 0.000\n",
+            "aircraft_eye_fwd_m = 0.000\n",
             "\n",
             "# Diagnostic telemetry in fp-drivecam.log / fp-drivecam-trace.csv\n",
             "debug_log = false\n",
@@ -880,10 +987,22 @@ impl ConfigWatcher {
     pub fn persist_drivecam_active(&mut self, active: bool) -> bool {
         self.current.drivecam_active = active;
         let value = if active { "true" } else { "false" };
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| set_ini_value(&text, "drivecam_active", value))
-            .is_some_and(|updated| fs::write(&self.path, updated).is_ok())
+        let Ok(text) = fs::read_to_string(&self.path) else {
+            return false;
+        };
+        let Some(updated) = set_ini_value(&text, "drivecam_active", value) else {
+            return false;
+        };
+        if updated == text {
+            return true;
+        }
+        if fs::write(&self.path, updated).is_err() {
+            return false;
+        }
+        if let Ok(mtime) = fs::metadata(&self.path).and_then(|m| m.modified()) {
+            self.mtime = Some(mtime);
+        }
+        true
     }
 
     pub fn reload_if_changed(&mut self, now: Instant, force: bool) -> bool {
@@ -1047,6 +1166,30 @@ mod tests {
     }
 
     #[test]
+    fn phone_motion_scale_parses_overrides_and_clamps() {
+        assert_eq!(DriveCamConfig::default().phone_motion_scale, 0.5);
+        assert_eq!(
+            DriveCamConfig::parse("phone_motion_scale = 0.25\n").phone_motion_scale,
+            0.25
+        );
+        assert_eq!(
+            DriveCamConfig::parse("phone_motion_scale = -1\n").phone_motion_scale,
+            0.0
+        );
+        assert_eq!(
+            DriveCamConfig::parse("phone_motion_scale = 9\n").phone_motion_scale,
+            1.0
+        );
+    }
+
+    #[test]
+    fn migrate_adds_the_phone_motion_scale_key_to_a_v0_5_2_ini() {
+        let v052 = DriveCamConfig::default_ini().replace("phone_motion_scale = 0.5\n", "");
+        let migrated = DriveCamConfig::migrate_ini(&v052).expect("expected migration");
+        assert_eq!(migrated, DriveCamConfig::default_ini());
+    }
+
+    #[test]
     fn migrate_respects_legacy_aliases() {
         let existing = concat!("yaw_smooth_secs = 0.25\n", "bike_horizon_level = 0.50\n",);
         let migrated = DriveCamConfig::migrate_ini(existing).expect("expected migration");
@@ -1185,5 +1328,71 @@ mod tests {
             "lateral_roll_deg_per_g = 0.8",
         );
         assert_eq!(DriveCamConfig::migrate_ini(&v05_manual_08), None);
+    }
+
+    #[test]
+    fn persist_drivecam_active_updates_mtime_and_avoids_self_reload() {
+        let dir = std::env::temp_dir().join(format!("fp-drivecam-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let ini_path = dir.join("fp-drivecam.ini");
+        let _ = fs::remove_file(&ini_path);
+
+        let mut watcher = ConfigWatcher::new(ini_path.clone());
+        assert!(watcher.current.drivecam_active);
+        watcher.mtime = Some(SystemTime::UNIX_EPOCH);
+        assert!(watcher.persist_drivecam_active(false));
+        assert!(!watcher.current.drivecam_active);
+
+        let after_poll = Instant::now() + std::time::Duration::from_secs(2);
+        assert!(!watcher.reload_if_changed(after_poll, false));
+
+        let text = fs::read_to_string(&ini_path).expect("ini should exist");
+        assert!(!DriveCamConfig::parse(&text).drivecam_active);
+
+        let _ = fs::remove_file(&ini_path);
+        let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn eye_offsets_parse_clamp_map_by_class_and_migrate() {
+        let def = DriveCamConfig::default();
+        assert!((def.bike_eye_up_m - 0.075).abs() < 1e-6);
+        assert_eq!(def.eye_offset(VehicleClass::Motorbike), (0.025, 0.075));
+        assert_eq!(def.eye_offset(VehicleClass::Bicycle), (0.0, 0.0));
+        assert_eq!(def.eye_offset(VehicleClass::Quad), (0.0, 0.075));
+        assert_eq!(def.eye_offset(VehicleClass::Car), (0.0, 0.0));
+
+        let parsed = DriveCamConfig::parse(concat!(
+            "bike_eye_up_m = 0.12\n",
+            "bike_eye_fwd_m = -0.04\n",
+            "car_eye_up_m = 9.0\n",
+            "quad_eye_fwd_m = -9.0\n",
+            "boat_eye_up_m = 9.0\n",
+            "aircraft_eye_fwd_m = -9.0\n",
+        ));
+        assert!((parsed.bike_eye_up_m - 0.12).abs() < 1e-6);
+        assert!((parsed.bike_eye_fwd_m + 0.04).abs() < 1e-6);
+        assert!((parsed.car_eye_up_m - 0.25).abs() < 1e-6);
+        assert!((parsed.quad_eye_fwd_m + 0.25).abs() < 1e-6);
+        assert!((parsed.boat_eye_up_m - 0.25).abs() < 1e-6);
+        assert!((parsed.aircraft_eye_fwd_m + 0.25).abs() < 1e-6);
+
+        let eye_section = concat!(
+            "# First-person camera offsets in metres (up/down and forward/back)\n",
+            "car_eye_up_m = 0.000\n",
+            "car_eye_fwd_m = 0.000\n",
+            "bike_eye_up_m = 0.075\n",
+            "bike_eye_fwd_m = 0.025\n",
+            "quad_eye_up_m = 0.075\n",
+            "quad_eye_fwd_m = 0.000\n",
+            "boat_eye_up_m = 0.050\n",
+            "boat_eye_fwd_m = 0.020\n",
+            "aircraft_eye_up_m = 0.000\n",
+            "aircraft_eye_fwd_m = 0.000\n",
+            "\n",
+        );
+        let v053 = DriveCamConfig::default_ini().replace(eye_section, "");
+        let migrated = DriveCamConfig::migrate_ini(&v053).expect("expected eye offset migration");
+        assert_eq!(migrated, DriveCamConfig::default_ini());
     }
 }
