@@ -108,6 +108,12 @@ extern "C" fn on_overlay(ov: &Overlay) {
 #[unsafe(link_section = ".pengvin.mod")]
 static PENGVIN_MOD_META: [u8; 259] = *br#"{"name":"Villain-FPS","author":"Villain-GH","version":"1.2.9","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.2), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#;
 
+/// PengVIn mod entry point.
+///
+/// # Safety
+///
+/// Called once by the PengVIn loader: `ini_path` is null or a NUL-terminated path, and
+/// `session`, `install` and `listeners` are valid for the call.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pengvin_mod_v2(

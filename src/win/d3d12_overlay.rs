@@ -9,7 +9,7 @@
 #![allow(dead_code, clippy::too_many_arguments)]
 
 use std::cell::{Cell, UnsafeCell};
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
@@ -43,6 +43,7 @@ unsafe extern "system" {
 
 // ---- Common COM / HRESULT / GUID definitions ----
 
+#[allow(clippy::upper_case_acronyms)] // Windows' own name
 type HRESULT = i32;
 
 const E_FAIL: HRESULT = 0x8000_4005u32 as i32;
@@ -833,7 +834,7 @@ unsafe fn compile_shaders() -> Result<ShaderSet, RenderError> {
             "d3dcompiler_47.dll could not be loaded".into(),
         ));
     }
-    let compile_ptr = unsafe { GetProcAddress(d3dc, b"D3DCompile\0".as_ptr().cast()) };
+    let compile_ptr = unsafe { GetProcAddress(d3dc, c"D3DCompile".as_ptr()) };
     if compile_ptr.is_null() {
         return Err(RenderError::Shader("D3DCompile not exported".into()));
     }
@@ -843,8 +844,7 @@ unsafe fn compile_shaders() -> Result<ShaderSet, RenderError> {
     if d3d12.is_null() {
         return Err(RenderError::Shader("d3d12.dll could not be loaded".into()));
     }
-    let ser_ptr =
-        unsafe { GetProcAddress(d3d12, b"D3D12SerializeRootSignature\0".as_ptr().cast()) };
+    let ser_ptr = unsafe { GetProcAddress(d3d12, c"D3D12SerializeRootSignature".as_ptr()) };
     if ser_ptr.is_null() {
         return Err(RenderError::Shader(
             "D3D12SerializeRootSignature not exported".into(),
@@ -852,18 +852,18 @@ unsafe fn compile_shaders() -> Result<ShaderSet, RenderError> {
     }
     let serialize: SerializeRootSigFn = unsafe { std::mem::transmute(ser_ptr) };
 
-    let compile_one = |entry: &[u8], target: &[u8]| -> Result<Com, RenderError> {
+    let compile_one = |entry: &CStr, target: &CStr| -> Result<Com, RenderError> {
         let mut code: *mut c_void = null_mut();
         let mut err: *mut c_void = null_mut();
         let hr = unsafe {
             compile(
                 HLSL.as_ptr().cast(),
                 HLSL.len(),
-                b"villain-fps.hlsl\0".as_ptr(),
+                c"villain-fps.hlsl".as_ptr().cast(),
                 null(),
                 null_mut(),
-                entry.as_ptr(),
-                target.as_ptr(),
+                entry.as_ptr().cast(),
+                target.as_ptr().cast(),
                 0,
                 0,
                 &mut code,
@@ -882,8 +882,8 @@ unsafe fn compile_shaders() -> Result<ShaderSet, RenderError> {
         Ok(code)
     };
 
-    let vs = compile_one(b"vs_main\0", b"vs_5_0\0")?;
-    let ps = compile_one(b"ps_main\0", b"ps_5_0\0")?;
+    let vs = compile_one(c"vs_main", c"vs_5_0")?;
+    let ps = compile_one(c"ps_main", c"ps_5_0")?;
     Ok(ShaderSet { vs, ps, serialize })
 }
 
@@ -2609,11 +2609,11 @@ pub unsafe fn install(host_base: usize, game_base: usize) -> bool {
     // always has a valid target.
     let dxgi_mod = unsafe { GetModuleHandleW(wide("dxgi.dll").as_ptr()) };
     if !dxgi_mod.is_null() {
-        let p1 = unsafe { GetProcAddress(dxgi_mod, b"CreateDXGIFactory1\0".as_ptr().cast()) };
+        let p1 = unsafe { GetProcAddress(dxgi_mod, c"CreateDXGIFactory1".as_ptr()) };
         if !p1.is_null() {
             ORIG_CF1.store(p1 as usize, Release);
         }
-        let p2 = unsafe { GetProcAddress(dxgi_mod, b"CreateDXGIFactory2\0".as_ptr().cast()) };
+        let p2 = unsafe { GetProcAddress(dxgi_mod, c"CreateDXGIFactory2".as_ptr()) };
         if !p2.is_null() {
             ORIG_CF2.store(p2 as usize, Release);
         }

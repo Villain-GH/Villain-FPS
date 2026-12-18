@@ -257,6 +257,7 @@ impl SpeedoCanvas {
         Some((x0 as u32, y0 as u32, x1 as u32, y1 as u32))
     }
 
+    #[allow(clippy::too_many_arguments)] // mirrors the host's draw callback
     fn draw_rounded_rect(
         &mut self,
         x: f32,
@@ -314,6 +315,7 @@ impl SpeedoCanvas {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // mirrors the host's draw callback
     fn draw_circle(
         &mut self,
         cx: f32,
@@ -364,6 +366,7 @@ impl SpeedoCanvas {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // mirrors the host's draw callback
     fn draw_line(
         &mut self,
         x1: f32,
@@ -423,6 +426,7 @@ impl SpeedoCanvas {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // mirrors the host's draw callback
     fn draw_text(
         &mut self,
         x: f32,
@@ -1009,7 +1013,11 @@ mod tests {
     use super::*;
 
     fn count_nonzero_alpha(rgba: &[u8]) -> usize {
-        rgba.chunks_exact(4).filter(|px| px[3] > 0).count()
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0)
+            .count()
     }
 
     #[test]

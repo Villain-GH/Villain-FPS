@@ -1007,7 +1007,12 @@ mod tests {
         for style in [Style::Classic, Style::Forza, Style::Nfs] {
             let (rgba, w, h) = render_rgba(style, &d, 1.0);
             assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4);
-            let lit = rgba.chunks_exact(4).filter(|p| p[3] > 200).count();
+            let lit = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] > 200)
+                .count();
             assert!(lit > 400, "{style:?} drew only {lit} opaque pixels");
             assert_eq!(
                 rgba[3], 0,

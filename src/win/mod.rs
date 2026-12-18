@@ -24,7 +24,7 @@ mod runtime {
     use std::ffi::c_void;
     use std::fs::OpenOptions;
     use std::io::Write;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,17 +42,16 @@ mod runtime {
     const GAME_CHECK_RVA: usize = 0x0519_9c60;
     const GAME_CHECK_BYTES: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
 
-    fn init_log(dir: &PathBuf) {
+    fn init_log(dir: &Path) {
         let path = dir.join("villain_fps.log");
         if let Ok(f) = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .open(path)
+            && let Ok(mut g) = LOG_FILE.lock()
         {
-            if let Ok(mut g) = LOG_FILE.lock() {
-                *g = Some(f);
-            }
+            *g = Some(f);
         }
     }
 
@@ -87,13 +86,13 @@ mod runtime {
             return;
         }
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-        if let Ok(mut g) = LOG_FILE.lock() {
-            if let Some(f) = g.as_mut() {
-                let _ = f.write_all(utc_stamp().as_bytes());
-                let _ = f.write_all(bytes);
-                let _ = f.write_all(b"\n");
-                let _ = f.flush();
-            }
+        if let Ok(mut g) = LOG_FILE.lock()
+            && let Some(f) = g.as_mut()
+        {
+            let _ = f.write_all(utc_stamp().as_bytes());
+            let _ = f.write_all(bytes);
+            let _ = f.write_all(b"\n");
+            let _ = f.flush();
         }
     }
 
