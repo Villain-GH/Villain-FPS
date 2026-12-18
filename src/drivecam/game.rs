@@ -4,9 +4,10 @@
 // Copyright (c) 2026 reqlay
 // SPDX-License-Identifier: MIT
 
-
 use super::physics::{Gearbox, Pose, Vec3};
-unsafe fn read<T: Copy>(at: u64) -> Option<T> { crate::read_mem::<T>(at as usize) }
+unsafe fn read<T: Copy>(at: u64) -> Option<T> {
+    crate::read_mem::<T>(at as usize)
+}
 
 // Build 1.0.2.1 RVAs and struct offsets
 const EXPECTED_SIZE_OF_IMAGE: u32 = 0x0b06_d000;
@@ -64,10 +65,18 @@ struct CompStore {
     handle_type: u32,
 }
 
-const PED_COMPS: CompStore =
-    CompStore { stride: 0x0abb_eecc, map: 0x0abb_eed8, pools: 0x0abb_eee8, handle_type: 0x0006_0000 };
-const VEH_COMPS: CompStore =
-    CompStore { stride: 0x0abb_dfe4, map: 0x0abb_dff0, pools: 0x0abb_e000, handle_type: 0x0004_0000 };
+const PED_COMPS: CompStore = CompStore {
+    stride: 0x0abb_eecc,
+    map: 0x0abb_eed8,
+    pools: 0x0abb_eee8,
+    handle_type: 0x0006_0000,
+};
+const VEH_COMPS: CompStore = CompStore {
+    stride: 0x0abb_dfe4,
+    map: 0x0abb_dff0,
+    pools: 0x0abb_e000,
+    handle_type: 0x0004_0000,
+};
 const VEH_COMP_TRANSMISSION: usize = 0x10;
 const VEH_COMP_POWERTRAIN: usize = 0x12;
 const POWER_ENGINE_COUNT_OFF: u64 = 0xec;
@@ -185,13 +194,17 @@ pub unsafe fn fp_vehicle_toggle_view_state(base: usize, include_aircraft: bool) 
         if phone_active(base) || player_vehicle(base, include_aircraft).is_none() {
             return None;
         }
-        let get_vs = std::mem::transmute::<usize, extern "C" fn() -> *mut u8>(base + GET_VIEW_STATE_FN);
+        let get_vs =
+            std::mem::transmute::<usize, extern "C" fn() -> *mut u8>(base + GET_VIEW_STATE_FN);
         let vs = get_vs();
         if !ptr_ok(vs as u64) {
             return None;
         }
         let mode = vs.add(VIEW_STATE_MODE_AT).cast::<u32>().read_unaligned();
-        let count = vs.add(VIEW_STATE_PRESET_COUNT_AT).cast::<u32>().read_unaligned();
+        let count = vs
+            .add(VIEW_STATE_PRESET_COUNT_AT)
+            .cast::<u32>()
+            .read_unaligned();
         (mode == FIRST_PERSON_MODE && count < 2).then_some(vs)
     }
 }
@@ -228,7 +241,10 @@ pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<Acti
         } else {
             1.0
         };
-        let geared = matches!(class, VehicleClass::Car | VehicleClass::Motorbike | VehicleClass::Quad);
+        let geared = matches!(
+            class,
+            VehicleClass::Car | VehicleClass::Motorbike | VehicleClass::Quad
+        );
         Some(ActiveVehicle {
             ptr: veh,
             veh_type,
@@ -242,7 +258,10 @@ pub unsafe fn active_vehicle(base: usize, include_aircraft: bool) -> Option<Acti
 }
 
 /// Returns the player's vehicle, ped handle, vehicle type and class while in gameplay in an eligible vehicle.
-unsafe fn player_vehicle(base: usize, include_aircraft: bool) -> Option<(u64, u32, u32, VehicleClass)> {
+unsafe fn player_vehicle(
+    base: usize,
+    include_aircraft: bool,
+) -> Option<(u64, u32, u32, VehicleClass)> {
     unsafe {
         if !in_play(base) || !gameplay_dominant(base) {
             return None;
@@ -325,7 +344,12 @@ unsafe fn hud_phone_visible(mgr: u64) -> Option<bool> {
     }
 }
 
-unsafe fn comp_with_size(base: usize, store: &CompStore, handle: u32, comp_id: usize) -> Option<(u64, u64)> {
+unsafe fn comp_with_size(
+    base: usize,
+    store: &CompStore,
+    handle: u32,
+    comp_id: usize,
+) -> Option<(u64, u64)> {
     if (handle & 0x003e_0000) != store.handle_type {
         return None;
     }
@@ -381,13 +405,15 @@ unsafe fn gearbox(base: usize, veh: u64) -> Option<Gearbox> {
 
 unsafe fn ped_is_armed(base: usize, ped_handle: u32) -> bool {
     unsafe {
-        let Some((comp, elem_size)) = comp_with_size(base, &PED_COMPS, ped_handle, PED_COMP_WEAPON) else {
+        let Some((comp, elem_size)) = comp_with_size(base, &PED_COMPS, ped_handle, PED_COMP_WEAPON)
+        else {
             return false;
         };
         if elem_size < PED_WEAPON_HASH_OFF + 4 {
             return false;
         }
-        read::<u32>(comp + PED_WEAPON_HASH_OFF).is_some_and(|hash| hash != 0 && hash != WEAPON_UNARMED_HASH)
+        read::<u32>(comp + PED_WEAPON_HASH_OFF)
+            .is_some_and(|hash| hash != 0 && hash != WEAPON_UNARMED_HASH)
     }
 }
 
@@ -420,7 +446,9 @@ unsafe fn vehicle_ped_is_in(base: usize, ped_handle: u32) -> Option<u64> {
 unsafe fn vehicle_type(veh: u64) -> Option<u32> {
     unsafe {
         let model_info = read::<u64>(veh + 0x20)?;
-        if !ptr_ok(model_info) || read::<u8>(model_info + 0x99)? & MODEL_TYPE_MASK != MODEL_TYPE_VEHICLE {
+        if !ptr_ok(model_info)
+            || read::<u8>(model_info + 0x99)? & MODEL_TYPE_MASK != MODEL_TYPE_VEHICLE
+        {
             return None;
         }
         read::<u32>(model_info + VEH_MODEL_TYPE_OFF)
@@ -475,7 +503,10 @@ unsafe fn bike_chassis_half_width(bound: u64) -> Option<f32> {
             if read::<u8>(child + PH_BOUND_TYPE_OFF) != Some(PH_BOUND_GEOMETRY_TYPE) {
                 continue;
             }
-            let (Some(hi), Some(lo)) = (read_vec3(child + PH_BOUND_MAX_OFF), read_vec3(child + PH_BOUND_MIN_OFF)) else {
+            let (Some(hi), Some(lo)) = (
+                read_vec3(child + PH_BOUND_MAX_OFF),
+                read_vec3(child + PH_BOUND_MIN_OFF),
+            ) else {
                 continue;
             };
             if !hi.is_finite() || !lo.is_finite() {

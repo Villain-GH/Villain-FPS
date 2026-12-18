@@ -31,13 +31,13 @@ use std::sync::OnceLock;
 #[cfg(unix)]
 use std::time::Instant;
 
+use pengvin_mod::Host;
+#[cfg(unix)]
+use pengvin_mod::Install;
 #[cfg(unix)]
 use pengvin_mod::hud::Overlay;
 #[cfg(unix)]
 use pengvin_mod::session::{Listeners, Pad, Session};
-use pengvin_mod::Host;
-#[cfg(unix)]
-use pengvin_mod::Install;
 
 #[cfg(unix)]
 use crate::config::IniWatcher;
@@ -55,7 +55,8 @@ pub(crate) fn log(msg: &str) {
 pub(crate) fn read_mem<T: Copy>(addr: usize) -> Option<T> {
     let host = HOST.get()?;
     let mut out = std::mem::MaybeUninit::<T>::uninit();
-    let slice = unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), size_of::<T>()) };
+    let slice =
+        unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), size_of::<T>()) };
     host.read(addr, slice).then(|| unsafe { out.assume_init() })
 }
 

@@ -389,7 +389,10 @@ fn parse_hex_color(raw: &str) -> Option<Option<[u8; 3]>> {
     ) {
         return Some(None);
     }
-    let hex = s.strip_prefix('#').or_else(|| s.strip_prefix("0x")).unwrap_or(s);
+    let hex = s
+        .strip_prefix('#')
+        .or_else(|| s.strip_prefix("0x"))
+        .unwrap_or(s);
     if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }

@@ -76,7 +76,11 @@ pub struct Colors {
 
 pub(super) fn rgb_or(custom: Option<[u8; 3]>, fallback: Rgb) -> Rgb {
     match custom {
-        Some([r, g, b]) => [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0],
+        Some([r, g, b]) => [
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+        ],
         None => fallback,
     }
 }
@@ -112,7 +116,10 @@ impl Dial {
             0 => 0.0,
             n => {
                 let readouts = n as f32 * (READOUT_W + READOUT_GAP) + READOUT_GAP - SIZE / 2.0;
-                (bar_radius(n - 1) + BAR / 2.0 - SIZE / 2.0).max(readouts).ceil() + 1.0
+                (bar_radius(n - 1) + BAR / 2.0 - SIZE / 2.0)
+                    .max(readouts)
+                    .ceil()
+                    + 1.0
             }
         };
         ((SIZE + out) * ZOOM).round() as u32
@@ -272,7 +279,13 @@ impl Canvas<'_> {
     }
 
     /// The rectangle from `(x0, y0)` to `(x1, y1)`, its edges anti-aliased.
-    pub(super) fn rect(&mut self, (x0, y0): (f32, f32), (x1, y1): (f32, f32), colour: Rgb, alpha: f32) {
+    pub(super) fn rect(
+        &mut self,
+        (x0, y0): (f32, f32),
+        (x1, y1): (f32, f32),
+        colour: Rgb,
+        alpha: f32,
+    ) {
         for y in y0.floor() as i32..y1.ceil() as i32 {
             let high = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).max(0.0);
             for x in x0.floor() as i32..x1.ceil() as i32 {
@@ -367,7 +380,14 @@ impl Canvas<'_> {
         self.ring((cx, cy), 0.0, radius + 1.5, None, each);
     }
 
-    pub(super) fn text(&mut self, runs: &[(&str, Rgb)], centre: f32, top: f32, size: f32, slant: f32) {
+    pub(super) fn text(
+        &mut self,
+        runs: &[(&str, Rgb)],
+        centre: f32,
+        top: f32,
+        size: f32,
+        slant: f32,
+    ) {
         let cell = CELL_W as f32 * size;
         let count: usize = runs.iter().map(|(text, _)| text.chars().count()).sum();
         let mut left = centre - cell * count as f32 / 2.0;
@@ -381,7 +401,15 @@ impl Canvas<'_> {
         }
     }
 
-    fn glyph(&mut self, glyph: [[bool; 10]; 18], left: f32, top: f32, size: f32, slant: f32, colour: Rgb) {
+    fn glyph(
+        &mut self,
+        glyph: [[bool; 10]; 18],
+        left: f32,
+        top: f32,
+        size: f32,
+        slant: f32,
+        colour: Rgb,
+    ) {
         let (wide, tall) = (glyph[0].len() as f32, glyph.len() as f32);
         let lean = |v: f32| slant * (14.0 - v);
         let spread = (slant * 14.0 * size).ceil() as i32 + 1;
@@ -389,7 +417,10 @@ impl Canvas<'_> {
             let (v0, v1) = ((y as f32 - top) / size, (y as f32 + 1.0 - top) / size);
             let shift = lean((v0 + v1) / 2.0);
             for x in left.floor() as i32 - spread..(left + wide * size).ceil() as i32 + spread {
-                let (u0, u1) = ((x as f32 - left) / size - shift, (x as f32 + 1.0 - left) / size - shift);
+                let (u0, u1) = (
+                    (x as f32 - left) / size - shift,
+                    (x as f32 + 1.0 - left) / size - shift,
+                );
                 let mut cover = 0.0f32;
                 for (gy, row) in glyph
                     .iter()
@@ -452,7 +483,14 @@ fn fixed_parts(dial: &Dial) -> Dial {
         gear: String::new(),
         speed: 0,
         alert: false,
-        gauges: dial.gauges.iter().map(|g| Level { kind: g.kind, percent: 0 }).collect(),
+        gauges: dial
+            .gauges
+            .iter()
+            .map(|g| Level {
+                kind: g.kind,
+                percent: 0,
+            })
+            .collect(),
         ..dial.clone()
     }
 }
@@ -470,7 +508,13 @@ pub(super) struct Mark {
 
 impl Mark {
     pub(super) fn new(x: i32, y: i32, at: f32, a: f32, b: f32) -> Self {
-        Self { x: x as u16, y: y as u16, at, a, b }
+        Self {
+            x: x as u16,
+            y: y as u16,
+            at,
+            a,
+            b,
+        }
     }
 
     pub(super) fn xy(&self) -> (i32, i32) {
@@ -501,7 +545,15 @@ impl Default for Painter {
 
 impl Painter {
     pub const fn new() -> Self {
-        Self { key: None, back: Vec::new(), frame: Vec::new(), marks: Marks { band: Vec::new(), ticks: Vec::new() } }
+        Self {
+            key: None,
+            back: Vec::new(),
+            frame: Vec::new(),
+            marks: Marks {
+                band: Vec::new(),
+                ticks: Vec::new(),
+            },
+        }
     }
 
     /// Renders `dial` in `style` at scale `k` into a tight straight-RGBA8 buffer.
@@ -518,8 +570,20 @@ impl Painter {
         let origin = (pad * k + dial_x * unit, pad * k);
         let centre = (origin.0 + SIZE * unit / 2.0, origin.1 + SIZE * unit / 2.0);
         let paint = |rgba: &mut [u8], marks: &mut Marks, layer: Layer| {
-            let mut c = Canvas { rgba, width: w as i32, height: h as i32 };
-            draw_side_bars(&mut c, origin, centre, unit, dial, style == Style::Nfs, layer);
+            let mut c = Canvas {
+                rgba,
+                width: w as i32,
+                height: h as i32,
+            };
+            draw_side_bars(
+                &mut c,
+                origin,
+                centre,
+                unit,
+                dial,
+                style == Style::Nfs,
+                layer,
+            );
             match style {
                 Style::Classic => face_classic(&mut c, centre, unit, dial, layer),
                 Style::Forza => forza::face(&mut c, centre, unit, dial, layer, marks),
@@ -527,7 +591,11 @@ impl Painter {
             }
         };
         let fixed = fixed_parts(dial);
-        if self.key.as_ref().is_none_or(|(s, kb, d)| *s != style || *kb != k.to_bits() || *d != fixed) {
+        if self
+            .key
+            .as_ref()
+            .is_none_or(|(s, kb, d)| *s != style || *kb != k.to_bits() || *d != fixed)
+        {
             self.back.clear();
             self.back.resize((w as usize) * (h as usize) * 4, 0);
             self.marks.band.clear();
@@ -566,10 +634,14 @@ pub(super) fn draw_side_bars(
             Layer::Back => bar_track(c, centre, rc, unit, *level, neon_nos),
             Layer::Front => bar_lit(c, centre, rc, unit, *level, neon_nos, &dial.colors),
         }
-        let right = (centre.0 - origin.0) / unit - READOUT_GAP - i as f32 * (READOUT_W + READOUT_GAP);
+        let right =
+            (centre.0 - origin.0) / unit - READOUT_GAP - i as f32 * (READOUT_W + READOUT_GAP);
         readout(
             c,
-            (origin.0 + (right - READOUT_W) * unit, origin.1 + (SIZE + 4.0) * unit),
+            (
+                origin.0 + (right - READOUT_W) * unit,
+                origin.1 + (SIZE + 4.0) * unit,
+            ),
             unit,
             *level,
             &dial.colors,
@@ -578,12 +650,25 @@ pub(super) fn draw_side_bars(
     }
 }
 
-pub(super) fn readout(c: &mut Canvas, (x, y): (f32, f32), unit: f32, level: Level, colors: &Colors, layer: Layer) {
+pub(super) fn readout(
+    c: &mut Canvas,
+    (x, y): (f32, f32),
+    unit: f32,
+    level: Level,
+    colors: &Colors,
+    layer: Layer,
+) {
     if layer == Layer::Front {
         let size = 0.5 * unit;
         let text = format!("{}%", level.percent.min(100));
         let wide = text.chars().count() as f32 * CELL_W as f32 * size;
-        c.text(&[(&text, WHITE)], x + (ICON + 4.0) * unit + wide / 2.0, y + 3.5 * unit, size, 0.0);
+        c.text(
+            &[(&text, WHITE)],
+            x + (ICON + 4.0) * unit + wide / 2.0,
+            y + 3.5 * unit,
+            size,
+            0.0,
+        );
         return;
     }
     let at = |dx: f32, dy: f32| (x + dx * unit, y + dy * unit);
@@ -645,22 +730,43 @@ fn on_bar_side(x: i32, cx: f32, dx: f32, dy: f32) -> Option<f32> {
         return None;
     }
     let angle = dy.atan2(dx).rem_euclid(TAU);
-    (BAR_FROM - 0.5..=BAR_TO + 0.5).contains(&angle).then_some(angle)
+    (BAR_FROM - 0.5..=BAR_TO + 0.5)
+        .contains(&angle)
+        .then_some(angle)
 }
 
 /// The bar's empty track.
 fn bar_track(c: &mut Canvas, centre: (f32, f32), rc: f32, unit: f32, level: Level, neon_nos: bool) {
     let (half, _) = bar_half(unit, level, neon_nos);
     let arc = Some((BAR_FROM - 0.5, BAR_TO + 0.5));
-    c.ring(centre, rc - half - 1.0, rc + half + 1.0, arc, |c, x, y, dx, dy, _| {
-        if let Some(angle) = on_bar_side(x, centre.0, dx, dy) {
-            c.over(x, y, DIM, inside(arc_distance(angle, dx, dy, rc, BAR_FROM, BAR_TO), half) * 0.65);
-        }
-    });
+    c.ring(
+        centre,
+        rc - half - 1.0,
+        rc + half + 1.0,
+        arc,
+        |c, x, y, dx, dy, _| {
+            if let Some(angle) = on_bar_side(x, centre.0, dx, dy) {
+                c.over(
+                    x,
+                    y,
+                    DIM,
+                    inside(arc_distance(angle, dx, dy, rc, BAR_FROM, BAR_TO), half) * 0.65,
+                );
+            }
+        },
+    );
 }
 
 /// The bar's lit part, up to its level.
-fn bar_lit(c: &mut Canvas, centre: (f32, f32), rc: f32, unit: f32, level: Level, neon_nos: bool, colors: &Colors) {
+fn bar_lit(
+    c: &mut Canvas,
+    centre: (f32, f32),
+    rc: f32,
+    unit: f32,
+    level: Level,
+    neon_nos: bool,
+    colors: &Colors,
+) {
     if level.percent == 0 {
         return;
     }
@@ -676,7 +782,14 @@ fn bar_lit(c: &mut Canvas, centre: (f32, f32), rc: f32, unit: f32, level: Level,
             return;
         };
         let d_lit = arc_distance(angle, dx, dy, rc, BAR_FROM, lit_to);
-        let (core, halo) = (inside(d_lit, half), if glow > 0.0 { inside(d_lit, half + glow) * 0.28 } else { 0.0 });
+        let (core, halo) = (
+            inside(d_lit, half),
+            if glow > 0.0 {
+                inside(d_lit, half + glow) * 0.28
+            } else {
+                0.0
+            },
+        );
         if core <= 0.0 && halo <= 0.0 {
             return;
         }
@@ -725,43 +838,63 @@ fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, laye
         c.disc(centre, radius, |c, x, y, _, _, r| {
             c.over(x, y, GLASS, inside(r, radius * 0.99) * 0.3);
         });
-        c.ring(centre, ring - 12.0 * unit, radius + 1.5, None, |c, x, y, dx, dy, r| {
-            let t = along_scale(dx, dy);
-            if !(-0.012..=1.012).contains(&t) {
-                return;
-            }
-            let zone_col = if t >= red {
-                red_col
-            } else if t >= 0.55 {
-                mix(low_col, mid_col, ((t - 0.55) / (red - 0.55).max(0.05)).clamp(0.0, 1.0))
-            } else {
-                low_col
-            };
-            let on_arc = inside((r - ring).abs(), 0.6 * unit);
-            c.over(x, y, zone_col, on_arc);
-            if t >= red && t <= 1.0 {
-                c.over(x, y, red_col, inside((r - ring).abs(), 2.2 * unit));
-            }
-            let seg = t * steps * SUBS;
-            let near = seg.round();
-            if near < 0.0 || near > steps * SUBS {
-                return;
-            }
-            let major = near % SUBS < 0.5;
-            let (length, half, strength) = if major { (10.0, 0.8, 1.0) } else { (5.0, 0.5, 0.7) };
-            let across = (seg - near).abs() * SWEEP / (steps * SUBS) * r;
-            let inner = smooth(ring - length * unit - 0.75, ring - length * unit + 0.75, r);
-            c.over(
-                x,
-                y,
-                zone_col,
-                inside(across, half * unit) * inner * (1.0 - smooth(ring - 0.75, ring + 0.75, r)) * strength,
-            );
-        });
+        c.ring(
+            centre,
+            ring - 12.0 * unit,
+            radius + 1.5,
+            None,
+            |c, x, y, dx, dy, r| {
+                let t = along_scale(dx, dy);
+                if !(-0.012..=1.012).contains(&t) {
+                    return;
+                }
+                let zone_col = if t >= red {
+                    red_col
+                } else if t >= 0.55 {
+                    mix(
+                        low_col,
+                        mid_col,
+                        ((t - 0.55) / (red - 0.55).max(0.05)).clamp(0.0, 1.0),
+                    )
+                } else {
+                    low_col
+                };
+                let on_arc = inside((r - ring).abs(), 0.6 * unit);
+                c.over(x, y, zone_col, on_arc);
+                if t >= red && t <= 1.0 {
+                    c.over(x, y, red_col, inside((r - ring).abs(), 2.2 * unit));
+                }
+                let seg = t * steps * SUBS;
+                let near = seg.round();
+                if near < 0.0 || near > steps * SUBS {
+                    return;
+                }
+                let major = near % SUBS < 0.5;
+                let (length, half, strength) = if major {
+                    (10.0, 0.8, 1.0)
+                } else {
+                    (5.0, 0.5, 0.7)
+                };
+                let across = (seg - near).abs() * SWEEP / (steps * SUBS) * r;
+                let inner = smooth(ring - length * unit - 0.75, ring - length * unit + 0.75, r);
+                c.over(
+                    x,
+                    y,
+                    zone_col,
+                    inside(across, half * unit)
+                        * inner
+                        * (1.0 - smooth(ring - 0.75, ring + 0.75, r))
+                        * strength,
+                );
+            },
+        );
         let label = 0.7 * unit;
         for n in (0..=dial.scale.top).step_by(usize::from(dial.scale.step.max(1))) {
             let angle = START + SWEEP * f32::from(n) / top;
-            let at = (centre.0 + angle.cos() * radius * 0.72, centre.1 + angle.sin() * radius * 0.72);
+            let at = (
+                centre.0 + angle.cos() * radius * 0.72,
+                centre.1 + angle.sin() * radius * 0.72,
+            );
             c.text(
                 &[(&(n / dial.scale.per.max(1)).to_string(), LABEL)],
                 at.0,
@@ -775,26 +908,65 @@ fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, laye
     let gear_radius = radius * 0.2;
     let angle = START + SWEEP * f32::from(dial.needle.min(1000)) / 1000.0;
     let (from, to) = (gear_radius + 2.0 * unit, radius * 0.86);
-    c.strip(centre, (angle.cos(), angle.sin()), (from, to), 3.0 * unit, |c, x, y, along, across| {
-        let half = (1.1 + (0.6 - 1.1) * ((along - from) / (to - from)).clamp(0.0, 1.0)) * unit;
-        let ends = smooth(from - 0.75, from + 0.75, along) * (1.0 - smooth(to - 0.75, to + 0.75, along));
-        c.over(x, y, needle_col, inside(across, half) * ends);
-    });
+    c.strip(
+        centre,
+        (angle.cos(), angle.sin()),
+        (from, to),
+        3.0 * unit,
+        |c, x, y, along, across| {
+            let half = (1.1 + (0.6 - 1.1) * ((along - from) / (to - from)).clamp(0.0, 1.0)) * unit;
+            let ends = smooth(from - 0.75, from + 0.75, along)
+                * (1.0 - smooth(to - 0.75, to + 0.75, along));
+            c.over(x, y, needle_col, inside(across, half) * ends);
+        },
+    );
     let colour = if dial.alert { alert_col } else { gear_col };
     c.disc(centre, gear_radius, |c, x, y, _, _, r| {
         c.over(x, y, colour, inside((r - gear_radius).abs(), 1.2 * unit));
     });
-    c.text(&[(&dial.gear, colour)], centre.0, centre.1 - 7.7 * unit, 1.1 * unit, SLANT);
+    c.text(
+        &[(&dial.gear, colour)],
+        centre.0,
+        centre.1 - 7.7 * unit,
+        1.1 * unit,
+        SLANT,
+    );
     // The needle passes under these: they stay in front of it.
     if let Some(manual) = dial.manual {
-        let (text, colour) = if manual { ("MAN", MANUAL) } else { ("AUTO", LABEL) };
-        c.text(&[(text, colour)], centre.0 - radius * 0.46, centre.1 - 3.5 * unit, 0.5 * unit, 0.0);
+        let (text, colour) = if manual {
+            ("MAN", MANUAL)
+        } else {
+            ("AUTO", LABEL)
+        };
+        c.text(
+            &[(text, colour)],
+            centre.0 - radius * 0.46,
+            centre.1 - 3.5 * unit,
+            0.5 * unit,
+            0.0,
+        );
     }
-    c.text(&[(dial.unit, LABEL)], centre.0 + radius * 0.46, centre.1 - 3.5 * unit, 0.5 * unit, SLANT);
+    c.text(
+        &[(dial.unit, LABEL)],
+        centre.0 + radius * 0.46,
+        centre.1 - 3.5 * unit,
+        0.5 * unit,
+        SLANT,
+    );
     let digits = format!("{:03}", dial.speed.min(9999));
-    let zeros = digits.bytes().take(digits.len() - 1).take_while(|&b| b == b'0').count();
+    let zeros = digits
+        .bytes()
+        .take(digits.len() - 1)
+        .take_while(|&b| b == b'0')
+        .count();
     let (zeros, rest) = digits.split_at(zeros);
-    c.text(&[(zeros, ZEROS), (rest, WHITE)], centre.0, centre.1 + 22.0 * unit, 1.6 * unit, SLANT);
+    c.text(
+        &[(zeros, ZEROS), (rest, WHITE)],
+        centre.0,
+        centre.1 + 22.0 * unit,
+        1.6 * unit,
+        SLANT,
+    );
 }
 
 #[cfg(test)]
@@ -803,14 +975,28 @@ mod tests {
 
     fn sample_dial() -> Dial {
         Dial {
-            scale: Scale { top: 8000, step: 1000, per: 1000, red: 860 },
+            scale: Scale {
+                top: 8000,
+                step: 1000,
+                per: 1000,
+                red: 860,
+            },
             needle: 620,
             gear: "3".to_owned(),
             manual: Some(true),
             speed: 87,
             unit: "MPH",
             alert: false,
-            gauges: vec![Level { kind: Kind::Nos, percent: 64 }, Level { kind: Kind::Fuel, percent: 38 }],
+            gauges: vec![
+                Level {
+                    kind: Kind::Nos,
+                    percent: 64,
+                },
+                Level {
+                    kind: Kind::Fuel,
+                    percent: 38,
+                },
+            ],
             colors: Colors::default(),
         }
     }
@@ -823,20 +1009,30 @@ mod tests {
             assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4);
             let lit = rgba.chunks_exact(4).filter(|p| p[3] > 200).count();
             assert!(lit > 400, "{style:?} drew only {lit} opaque pixels");
-            assert_eq!(rgba[3], 0, "{style:?} top-left corner should stay transparent");
+            assert_eq!(
+                rgba[3], 0,
+                "{style:?} top-left corner should stay transparent"
+            );
         }
     }
 
     #[test]
     #[ignore = "writes docs preview images as raw RGBA when VILLAIN_FPS_DOCS_OUT is set"]
     fn render_docs_previews() {
-        let Ok(dir) = std::env::var("VILLAIN_FPS_DOCS_OUT") else { return };
+        let Ok(dir) = std::env::var("VILLAIN_FPS_DOCS_OUT") else {
+            return;
+        };
         let cases: [(&str, Style, Dial); 4] = [
             (
                 "speedometer-dial",
                 Style::Classic,
                 Dial {
-                    scale: Scale { top: 8000, step: 1000, per: 1000, red: 860 },
+                    scale: Scale {
+                        top: 8000,
+                        step: 1000,
+                        per: 1000,
+                        red: 860,
+                    },
                     needle: 460,
                     gear: "3".to_owned(),
                     manual: Some(true),
@@ -844,8 +1040,14 @@ mod tests {
                     unit: "MPH",
                     alert: false,
                     gauges: vec![
-                        Level { kind: Kind::Nos, percent: 64 },
-                        Level { kind: Kind::Fuel, percent: 72 },
+                        Level {
+                            kind: Kind::Nos,
+                            percent: 64,
+                        },
+                        Level {
+                            kind: Kind::Fuel,
+                            percent: 72,
+                        },
                     ],
                     colors: Colors::default(),
                 },
@@ -854,7 +1056,12 @@ mod tests {
                 "speedometer-forza",
                 Style::Forza,
                 Dial {
-                    scale: Scale { top: 9000, step: 1000, per: 1000, red: 850 },
+                    scale: Scale {
+                        top: 9000,
+                        step: 1000,
+                        per: 1000,
+                        red: 850,
+                    },
                     needle: 780,
                     gear: "4".to_owned(),
                     manual: Some(true),
@@ -862,8 +1069,14 @@ mod tests {
                     unit: "MPH",
                     alert: false,
                     gauges: vec![
-                        Level { kind: Kind::Nos, percent: 82 },
-                        Level { kind: Kind::Fuel, percent: 54 },
+                        Level {
+                            kind: Kind::Nos,
+                            percent: 82,
+                        },
+                        Level {
+                            kind: Kind::Fuel,
+                            percent: 54,
+                        },
                     ],
                     colors: Colors::default(),
                 },
@@ -872,7 +1085,12 @@ mod tests {
                 "speedometer-nfs",
                 Style::Nfs,
                 Dial {
-                    scale: Scale { top: 8000, step: 1000, per: 1000, red: 850 },
+                    scale: Scale {
+                        top: 8000,
+                        step: 1000,
+                        per: 1000,
+                        red: 850,
+                    },
                     needle: 910,
                     gear: "5".to_owned(),
                     manual: Some(true),
@@ -880,8 +1098,14 @@ mod tests {
                     unit: "MPH",
                     alert: false,
                     gauges: vec![
-                        Level { kind: Kind::Nos, percent: 90 },
-                        Level { kind: Kind::Fuel, percent: 41 },
+                        Level {
+                            kind: Kind::Nos,
+                            percent: 90,
+                        },
+                        Level {
+                            kind: Kind::Fuel,
+                            percent: 41,
+                        },
                     ],
                     colors: Colors::default(),
                 },
@@ -890,7 +1114,12 @@ mod tests {
                 "speedometer-custom",
                 Style::Forza,
                 Dial {
-                    scale: Scale { top: 8000, step: 1000, per: 1000, red: 850 },
+                    scale: Scale {
+                        top: 8000,
+                        step: 1000,
+                        per: 1000,
+                        red: 850,
+                    },
                     needle: 760,
                     gear: "4".to_owned(),
                     manual: Some(true),
@@ -898,8 +1127,14 @@ mod tests {
                     unit: "MPH",
                     alert: false,
                     gauges: vec![
-                        Level { kind: Kind::Nos, percent: 75 },
-                        Level { kind: Kind::Charge, percent: 88 },
+                        Level {
+                            kind: Kind::Nos,
+                            percent: 75,
+                        },
+                        Level {
+                            kind: Kind::Charge,
+                            percent: 88,
+                        },
                     ],
                     colors: Colors {
                         low: Some([0x39, 0xFF, 0x88]),

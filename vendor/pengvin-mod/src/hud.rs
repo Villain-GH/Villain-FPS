@@ -194,8 +194,7 @@ pub struct Overlay {
         unsafe extern "C" fn(usize, u32, f32, f32, f32, f32, f32, f32, f32, f32) -> i32,
     pub canvas_destroy: unsafe extern "C" fn(usize, u32),
     /// ABI 2.5. Additive-blended image (RGB overdrive 0..2, alpha 0..1).
-    pub image_add:
-        unsafe extern "C" fn(usize, Utf8, f32, f32, f32, f32, f32, f32, f32, f32) -> i32,
+    pub image_add: unsafe extern "C" fn(usize, Utf8, f32, f32, f32, f32, f32, f32, f32, f32) -> i32,
     /// ABI 2.5. Evict a cached image path so subsequent loads re-read disk.
     pub image_release: unsafe extern "C" fn(usize, Utf8) -> i32,
     /// ABI 2.5. Decode PNG/JPEG/BMP/GIF/WebP bytes under an arbitrary u64 key.
@@ -219,8 +218,7 @@ pub struct Overlay {
     /// ABI 2.5. 4-corner gradient rect: x, y, w, h, corners ([tl, tr, br, bl] straight RGBA).
     pub rect_gradient: unsafe extern "C" fn(usize, f32, f32, f32, f32, *const [f32; 4]),
     /// ABI 2.5. Indexed 2D triangle mesh (canvas_id == 0 for untextured vertex colors).
-    pub draw_mesh:
-        unsafe extern "C" fn(usize, u32, *const MeshVertex, usize, *const u32, usize),
+    pub draw_mesh: unsafe extern "C" fn(usize, u32, *const MeshVertex, usize, *const u32, usize),
 }
 
 #[cfg(test)]

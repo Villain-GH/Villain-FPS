@@ -265,7 +265,9 @@ unsafe fn patch_vtable_slot_chain(
 ) -> bool {
     let slot_addr = vt_addr + slot * size_of::<usize>();
     let Some(cur) = crate::read_mem::<usize>(slot_addr) else {
-        crate::log(&format!("fov: {name}: unreadable vtable slot {slot_addr:#x}"));
+        crate::log(&format!(
+            "fov: {name}: unreadable vtable slot {slot_addr:#x}"
+        ));
         return false;
     };
     if cur < 0x10000 {
@@ -285,7 +287,9 @@ unsafe fn patch_vtable_slot_chain(
         };
         if ok != 0 {
             orig_store.store(0, Ordering::Release);
-            crate::log(&format!("fov: {name}: mprotect RW failed at {slot_addr:#x}"));
+            crate::log(&format!(
+                "fov: {name}: mprotect RW failed at {slot_addr:#x}"
+            ));
             return false;
         }
         unsafe { std::ptr::write_volatile(slot_addr as *mut usize, new_fn) };
@@ -395,10 +399,12 @@ mod context {
         }
         let _ = std::thread::Builder::new()
             .name("villain-fps-fov".into())
-            .spawn(move || loop {
-                std::thread::sleep(POLL);
-                let veh = in_vehicle_now(base).unwrap_or(false);
-                IN_VEHICLE.store(veh, Ordering::Relaxed);
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(POLL);
+                    let veh = in_vehicle_now(base).unwrap_or(false);
+                    IN_VEHICLE.store(veh, Ordering::Relaxed);
+                }
             });
     }
 }
@@ -422,8 +428,9 @@ pub fn install(base: usize) -> usize {
             ));
             continue;
         }
-        if unsafe { patch_vtable_slot_chain(r.name, base + r.vtable_rva, r.slot, hooks[i], &ORIG[i]) }
-        {
+        if unsafe {
+            patch_vtable_slot_chain(r.name, base + r.vtable_rva, r.slot, hooks[i], &ORIG[i])
+        } {
             done += 1;
         }
     }

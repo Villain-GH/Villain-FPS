@@ -270,7 +270,14 @@ unsafe extern "win64" fn toggle_pressed(
     if VIEW_LOGS.fetch_add(1, Relaxed) < 12 {
         crate::log(&format!(
             "first-person: View pressed state={} dist={} phone={} latched={} forced={} held={} enabled={} -> toggle={}",
-            seen.state, seen.distance, seen.phone, seen.latched, seen.forced, seen.held, enabled, out
+            seen.state,
+            seen.distance,
+            seen.phone,
+            seen.latched,
+            seen.forced,
+            seen.held,
+            enabled,
+            out
         ));
     }
     u8::from(out)
@@ -285,13 +292,11 @@ unsafe extern "win64" fn fill_list(context: usize) {
     unsafe {
         let count = std::ptr::read_unaligned(field(COUNT));
         let shown = std::ptr::read_unaligned(field(SHOWN));
-        if let Some((now, lit)) = with_first_person(
-            ENABLED.load(Relaxed),
-            seen,
-            count,
-            shown,
-            || read_flag_behind(context),
-        ) {
+        if let Some((now, lit)) =
+            with_first_person(ENABLED.load(Relaxed), seen, count, shown, || {
+                read_flag_behind(context)
+            })
+        {
             std::ptr::write_unaligned(field(CAMERAS + 4 * count as usize), FIRST_PERSON_CAMERA);
             std::ptr::write_unaligned(field(SHOWN), lit);
             std::ptr::write_unaligned(field(COUNT), now);
@@ -348,11 +353,15 @@ fn install_camera_menu(base: usize) {
     } else if list_head == LIST_HEAD {
         match unsafe { patch_call_stub(test_site, LIST_TEST_LEN, &build_list_stub()) } {
             Ok(()) => {
-                crate::log("first-person: patched camera menu (+0xae25b4) so CAMERA stays usable in FP");
+                crate::log(
+                    "first-person: patched camera menu (+0xae25b4) so CAMERA stays usable in FP",
+                );
                 true
             }
             Err(e) => {
-                crate::log(&format!("first-person: camera menu patch (+0xae25b4) failed: {e}"));
+                crate::log(&format!(
+                    "first-person: camera menu patch (+0xae25b4) failed: {e}"
+                ));
                 false
             }
         }
@@ -374,10 +383,14 @@ fn install_camera_menu(base: usize) {
         let stub = build_jmp_stub(fill_list as *const () as usize);
         match unsafe { patch_call_stub(call_site, 5, &stub) } {
             Ok(()) => {
-                crate::log("first-person: hooked camera menu list fill (+0x422446f) for 4th FP entry");
+                crate::log(
+                    "first-person: hooked camera menu list fill (+0x422446f) for 4th FP entry",
+                );
             }
             Err(e) => {
-                crate::log(&format!("first-person: camera menu list hook (+0x422446f) failed: {e}"));
+                crate::log(&format!(
+                    "first-person: camera menu list hook (+0x422446f) failed: {e}"
+                ));
             }
         }
     }
@@ -438,7 +451,9 @@ pub fn install(base: usize) -> bool {
     let site = base + WINDOW + CALL;
     let stub = build_toggle_stub(toggle_pressed as *const () as usize);
     if let Err(e) = unsafe { patch_call_stub(site, 5, &stub) } {
-        crate::log(&format!("first-person: toggle hook failed at +0x42242de: {e}"));
+        crate::log(&format!(
+            "first-person: toggle hook failed at +0x42242de: {e}"
+        ));
         return false;
     }
 
@@ -500,7 +515,12 @@ mod tests {
     #[test]
     fn stubs_have_expected_opcodes() {
         let ls = build_list_stub();
-        assert_eq!(ls, [0xf7, 0x86, 0x98, 0x00, 0x00, 0x00, 0xfd, 0xff, 0xff, 0xff, 0xc3]);
+        assert_eq!(
+            ls,
+            [
+                0xf7, 0x86, 0x98, 0x00, 0x00, 0x00, 0xfd, 0xff, 0xff, 0xff, 0xc3
+            ]
+        );
         let ts = build_toggle_stub(0x1122_3344_5566_7788);
         assert_eq!(&ts[..5], &[0x49, 0x89, 0xf1, 0x48, 0xb8]);
         assert_eq!(&ts[13..], &[0xff, 0xe0]);

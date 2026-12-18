@@ -200,8 +200,14 @@ pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Inst
     }
     let keys = (KEY_UP.load(Relaxed), KEY_DOWN.load(Relaxed));
     let mut side = PAD.lock().unwrap_or_else(PoisonError::into_inner);
-    let (mut out, shift, toggled) =
-        step(&mut side, buttons, now, driving(), MANUAL.load(Relaxed), keys);
+    let (mut out, shift, toggled) = step(
+        &mut side,
+        buttons,
+        now,
+        driving(),
+        MANUAL.load(Relaxed),
+        keys,
+    );
     drop(side);
 
     let in_car = in_vehicle().unwrap_or_else(driving);
@@ -395,12 +401,7 @@ impl Box_ {
     }
 }
 
-fn decide(
-    b: &Box_,
-    held: i32,
-    mut pending: i32,
-    revs: impl Fn(i32) -> Option<f32>,
-) -> (i32, i32) {
+fn decide(b: &Box_, held: i32, mut pending: i32, revs: impl Fn(i32) -> Option<f32>) -> (i32, i32) {
     let mut gear = if held >= b.first && held <= b.top() {
         held
     } else {

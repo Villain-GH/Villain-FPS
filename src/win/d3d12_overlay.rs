@@ -67,22 +67,92 @@ const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> Guid {
 }
 
 // DXGI GUIDs
-static IID_FACTORY: Guid = guid(0x7b7166ec, 0x21c7, 0x44ae, [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69]);
-static IID_FACTORY1: Guid = guid(0x770aae78, 0xf26f, 0x4dba, [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87]);
-static IID_FACTORY2: Guid = guid(0x50c83a1c, 0xe072, 0x4c48, [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0]);
-static IID_SWAPCHAIN1: Guid = guid(0x790a45f7, 0x0d42, 0x4876, [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa]);
-static IID_SWAPCHAIN3: Guid = guid(0x94d99bdb, 0xf1f8, 0x4ab0, [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1]);
+static IID_FACTORY: Guid = guid(
+    0x7b7166ec,
+    0x21c7,
+    0x44ae,
+    [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69],
+);
+static IID_FACTORY1: Guid = guid(
+    0x770aae78,
+    0xf26f,
+    0x4dba,
+    [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
+);
+static IID_FACTORY2: Guid = guid(
+    0x50c83a1c,
+    0xe072,
+    0x4c48,
+    [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0],
+);
+static IID_SWAPCHAIN1: Guid = guid(
+    0x790a45f7,
+    0x0d42,
+    0x4876,
+    [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa],
+);
+static IID_SWAPCHAIN3: Guid = guid(
+    0x94d99bdb,
+    0xf1f8,
+    0x4ab0,
+    [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1],
+);
 
 // D3D12 GUIDs
-static IID_D3D12_COMMAND_QUEUE: Guid = guid(0x0ec870a6, 0x5d7e, 0x4c22, [0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed]);
-static IID_DEVICE: Guid = guid(0x189819f1, 0x1db6, 0x4b57, [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7]);
-static IID_RESOURCE: Guid = guid(0x696442be, 0xa72e, 0x4059, [0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad]);
-static IID_ALLOCATOR: Guid = guid(0x6102dee4, 0xaf59, 0x4b09, [0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24]);
-static IID_LIST: Guid = guid(0x5b160d0f, 0xac1b, 0x4185, [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55]);
-static IID_FENCE: Guid = guid(0x0a753dcf, 0xc4d8, 0x4b91, [0xad, 0xf6, 0xbe, 0x5a, 0x60, 0xd9, 0x5a, 0x76]);
-static IID_HEAP: Guid = guid(0x8efb471d, 0x616c, 0x4f49, [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51]);
-static IID_ROOTSIG: Guid = guid(0xc54a6b66, 0x72df, 0x4ee8, [0x8b, 0xe5, 0xa9, 0x46, 0xa1, 0x42, 0x92, 0x14]);
-static IID_PSO: Guid = guid(0x765a30f3, 0xf624, 0x4c6f, [0xa8, 0x28, 0xac, 0xe9, 0x48, 0x62, 0x24, 0x45]);
+static IID_D3D12_COMMAND_QUEUE: Guid = guid(
+    0x0ec870a6,
+    0x5d7e,
+    0x4c22,
+    [0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed],
+);
+static IID_DEVICE: Guid = guid(
+    0x189819f1,
+    0x1db6,
+    0x4b57,
+    [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7],
+);
+static IID_RESOURCE: Guid = guid(
+    0x696442be,
+    0xa72e,
+    0x4059,
+    [0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad],
+);
+static IID_ALLOCATOR: Guid = guid(
+    0x6102dee4,
+    0xaf59,
+    0x4b09,
+    [0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24],
+);
+static IID_LIST: Guid = guid(
+    0x5b160d0f,
+    0xac1b,
+    0x4185,
+    [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55],
+);
+static IID_FENCE: Guid = guid(
+    0x0a753dcf,
+    0xc4d8,
+    0x4b91,
+    [0xad, 0xf6, 0xbe, 0x5a, 0x60, 0xd9, 0x5a, 0x76],
+);
+static IID_HEAP: Guid = guid(
+    0x8efb471d,
+    0x616c,
+    0x4f49,
+    [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51],
+);
+static IID_ROOTSIG: Guid = guid(
+    0xc54a6b66,
+    0x72df,
+    0x4ee8,
+    [0x8b, 0xe5, 0xa9, 0x46, 0xa1, 0x42, 0x92, 0x14],
+);
+static IID_PSO: Guid = guid(
+    0x765a30f3,
+    0xf624,
+    0x4c6f,
+    [0xa8, 0x28, 0xac, 0xe9, 0x48, 0x62, 0x24, 0x45],
+);
 
 // ---- COM vtable slot indices ----
 
@@ -563,8 +633,12 @@ type D3DCompileFn = unsafe extern "system" fn(
     *mut *mut c_void,
     *mut *mut c_void,
 ) -> HRESULT;
-type SerializeRootSigFn =
-    unsafe extern "system" fn(*const RootSigDesc, u32, *mut *mut c_void, *mut *mut c_void) -> HRESULT;
+type SerializeRootSigFn = unsafe extern "system" fn(
+    *const RootSigDesc,
+    u32,
+    *mut *mut c_void,
+    *mut *mut c_void,
+) -> HRESULT;
 
 // ---- COM vtable call helpers ----
 
@@ -902,25 +976,31 @@ impl Gpu {
     unsafe fn new(device: Com) -> Result<Self, RenderError> {
         let dev = device.ptr();
         let fence = unsafe {
-            create_com("CreateFence", |o| {
-                vcall!(dev, DEV_CREATE_FENCE, (u64, u32, *const Guid, *mut *mut c_void) -> HRESULT; 0, 0, &IID_FENCE, o)
-            })?
+            create_com(
+                "CreateFence",
+                |o| vcall!(dev, DEV_CREATE_FENCE, (u64, u32, *const Guid, *mut *mut c_void) -> HRESULT; 0, 0, &IID_FENCE, o),
+            )?
         };
         let mut allocs = [Com::null(), Com::null(), Com::null()];
         for a in &mut allocs {
             *a = unsafe {
-                create_com("CreateCommandAllocator", |o| {
-                    vcall!(dev, DEV_CREATE_ALLOCATOR, (u32, *const Guid, *mut *mut c_void) -> HRESULT; 0, &IID_ALLOCATOR, o)
-                })?
+                create_com(
+                    "CreateCommandAllocator",
+                    |o| vcall!(dev, DEV_CREATE_ALLOCATOR, (u32, *const Guid, *mut *mut c_void) -> HRESULT; 0, &IID_ALLOCATOR, o),
+                )?
             };
         }
         let a0 = allocs[0].ptr();
         let list = unsafe {
-            create_com("CreateCommandList", |o| {
-                vcall!(dev, DEV_CREATE_LIST, (u32, u32, *mut c_void, *mut c_void, *const Guid, *mut *mut c_void) -> HRESULT; 0, 0, a0, null_mut(), &IID_LIST, o)
-            })?
+            create_com(
+                "CreateCommandList",
+                |o| vcall!(dev, DEV_CREATE_LIST, (u32, u32, *mut c_void, *mut c_void, *const Guid, *mut *mut c_void) -> HRESULT; 0, 0, a0, null_mut(), &IID_LIST, o),
+            )?
         };
-        check(unsafe { vcall!(list.ptr(), L_CLOSE, () -> HRESULT;) }, "list Close")?;
+        check(
+            unsafe { vcall!(list.ptr(), L_CLOSE, () -> HRESULT;) },
+            "list Close",
+        )?;
 
         let event = unsafe { CreateEventW(null(), 0, 0, null()) };
         if event.is_null() {
@@ -934,9 +1014,10 @@ impl Gpu {
             node_mask: 0,
         };
         let rtv_heap = match unsafe {
-            create_com("CreateDescriptorHeap(rtv)", |o| {
-                vcall!(dev, DEV_CREATE_HEAP, (*const HeapDesc, *const Guid, *mut *mut c_void) -> HRESULT; &hd, &IID_HEAP, o)
-            })
+            create_com(
+                "CreateDescriptorHeap(rtv)",
+                |o| vcall!(dev, DEV_CREATE_HEAP, (*const HeapDesc, *const Guid, *mut *mut c_void) -> HRESULT; &hd, &IID_HEAP, o),
+            )
         } {
             Ok(h) => h,
             Err(e) => {
@@ -1003,9 +1084,10 @@ impl Gpu {
             node_mask: 0,
         };
         let heap = unsafe {
-            create_com("CreateDescriptorHeap(srv)", |o| {
-                vcall!(dev, DEV_CREATE_HEAP, (*const HeapDesc, *const Guid, *mut *mut c_void) -> HRESULT; &hd, &IID_HEAP, o)
-            })?
+            create_com(
+                "CreateDescriptorHeap(srv)",
+                |o| vcall!(dev, DEV_CREATE_HEAP, (*const HeapDesc, *const Guid, *mut *mut c_void) -> HRESULT; &hd, &IID_HEAP, o),
+            )?
         };
         let mut cpu: usize = 0;
         let mut gpu: u64 = 0;
@@ -1089,12 +1171,16 @@ impl Gpu {
         let bp = unsafe { vcall!(blob.ptr(), BLOB_PTR, () -> *const c_void;) };
         let bn = unsafe { vcall!(blob.ptr(), BLOB_SIZE, () -> usize;) };
         let root = unsafe {
-            create_com("CreateRootSignature", |o| {
-                vcall!(dev, DEV_CREATE_ROOTSIG, (u32, *const c_void, usize, *const Guid, *mut *mut c_void) -> HRESULT; 0, bp, bn, &IID_ROOTSIG, o)
-            })?
+            create_com(
+                "CreateRootSignature",
+                |o| vcall!(dev, DEV_CREATE_ROOTSIG, (u32, *const c_void, usize, *const Guid, *mut *mut c_void) -> HRESULT; 0, bp, bn, &IID_ROOTSIG, o),
+            )?
         };
 
-        let zero_bc = Bytecode { ptr: null(), len: 0 };
+        let zero_bc = Bytecode {
+            ptr: null(),
+            len: 0,
+        };
         // Straight-alpha blend: dst_rgb = src_rgb * src_a + dst_rgb * (1 - src_a)
         // D3D12_BLEND_SRC_ALPHA = 5, D3D12_BLEND_INV_SRC_ALPHA = 6, D3D12_BLEND_ONE = 2, ADD = 1
         let rt = RtBlend {
@@ -1186,9 +1272,10 @@ impl Gpu {
             flags: 0,
         };
         let pso = unsafe {
-            create_com("CreateGraphicsPipelineState", |o| {
-                vcall!(dev, DEV_CREATE_PSO, (*const PsoDesc, *const Guid, *mut *mut c_void) -> HRESULT; &desc, &IID_PSO, o)
-            })?
+            create_com(
+                "CreateGraphicsPipelineState",
+                |o| vcall!(dev, DEV_CREATE_PSO, (*const PsoDesc, *const Guid, *mut *mut c_void) -> HRESULT; &desc, &IID_PSO, o),
+            )?
         };
         self.pipe = Some(Pipe { root, pso, fmt });
         Ok(())
@@ -1301,9 +1388,14 @@ impl Gpu {
         let list = self.list.ptr();
         let dev = self.device.ptr();
 
-        check(unsafe { vcall!(alloc, ALLOC_RESET, () -> HRESULT;) }, "alloc Reset")?;
         check(
-            unsafe { vcall!(list, L_RESET, (*mut c_void, *mut c_void) -> HRESULT; alloc, null_mut()) },
+            unsafe { vcall!(alloc, ALLOC_RESET, () -> HRESULT;) },
+            "alloc Reset",
+        )?;
+        check(
+            unsafe {
+                vcall!(list, L_RESET, (*mut c_void, *mut c_void) -> HRESULT; alloc, null_mut())
+            },
             "list Reset",
         )?;
 
@@ -1422,14 +1514,19 @@ impl Gpu {
         unsafe {
             vcall!(list, L_BARRIER, (u32, *const Barrier); 1, back.as_ptr());
         }
-        check(unsafe { vcall!(list, L_CLOSE, () -> HRESULT;) }, "list Close")?;
+        check(
+            unsafe { vcall!(list, L_CLOSE, () -> HRESULT;) },
+            "list Close",
+        )?;
 
         let lists = [list];
         unsafe {
             vcall!(queue, Q_EXECUTE, (u32, *const *mut c_void); 1, lists.as_ptr());
         }
         let value = self.fence_value + 1;
-        let hr = unsafe { vcall!(queue, Q_SIGNAL, (*mut c_void, u64) -> HRESULT; self.fence.ptr(), value) };
+        let hr = unsafe {
+            vcall!(queue, Q_SIGNAL, (*mut c_void, u64) -> HRESULT; self.fence.ptr(), value)
+        };
         if hr < 0 {
             return Err(RenderError::DeviceLost { what: "Signal", hr });
         }
@@ -1500,11 +1597,13 @@ impl OverlayState {
             self.no_sc3 = true;
         }
         let mut desc = [0u8; 72];
-        let count = if unsafe { vcall!(sc, SLOT_SC_GETDESC, (*mut u8) -> HRESULT; desc.as_mut_ptr()) } >= 0 {
-            u32::from_le_bytes([desc[40], desc[41], desc[42], desc[43]]).max(1)
-        } else {
-            2
-        };
+        let count =
+            if unsafe { vcall!(sc, SLOT_SC_GETDESC, (*mut u8) -> HRESULT; desc.as_mut_ptr()) } >= 0
+            {
+                u32::from_le_bytes([desc[40], desc[41], desc[42], desc[43]]).max(1)
+            } else {
+                2
+            };
         (self.present_count.wrapping_sub(1) % count as u64) as u32
     }
 
@@ -1566,8 +1665,14 @@ impl OverlayState {
             upload_pending,
             ..
         } = self;
-        let Some(Frame { x: dst_x, y: dst_y, w: tex_w, h: tex_h, rgba, changed }) =
-            canvas.draw(bb_w, bb_h, game_base)
+        let Some(Frame {
+            x: dst_x,
+            y: dst_y,
+            w: tex_w,
+            h: tex_h,
+            rgba,
+            changed,
+        }) = canvas.draw(bb_w, bb_h, game_base)
         else {
             return Ok(());
         };
@@ -1580,9 +1685,10 @@ impl OverlayState {
         let sh = unsafe { shaders.ensure()? };
 
         let device = unsafe {
-            create_com("GetDevice", |o| {
-                vcall!(sc, SLOT_SC_GETDEVICE, (*const Guid, *mut *mut c_void) -> HRESULT; &IID_DEVICE, o)
-            })?
+            create_com(
+                "GetDevice",
+                |o| vcall!(sc, SLOT_SC_GETDEVICE, (*const Guid, *mut *mut c_void) -> HRESULT; &IID_DEVICE, o),
+            )?
         };
         if let Some(g) = gpu_slot.as_ref()
             && g.device.ptr() != device.ptr()
@@ -1596,7 +1702,10 @@ impl OverlayState {
         }
 
         let gpu = gpu_slot.as_mut().unwrap();
-        let stale = gpu.tex.as_ref().is_some_and(|t| (t.w, t.h) != (tex_w, tex_h))
+        let stale = gpu
+            .tex
+            .as_ref()
+            .is_some_and(|t| (t.w, t.h) != (tex_w, tex_h))
             || gpu.pipe.as_ref().is_some_and(|p| p.fmt != rtv_fmt);
         if stale {
             if unsafe { gpu.wait_idle(100) } {
@@ -1635,9 +1744,10 @@ impl OverlayState {
             for row in 0..(tex_h as usize) {
                 let s = row * row_bytes;
                 let d = row * pitch;
-                if let (Some(sr), Some(dr)) =
-                    (rgba.get(s..s + row_bytes), dst_slice.get_mut(d..d + row_bytes))
-                {
+                if let (Some(sr), Some(dr)) = (
+                    rgba.get(s..s + row_bytes),
+                    dst_slice.get_mut(d..d + row_bytes),
+                ) {
                     dr.copy_from_slice(sr);
                 }
             }
@@ -1733,10 +1843,7 @@ fn register_swapchain(sc: usize, queue: usize) {
         }
     }
     for i in 0..REG_LEN {
-        if REG_SC[i]
-            .compare_exchange(0, sc, AcqRel, Relaxed)
-            .is_ok()
-        {
+        if REG_SC[i].compare_exchange(0, sc, AcqRel, Relaxed).is_ok() {
             REG_QUEUE[i].store(queue, Release);
             PRIMARY_SC.store(sc, Release);
             return;
@@ -2469,7 +2576,13 @@ pub unsafe fn maintain() {
     let reaching = hits != LAST_PRESENT_HITS.swap(hits, Relaxed);
     unsafe {
         repair_table(&FACTORIES, "factory", &FACTORY_SLOTS, factory_hook, false);
-        repair_table(&SWAPCHAINS, "swapchain", &SWAPCHAIN_SLOTS, swapchain_hook, reaching);
+        repair_table(
+            &SWAPCHAINS,
+            "swapchain",
+            &SWAPCHAIN_SLOTS,
+            swapchain_hook,
+            reaching,
+        );
     }
 }
 

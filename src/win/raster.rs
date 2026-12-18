@@ -89,9 +89,14 @@ impl SpeedoCanvas {
         let ui_hint = (screen_h as f32 / 1080.0).max(0.5);
         // Covers both the dial layout (incl. curved NOS/Fuel side arcs) and man6 box
         // up to large `speedometer_scale` values while staying compact.
-        let want_w = ((480.0 * ui_hint).ceil() as u32).clamp(256, 960).min(screen_w);
-        let want_h = ((440.0 * ui_hint).ceil() as u32).clamp(256, 880).min(screen_h);
-        let (want_ox, want_oy) = crate::speedometer::canvas_origin(screen_w, screen_h, want_w, want_h);
+        let want_w = ((480.0 * ui_hint).ceil() as u32)
+            .clamp(256, 960)
+            .min(screen_w);
+        let want_h = ((440.0 * ui_hint).ceil() as u32)
+            .clamp(256, 880)
+            .min(screen_h);
+        let (want_ox, want_oy) =
+            crate::speedometer::canvas_origin(screen_w, screen_h, want_w, want_h);
 
         let resized = self.buf_w != want_w || self.buf_h != want_h;
         self.origin_x = want_ox;
@@ -100,7 +105,8 @@ impl SpeedoCanvas {
             self.buf_w = want_w;
             self.buf_h = want_h;
             self.pixels.clear();
-            self.pixels.resize((want_w as usize) * (want_h as usize) * 4, 0);
+            self.pixels
+                .resize((want_w as usize) * (want_h as usize) * 4, 0);
             self.was_dirty = false;
         } else if self.was_dirty {
             self.pixels.fill(0);
@@ -167,12 +173,7 @@ impl SpeedoCanvas {
     /// Renders `crate::speedometer::draw` into the sub-region canvas.
     /// Returns the frame if any pixels were drawn, or `None` otherwise.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn draw(
-        &mut self,
-        screen_w: u32,
-        screen_h: u32,
-        game_base: usize,
-    ) -> Option<Frame<'_>> {
+    pub fn draw(&mut self, screen_w: u32, screen_h: u32, game_base: usize) -> Option<Frame<'_>> {
         if screen_w == 0 || screen_h == 0 {
             return None;
         }
@@ -236,7 +237,13 @@ impl SpeedoCanvas {
     }
 
     #[inline]
-    fn clamp_bounds(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> Option<(u32, u32, u32, u32)> {
+    fn clamp_bounds(
+        &self,
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+    ) -> Option<(u32, u32, u32, u32)> {
         if self.buf_w == 0 || self.buf_h == 0 {
             return None;
         }
@@ -269,7 +276,8 @@ impl SpeedoCanvas {
         let lx = x - self.origin_x as f32;
         let ly = y - self.origin_y as f32;
         let pad = stroke.map_or(1.0, |t| t * 0.5 + 1.0);
-        let Some((x0, y0, x1, y1)) = self.clamp_bounds(lx - pad, ly - pad, lx + w + pad, ly + h + pad)
+        let Some((x0, y0, x1, y1)) =
+            self.clamp_bounds(lx - pad, ly - pad, lx + w + pad, ly + h + pad)
         else {
             return;
         };
@@ -464,12 +472,14 @@ impl SpeedoCanvas {
                     };
                     self.dirty = true;
                     for py in py0..py1 {
-                        let cov_y = ((py as f32 + 1.0).min(ry1) - (py as f32).max(ry0)).clamp(0.0, 1.0);
+                        let cov_y =
+                            ((py as f32 + 1.0).min(ry1) - (py as f32).max(ry0)).clamp(0.0, 1.0);
                         if cov_y <= 0.0 {
                             continue;
                         }
                         for px in px0..px1 {
-                            let cov_x = ((px as f32 + 1.0).min(rx1) - (px as f32).max(rx0)).clamp(0.0, 1.0);
+                            let cov_x =
+                                ((px as f32 + 1.0).min(rx1) - (px as f32).max(rx0)).clamp(0.0, 1.0);
                             let cov = cov_x * cov_y;
                             if cov > 0.0 {
                                 self.blend_pixel(px, py, sr, sg, sb, sa * cov);
@@ -685,7 +695,11 @@ unsafe extern "C" fn cb_canvas_update(
     };
     sub.version = version;
     let row_bytes = (sub.w as usize) * 4;
-    let s = if stride == 0 { row_bytes } else { stride as usize };
+    let s = if stride == 0 {
+        row_bytes
+    } else {
+        stride as usize
+    };
     if s < row_bytes || len < (sub.h as usize - 1) * s + row_bytes {
         return 0;
     }
@@ -739,16 +753,21 @@ unsafe extern "C" fn cb_canvas_draw(
     let (tr, tg, tb, ta) = (fixed(r), fixed(g), fixed(b), fixed(a));
     c.cols.clear();
     c.cols.extend((x0..x1).map(|px| {
-        let sx = (((px as f32 + 0.5 - ox) / w) * sw as f32).floor().clamp(0.0, (sw - 1) as f32) as u32;
+        let sx = (((px as f32 + 0.5 - ox) / w) * sw as f32)
+            .floor()
+            .clamp(0.0, (sw - 1) as f32) as u32;
         sx * 4
     }));
     let src = &sub.rgba;
     let dst = &mut c.pixels;
     let dst_w = c.buf_w as usize;
     for py in y0..y1 {
-        let sy = (((py as f32 + 0.5 - oy) / h) * sh as f32).floor().clamp(0.0, (sh - 1) as f32) as usize;
+        let sy = (((py as f32 + 0.5 - oy) / h) * sh as f32)
+            .floor()
+            .clamp(0.0, (sh - 1) as f32) as usize;
         let src_row = &src[sy * (sw as usize) * 4..(sy + 1) * (sw as usize) * 4];
-        let dst_row = &mut dst[(py as usize * dst_w + x0 as usize) * 4..(py as usize * dst_w + x1 as usize) * 4];
+        let dst_row = &mut dst
+            [(py as usize * dst_w + x0 as usize) * 4..(py as usize * dst_w + x1 as usize) * 4];
         for (d, &sx) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(c.cols.iter()) {
             let s = &src_row[sx as usize..sx as usize + 4];
             let sa = (u32::from(s[3]) * ta) >> 8;
@@ -1007,8 +1026,31 @@ mod tests {
         let (ox, oy) = (c.origin_x as f32, c.origin_y as f32);
         let ov = unsafe { c.as_overlay(1920, 1080) };
         unsafe {
-            (ov.rect)(ov.ctx, ox + 120.0, oy + 120.0, 180.0, 90.0, 0.05, 0.06, 0.08, 0.82, 8.0);
-            (ov.outline)(ov.ctx, ox + 120.0, oy + 120.0, 180.0, 90.0, 0.35, 0.40, 0.48, 0.65, 8.0, 2.0);
+            (ov.rect)(
+                ov.ctx,
+                ox + 120.0,
+                oy + 120.0,
+                180.0,
+                90.0,
+                0.05,
+                0.06,
+                0.08,
+                0.82,
+                8.0,
+            );
+            (ov.outline)(
+                ov.ctx,
+                ox + 120.0,
+                oy + 120.0,
+                180.0,
+                90.0,
+                0.35,
+                0.40,
+                0.48,
+                0.65,
+                8.0,
+                2.0,
+            );
         }
         let f = c.finish_frame().expect("rect frame should be dirty");
         assert!(f.x + f.w <= 1920);
@@ -1023,8 +1065,28 @@ mod tests {
         let (ox, oy) = (c.origin_x as f32, c.origin_y as f32);
         let ov = unsafe { c.as_overlay(1920, 1080) };
         unsafe {
-            (ov.circle)(ov.ctx, ox + 220.0, oy + 200.0, 84.0, 0.05, 0.06, 0.08, 0.80, 0.0);
-            (ov.circle)(ov.ctx, ox + 220.0, oy + 200.0, 84.0, 0.90, 0.30, 0.25, 0.90, 2.5);
+            (ov.circle)(
+                ov.ctx,
+                ox + 220.0,
+                oy + 200.0,
+                84.0,
+                0.05,
+                0.06,
+                0.08,
+                0.80,
+                0.0,
+            );
+            (ov.circle)(
+                ov.ctx,
+                ox + 220.0,
+                oy + 200.0,
+                84.0,
+                0.90,
+                0.30,
+                0.25,
+                0.90,
+                2.5,
+            );
         }
         let f = c.finish_frame().expect("circle frame should be dirty");
         assert!(count_nonzero_alpha(f.rgba) > 15_000);
@@ -1036,10 +1098,45 @@ mod tests {
         c.begin_frame(1920, 1080);
         let ov = unsafe { c.as_overlay(1920, 1080) };
         unsafe {
-            (ov.line)(ov.ctx, 1720.0, 980.0, 1860.0, 920.0, 1.0, 0.56, 0.22, 1.0, 3.0);
-            (ov.text)(ov.ctx, 1800.0, 940.0, Utf8::new("128 MPH"), 1.2, 1.0, 1.0, 1.0, 1.0, 1);
-            (ov.text)(ov.ctx, 1700.0, 900.0, Utf8::new("MAN"), 0.8, 1.0, 0.6, 0.2, 0.95, 0);
-            (ov.text)(ov.ctx, 1880.0, 900.0, Utf8::new("64%"), 0.8, 0.5, 0.8, 1.0, 0.95, 2);
+            (ov.line)(
+                ov.ctx, 1720.0, 980.0, 1860.0, 920.0, 1.0, 0.56, 0.22, 1.0, 3.0,
+            );
+            (ov.text)(
+                ov.ctx,
+                1800.0,
+                940.0,
+                Utf8::new("128 MPH"),
+                1.2,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1,
+            );
+            (ov.text)(
+                ov.ctx,
+                1700.0,
+                900.0,
+                Utf8::new("MAN"),
+                0.8,
+                1.0,
+                0.6,
+                0.2,
+                0.95,
+                0,
+            );
+            (ov.text)(
+                ov.ctx,
+                1880.0,
+                900.0,
+                Utf8::new("64%"),
+                0.8,
+                0.5,
+                0.8,
+                1.0,
+                0.95,
+                2,
+            );
         }
         let f = c.finish_frame().expect("line+text frame should be dirty");
         assert!(count_nonzero_alpha(f.rgba) > 500);
@@ -1054,7 +1151,18 @@ mod tests {
             unsafe {
                 (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), 8);
                 (ov.canvas_draw)(ov.ctx, id, 1800.0, 1000.0, 2.0, 2.0, 1.0, 1.0, 1.0, 0.8);
-                (ov.text)(ov.ctx, 1800.0, 940.0, Utf8::new(text), 1.2, 1.0, 1.0, 1.0, 1.0, 1);
+                (ov.text)(
+                    ov.ctx,
+                    1800.0,
+                    940.0,
+                    Utf8::new(text),
+                    1.2,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1,
+                );
                 (ov.canvas_destroy)(ov.ctx, id);
             }
             c.finish_frame().expect("frame should be dirty").changed
@@ -1062,7 +1170,10 @@ mod tests {
         let px = [255u8; 16];
         let mut c = SpeedoCanvas::new();
         assert!(frame(&mut c, "88", &px));
-        assert!(frame(&mut c, "88", &px), "canvas updated again: new content as far as it knows");
+        assert!(
+            frame(&mut c, "88", &px),
+            "canvas updated again: new content as far as it knows"
+        );
         let mut c = SpeedoCanvas::new();
         c.begin_frame(1920, 1080);
         let ov = unsafe { c.as_overlay(1920, 1080) };
@@ -1073,7 +1184,18 @@ mod tests {
             let ov = unsafe { c.as_overlay(1920, 1080) };
             unsafe {
                 (ov.canvas_draw)(ov.ctx, id, 1800.0, 1000.0, 2.0, 2.0, 1.0, 1.0, 1.0, 0.8);
-                (ov.text)(ov.ctx, 1800.0, 940.0, Utf8::new(text), 1.2, 1.0, 1.0, 1.0, 1.0, 1);
+                (ov.text)(
+                    ov.ctx,
+                    1800.0,
+                    940.0,
+                    Utf8::new(text),
+                    1.2,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1,
+                );
             }
             c.finish_frame().expect("frame should be dirty").changed
         };
@@ -1106,7 +1228,10 @@ mod tests {
         let mut d = [0u8, 0, 200, 128];
         blend_u8(&mut d, 200, 0, 0, 128);
         assert_eq!(d[3], 192);
-        assert!((d[0] as i32 - 134).abs() <= 1 && (d[2] as i32 - 66).abs() <= 1, "{d:?}");
+        assert!(
+            (d[0] as i32 - 134).abs() <= 1 && (d[2] as i32 - 66).abs() <= 1,
+            "{d:?}"
+        );
     }
 
     #[test]
@@ -1119,9 +1244,19 @@ mod tests {
             (ov.rect)(ov.ctx, 10.0, 10.0, 50.0, 50.0, 1.0, 0.0, 0.0, 1.0, 4.0);
             (ov.circle)(ov.ctx, -20.0, -20.0, 10.0, 1.0, 1.0, 1.0, 1.0, 0.0);
             (ov.line)(ov.ctx, 0.0, 0.0, 100.0, 100.0, 1.0, 1.0, 1.0, 1.0, 2.0);
-            (ov.text)(ov.ctx, 0.0, 0.0, Utf8::new("OFF"), 1.0, 1.0, 1.0, 1.0, 1.0, 0);
+            (ov.text)(
+                ov.ctx,
+                0.0,
+                0.0,
+                Utf8::new("OFF"),
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                0,
+            );
         }
         assert!(c.finish_frame().is_none());
     }
 }
-

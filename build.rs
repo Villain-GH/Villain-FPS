@@ -73,6 +73,8 @@ END
             println!("cargo:rustc-link-arg={}", obj_path.display());
         }
         Ok(s) => println!("cargo:warning={windres} failed with {s}; building without VERSIONINFO"),
-        Err(e) => println!("cargo:warning=could not run {windres} ({e}); building without VERSIONINFO"),
+        Err(e) => {
+            println!("cargo:warning=could not run {windres} ({e}); building without VERSIONINFO")
+        }
     }
 }

@@ -93,9 +93,9 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
     let veh_ptr = veh.ptr;
     let veh_pose = veh.pose;
 
-    let dt_wall = rt
-        .last_frame
-        .map_or(0.016, |prev| now.saturating_duration_since(prev).as_secs_f32());
+    let dt_wall = rt.last_frame.map_or(0.016, |prev| {
+        now.saturating_duration_since(prev).as_secs_f32()
+    });
     if rt.last_frame.is_none() || dt_wall >= 0.001 {
         rt.last_frame = Some(now);
     }
@@ -129,7 +129,11 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
     unsafe {
         let read_v3 = |off: usize| -> Vec3 {
             let f = cam.add(off).cast::<f32>();
-            Vec3::new(f.read_unaligned(), f.add(1).read_unaligned(), f.add(2).read_unaligned())
+            Vec3::new(
+                f.read_unaligned(),
+                f.add(1).read_unaligned(),
+                f.add(2).read_unaligned(),
+            )
         };
         let right = read_v3(game::CAM_RIGHT_AT);
         let fwd = read_v3(game::CAM_FWD_AT);
@@ -233,8 +237,9 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
                 .is_none_or(|prev| now.saturating_duration_since(prev).as_secs_f32() >= 1.0)
         {
             rt.last_log = Some(now);
-            let (pitch_deg, roll_deg) =
-                off.map_or((0.0, 0.0), |o| (o.pitch_rad.to_degrees(), o.roll_rad.to_degrees()));
+            let (pitch_deg, roll_deg) = off.map_or((0.0, 0.0), |o| {
+                (o.pitch_rad.to_degrees(), o.roll_rad.to_degrees())
+            });
             crate::log(&format!(
                 "fp-drivecam: speed={:.1}m/s yaw={:+.1} pitch={:+.1} roll={:+.1} fov_scale={:.3}",
                 rt.physics.last_speed_mps,

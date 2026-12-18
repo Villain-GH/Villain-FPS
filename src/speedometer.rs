@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use pengvin_mod::hud::{Overlay, Utf8};
 
 use crate::config::{Config, SpeedoLayout, SpeedoUnits};
-use crate::dial::{self, Colors as DialColors, Dial, Kind as GaugeKind, Level as GaugeLevel, Style as DialStyle};
+use crate::dial::{
+    self, Colors as DialColors, Dial, Kind as GaugeKind, Level as GaugeLevel, Style as DialStyle,
+};
 use crate::manual_gearbox::{self, GearboxShown};
 
 const ABOARD: usize = 0x856_87f7;
@@ -145,8 +147,10 @@ pub fn position_rect(
     let margin = 20.0 * ui_scale;
     let span_x = (screen_w - 2.0 * margin - w).max(0.0);
     let span_y = (screen_h - 2.0 * margin - h).max(0.0);
-    let x = (margin + span_x * (pos_x.clamp(0.0, 100.0) / 100.0)).clamp(0.0, (screen_w - w).max(0.0));
-    let y = (margin + span_y * (pos_y.clamp(0.0, 100.0) / 100.0)).clamp(0.0, (screen_h - h).max(0.0));
+    let x =
+        (margin + span_x * (pos_x.clamp(0.0, 100.0) / 100.0)).clamp(0.0, (screen_w - w).max(0.0));
+    let y =
+        (margin + span_y * (pos_y.clamp(0.0, 100.0) / 100.0)).clamp(0.0, (screen_h - h).max(0.0));
     (x, y)
 }
 
@@ -314,9 +318,15 @@ pub fn draw(ov: &Overlay, base: usize) {
     let frac = (s.needle / f32::from(scale.top)).clamp(0.0, 1.0);
     let ui_scale = (ov.height / 1080.0).max(0.5) * s.scale;
     match s.layout {
-        SpeedoLayout::Dial => draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Classic),
-        SpeedoLayout::Forza => draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Forza),
-        SpeedoLayout::Nfs => draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Nfs),
+        SpeedoLayout::Dial => {
+            draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Classic)
+        }
+        SpeedoLayout::Forza => {
+            draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Forza)
+        }
+        SpeedoLayout::Nfs => {
+            draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Nfs)
+        }
         SpeedoLayout::Man6 => draw_man6(ov, &r, s.units, ui_scale, s.opacity, s.pos_x, s.pos_y),
     }
 }
@@ -356,7 +366,11 @@ fn draw_dial_canvas(
     }
     if let Some((fuel, electric)) = r.fuel {
         gauges.push(GaugeLevel {
-            kind: if electric { GaugeKind::Charge } else { GaugeKind::Fuel },
+            kind: if electric {
+                GaugeKind::Charge
+            } else {
+                GaugeKind::Fuel
+            },
             percent: (fuel.clamp(0.0, 1.0) * 100.0).round() as u8,
         });
     }
@@ -415,14 +429,26 @@ fn draw_dial_canvas(
     }
 
     if let Some(c) = s.canvas.as_ref() {
-        let (x, y) = position_rect(ov.width, ov.height, c.w as f32, c.h as f32, ui_scale, s.pos_x, s.pos_y);
+        let (x, y) = position_rect(
+            ov.width, ov.height, c.w as f32, c.h as f32, ui_scale, s.pos_x, s.pos_y,
+        );
         unsafe {
-            (ov.canvas_draw)(ov.ctx, c.id, x, y, c.w as f32, c.h as f32, 1.0, 1.0, 1.0, s.opacity);
+            (ov.canvas_draw)(
+                ov.ctx, c.id, x, y, c.w as f32, c.h as f32, 1.0, 1.0, 1.0, s.opacity,
+            );
         }
     }
 }
 
-fn draw_man6(ov: &Overlay, r: &Reading, units: SpeedoUnits, s: f32, opacity: f32, pos_x: f32, pos_y: f32) {
+fn draw_man6(
+    ov: &Overlay,
+    r: &Reading,
+    units: SpeedoUnits,
+    s: f32,
+    opacity: f32,
+    pos_x: f32,
+    pos_y: f32,
+) {
     let w = 186.0 * s;
     let extra_rows = usize::from(r.nos.is_some()) + usize::from(r.fuel.is_some());
     let h = (84.0 + extra_rows as f32 * 26.0) * s;
@@ -433,7 +459,19 @@ fn draw_man6(ov: &Overlay, r: &Reading, units: SpeedoUnits, s: f32, opacity: f32
 
     unsafe {
         (ov.rect)(ov.ctx, x, y, w, h, 0.05, 0.06, 0.08, 0.82 * a, 8.0 * s);
-        (ov.outline)(ov.ctx, x, y, w, h, 0.35, 0.40, 0.48, 0.65 * a, 8.0 * s, 1.5 * s);
+        (ov.outline)(
+            ov.ctx,
+            x,
+            y,
+            w,
+            h,
+            0.35,
+            0.40,
+            0.48,
+            0.65 * a,
+            8.0 * s,
+            1.5 * s,
+        );
     }
 
     let alert = r.gearbox.is_some_and(|g| g.refused);
@@ -442,7 +480,15 @@ fn draw_man6(ov: &Overlay, r: &Reading, units: SpeedoUnits, s: f32, opacity: f32
     } else {
         [0.96, 0.98, 1.0, 1.0]
     };
-    draw_text(ov, x + pad, y + 8.0 * s, &gear_text(r), 1.35 * s, fade(g_col), 0);
+    draw_text(
+        ov,
+        x + pad,
+        y + 8.0 * s,
+        &gear_text(r),
+        1.35 * s,
+        fade(g_col),
+        0,
+    );
     if let Some(g) = r.gearbox {
         let mode = if g.manual { "MANUAL" } else { "AUTO" };
         let m_col = if alert {
@@ -450,13 +496,37 @@ fn draw_man6(ov: &Overlay, r: &Reading, units: SpeedoUnits, s: f32, opacity: f32
         } else {
             [1.0, 0.62, 0.26, 0.95]
         };
-        draw_text(ov, x + 42.0 * s, y + 11.0 * s, mode, 0.82 * s, fade(m_col), 0);
+        draw_text(
+            ov,
+            x + 42.0 * s,
+            y + 11.0 * s,
+            mode,
+            0.82 * s,
+            fade(m_col),
+            0,
+        );
         let rpm_s = format!("{:>4}", (g.rpm + 5) / 10 * 10);
-        draw_text(ov, x + w - pad, y + 11.0 * s, &rpm_s, 0.85 * s, fade([0.85, 0.90, 0.96, 0.95]), 2);
+        draw_text(
+            ov,
+            x + w - pad,
+            y + 11.0 * s,
+            &rpm_s,
+            0.85 * s,
+            fade([0.85, 0.90, 0.96, 0.95]),
+            2,
+        );
     }
 
     let spd = (r.speed * units.per_mps()).round() as u32;
-    draw_text(ov, x + pad, y + 36.0 * s, &format!("{spd:>3}"), 1.40 * s, fade([0.96, 0.98, 1.0, 1.0]), 0);
+    draw_text(
+        ov,
+        x + pad,
+        y + 36.0 * s,
+        &format!("{spd:>3}"),
+        1.40 * s,
+        fade([0.96, 0.98, 1.0, 1.0]),
+        0,
+    );
     draw_text(
         ov,
         x + 74.0 * s,
@@ -477,12 +547,34 @@ fn draw_man6(ov: &Overlay, r: &Reading, units: SpeedoUnits, s: f32, opacity: f32
         _ => (r.speed * units.per_mps() / f32::from(units.speed_scale().top)).clamp(0.0, 1.0),
     };
     unsafe {
-        (ov.rect)(ov.ctx, bar_x, bar_y, bar_w, bar_h, 0.16, 0.19, 0.24, 0.85 * a, 3.0 * s);
+        (ov.rect)(
+            ov.ctx,
+            bar_x,
+            bar_y,
+            bar_w,
+            bar_h,
+            0.16,
+            0.19,
+            0.24,
+            0.85 * a,
+            3.0 * s,
+        );
     }
     let g_part = share.min(0.8);
     if g_part > 0.001 {
         unsafe {
-            (ov.rect)(ov.ctx, bar_x, bar_y, bar_w * g_part, bar_h, 0.36, 0.87, 0.51, 0.95 * a, 2.0 * s);
+            (ov.rect)(
+                ov.ctx,
+                bar_x,
+                bar_y,
+                bar_w * g_part,
+                bar_h,
+                0.36,
+                0.87,
+                0.51,
+                0.95 * a,
+                2.0 * s,
+            );
         }
     }
     if share > 0.8 {
@@ -524,10 +616,29 @@ fn draw_man6(ov: &Overlay, r: &Reading, units: SpeedoUnits, s: f32, opacity: f32
         bar_y += 14.0 * s;
         draw_text(ov, bar_x, bar_y, label, 0.72 * s, fade(col), 0);
         let pct = format!("{}%", (lvl * 100.0).round() as u32);
-        draw_text(ov, bar_x + bar_w, bar_y, &pct, 0.72 * s, fade([0.94, 0.96, 0.98, 0.95]), 2);
+        draw_text(
+            ov,
+            bar_x + bar_w,
+            bar_y,
+            &pct,
+            0.72 * s,
+            fade([0.94, 0.96, 0.98, 0.95]),
+            2,
+        );
         bar_y += 14.0 * s;
         unsafe {
-            (ov.rect)(ov.ctx, bar_x, bar_y, bar_w, 6.0 * s, 0.16, 0.19, 0.24, 0.85 * a, 2.0 * s);
+            (ov.rect)(
+                ov.ctx,
+                bar_x,
+                bar_y,
+                bar_w,
+                6.0 * s,
+                0.16,
+                0.19,
+                0.24,
+                0.85 * a,
+                2.0 * s,
+            );
             if lvl > 0.005 {
                 (ov.rect)(
                     ov.ctx,
@@ -567,9 +678,18 @@ mod tests {
     #[test]
     fn position_rect_maps_percentage_across_screen() {
         // 1920x1080, 300x300 dial, ui_scale=1.0 -> margin=20, span_x=1580, span_y=740
-        assert_eq!(position_rect(1920.0, 1080.0, 300.0, 300.0, 1.0, 0.0, 0.0), (20.0, 20.0));
-        assert_eq!(position_rect(1920.0, 1080.0, 300.0, 300.0, 1.0, 100.0, 100.0), (1600.0, 760.0));
-        assert_eq!(position_rect(1920.0, 1080.0, 300.0, 300.0, 1.0, 50.0, 50.0), (810.0, 390.0));
+        assert_eq!(
+            position_rect(1920.0, 1080.0, 300.0, 300.0, 1.0, 0.0, 0.0),
+            (20.0, 20.0)
+        );
+        assert_eq!(
+            position_rect(1920.0, 1080.0, 300.0, 300.0, 1.0, 100.0, 100.0),
+            (1600.0, 760.0)
+        );
+        assert_eq!(
+            position_rect(1920.0, 1080.0, 300.0, 300.0, 1.0, 50.0, 50.0),
+            (810.0, 390.0)
+        );
         // Default (98, 84) lifts cleanly above the bottom-right corner prompts.
         let (dx, dy) = position_rect(1920.0, 1080.0, 300.0, 300.0, 1.0, 98.0, 84.0);
         assert!(dx < 1600.0 && dx > 1550.0);

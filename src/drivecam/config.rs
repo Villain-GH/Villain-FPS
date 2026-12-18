@@ -183,87 +183,364 @@ impl DriveCamConfig {
                 _ => None,
             };
             let parse_f32 = |lo: f32, hi: f32| {
-                val.parse::<f32>().ok().filter(|n| n.is_finite()).map(|n| n.clamp(lo, hi))
+                val.parse::<f32>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .map(|n| n.clamp(lo, hi))
             };
             match key {
-                "enabled" => if let Some(b) = parse_bool() { cfg.enabled = b; },
-                "drivecam_active" => if let Some(b) = parse_bool() { cfg.drivecam_active = b; },
-                "drift_look_strength" => if let Some(n) = parse_f32(0.0, 1.2) { cfg.drift_look_strength = n; },
-                "steer_look_deg_per_rads" => if let Some(n) = parse_f32(0.0, 40.0) { cfg.steer_look_deg_per_rads = n; },
-                "max_yaw_deg" => if let Some(n) = parse_f32(0.0, 60.0) { cfg.max_yaw_deg = n; },
-                "min_speed_mps" => if let Some(n) = parse_f32(0.5, 20.0) { cfg.min_speed_mps = n; },
-                "full_speed_mps" => if let Some(n) = parse_f32(1.0, 40.0) { cfg.full_speed_mps = n; },
-                "brake_accel_pitch_deg_per_g" => if let Some(n) = parse_f32(0.0, 10.0) { cfg.brake_accel_pitch_deg_per_g = n; },
-                "brake_accel_shift_m_per_g" => if let Some(n) = parse_f32(0.0, 0.08) { cfg.brake_accel_shift_m_per_g = n; },
-                "brake_stop_rebound" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.brake_stop_rebound = n; },
-                "lateral_roll_deg_per_g" => if let Some(n) = parse_f32(-10.0, 10.0) { cfg.lateral_roll_deg_per_g = n; },
-                "lateral_shift_m_per_g" => if let Some(n) = parse_f32(0.0, 0.08) { cfg.lateral_shift_m_per_g = n; },
-                "terrain_pitch_scale" => if let Some(n) = parse_f32(-0.5, 0.5) { cfg.terrain_pitch_scale = n; },
-                "camber_roll_level" => if let Some(n) = parse_f32(0.0, 0.6) { cfg.camber_roll_level = n; },
-                "bump_shift_m_per_g" => if let Some(n) = parse_f32(0.0, 0.05) { cfg.bump_shift_m_per_g = n; },
-                "impact_pitch_deg" => if let Some(n) = parse_f32(0.0, 15.0) { cfg.impact_pitch_deg = n; },
-                "impact_front_shift_m" => if let Some(n) = parse_f32(0.0, 0.12) { cfg.impact_front_shift_m = n; },
-                "impact_rear_shift_m" => if let Some(n) = parse_f32(0.0, 0.08) { cfg.impact_rear_shift_m = n; },
-                "impact_side_shift_m" => if let Some(n) = parse_f32(0.0, 0.10) { cfg.impact_side_shift_m = n; },
-                "impact_side_roll_deg" => if let Some(n) = parse_f32(0.0, 15.0) { cfg.impact_side_roll_deg = n; },
-                "impact_vertical_shift_m" => if let Some(n) = parse_f32(0.0, 0.12) { cfg.impact_vertical_shift_m = n; },
-                "impact_rebound" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.impact_rebound = n; },
-                "max_pitch_deg" => if let Some(n) = parse_f32(0.0, 20.0) { cfg.max_pitch_deg = n; },
-                "max_roll_deg" => if let Some(n) = parse_f32(0.0, 20.0) { cfg.max_roll_deg = n; },
-                "max_pos_offset_m" => if let Some(n) = parse_f32(0.0, 0.08) { cfg.max_pos_offset_m = n; },
-                "yaw_attack_secs" => if let Some(n) = parse_f32(0.03, 0.6) { cfg.yaw_attack_secs = n; },
-                "yaw_release_secs" => if let Some(n) = parse_f32(0.05, 1.2) { cfg.yaw_release_secs = n; },
-                "yaw_smooth_secs" => if let Some(n) = parse_f32(0.03, 0.6) { cfg.yaw_attack_secs = n; },
-                "gforce_smooth_secs" => if let Some(n) = parse_f32(0.04, 0.6) { cfg.gforce_smooth_secs = n; },
-                "freelook_fade_start_deg" => if let Some(n) = parse_f32(2.0, 60.0) { cfg.freelook_fade_start_deg = n; },
-                "freelook_fade_end_deg" => if let Some(n) = parse_f32(5.0, 90.0) { cfg.freelook_fade_end_deg = n; },
-                "bike_horizon_level" => if let Some(n) = parse_f32(0.0, 1.0) {
-                    cfg.bike_wheelie_level = n;
-                    cfg.bike_stoppie_level = n;
-                },
-                "bike_wheelie_level" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.bike_wheelie_level = n; },
-                "bike_stoppie_level" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.bike_stoppie_level = n; },
-                "bike_horizon_deadzone_deg" => if let Some(n) = parse_f32(0.0, 20.0) { cfg.bike_horizon_deadzone_deg = n; },
-                "bike_horizon_max_deg" => if let Some(n) = parse_f32(0.0, 45.0) { cfg.bike_horizon_max_deg = n; },
-                "bike_roll_level" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.bike_roll_level = n; },
-                "bike_roll_max_deg" => if let Some(n) = parse_f32(0.0, 45.0) { cfg.bike_roll_max_deg = n; },
-                "bike_lean_shift_m" => if let Some(n) = parse_f32(0.0, 0.15) { cfg.bike_lean_shift_m = n; },
-                "bike_lean_drop_m" => if let Some(n) = parse_f32(0.0, 0.08) { cfg.bike_lean_drop_m = n; },
-                "bike_wheelie_peek_m" => if let Some(n) = parse_f32(0.0, 0.45) { cfg.bike_wheelie_peek_m = n; },
-                "bike_wheelie_peek_roll_deg" => if let Some(n) = parse_f32(0.0, 20.0) { cfg.bike_wheelie_peek_roll_deg = n; },
+                "enabled" => {
+                    if let Some(b) = parse_bool() {
+                        cfg.enabled = b;
+                    }
+                }
+                "drivecam_active" => {
+                    if let Some(b) = parse_bool() {
+                        cfg.drivecam_active = b;
+                    }
+                }
+                "drift_look_strength" => {
+                    if let Some(n) = parse_f32(0.0, 1.2) {
+                        cfg.drift_look_strength = n;
+                    }
+                }
+                "steer_look_deg_per_rads" => {
+                    if let Some(n) = parse_f32(0.0, 40.0) {
+                        cfg.steer_look_deg_per_rads = n;
+                    }
+                }
+                "max_yaw_deg" => {
+                    if let Some(n) = parse_f32(0.0, 60.0) {
+                        cfg.max_yaw_deg = n;
+                    }
+                }
+                "min_speed_mps" => {
+                    if let Some(n) = parse_f32(0.5, 20.0) {
+                        cfg.min_speed_mps = n;
+                    }
+                }
+                "full_speed_mps" => {
+                    if let Some(n) = parse_f32(1.0, 40.0) {
+                        cfg.full_speed_mps = n;
+                    }
+                }
+                "brake_accel_pitch_deg_per_g" => {
+                    if let Some(n) = parse_f32(0.0, 10.0) {
+                        cfg.brake_accel_pitch_deg_per_g = n;
+                    }
+                }
+                "brake_accel_shift_m_per_g" => {
+                    if let Some(n) = parse_f32(0.0, 0.08) {
+                        cfg.brake_accel_shift_m_per_g = n;
+                    }
+                }
+                "brake_stop_rebound" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.brake_stop_rebound = n;
+                    }
+                }
+                "lateral_roll_deg_per_g" => {
+                    if let Some(n) = parse_f32(-10.0, 10.0) {
+                        cfg.lateral_roll_deg_per_g = n;
+                    }
+                }
+                "lateral_shift_m_per_g" => {
+                    if let Some(n) = parse_f32(0.0, 0.08) {
+                        cfg.lateral_shift_m_per_g = n;
+                    }
+                }
+                "terrain_pitch_scale" => {
+                    if let Some(n) = parse_f32(-0.5, 0.5) {
+                        cfg.terrain_pitch_scale = n;
+                    }
+                }
+                "camber_roll_level" => {
+                    if let Some(n) = parse_f32(0.0, 0.6) {
+                        cfg.camber_roll_level = n;
+                    }
+                }
+                "bump_shift_m_per_g" => {
+                    if let Some(n) = parse_f32(0.0, 0.05) {
+                        cfg.bump_shift_m_per_g = n;
+                    }
+                }
+                "impact_pitch_deg" => {
+                    if let Some(n) = parse_f32(0.0, 15.0) {
+                        cfg.impact_pitch_deg = n;
+                    }
+                }
+                "impact_front_shift_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.12) {
+                        cfg.impact_front_shift_m = n;
+                    }
+                }
+                "impact_rear_shift_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.08) {
+                        cfg.impact_rear_shift_m = n;
+                    }
+                }
+                "impact_side_shift_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.10) {
+                        cfg.impact_side_shift_m = n;
+                    }
+                }
+                "impact_side_roll_deg" => {
+                    if let Some(n) = parse_f32(0.0, 15.0) {
+                        cfg.impact_side_roll_deg = n;
+                    }
+                }
+                "impact_vertical_shift_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.12) {
+                        cfg.impact_vertical_shift_m = n;
+                    }
+                }
+                "impact_rebound" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.impact_rebound = n;
+                    }
+                }
+                "max_pitch_deg" => {
+                    if let Some(n) = parse_f32(0.0, 20.0) {
+                        cfg.max_pitch_deg = n;
+                    }
+                }
+                "max_roll_deg" => {
+                    if let Some(n) = parse_f32(0.0, 20.0) {
+                        cfg.max_roll_deg = n;
+                    }
+                }
+                "max_pos_offset_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.08) {
+                        cfg.max_pos_offset_m = n;
+                    }
+                }
+                "yaw_attack_secs" => {
+                    if let Some(n) = parse_f32(0.03, 0.6) {
+                        cfg.yaw_attack_secs = n;
+                    }
+                }
+                "yaw_release_secs" => {
+                    if let Some(n) = parse_f32(0.05, 1.2) {
+                        cfg.yaw_release_secs = n;
+                    }
+                }
+                "yaw_smooth_secs" => {
+                    if let Some(n) = parse_f32(0.03, 0.6) {
+                        cfg.yaw_attack_secs = n;
+                    }
+                }
+                "gforce_smooth_secs" => {
+                    if let Some(n) = parse_f32(0.04, 0.6) {
+                        cfg.gforce_smooth_secs = n;
+                    }
+                }
+                "freelook_fade_start_deg" => {
+                    if let Some(n) = parse_f32(2.0, 60.0) {
+                        cfg.freelook_fade_start_deg = n;
+                    }
+                }
+                "freelook_fade_end_deg" => {
+                    if let Some(n) = parse_f32(5.0, 90.0) {
+                        cfg.freelook_fade_end_deg = n;
+                    }
+                }
+                "bike_horizon_level" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.bike_wheelie_level = n;
+                        cfg.bike_stoppie_level = n;
+                    }
+                }
+                "bike_wheelie_level" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.bike_wheelie_level = n;
+                    }
+                }
+                "bike_stoppie_level" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.bike_stoppie_level = n;
+                    }
+                }
+                "bike_horizon_deadzone_deg" => {
+                    if let Some(n) = parse_f32(0.0, 20.0) {
+                        cfg.bike_horizon_deadzone_deg = n;
+                    }
+                }
+                "bike_horizon_max_deg" => {
+                    if let Some(n) = parse_f32(0.0, 45.0) {
+                        cfg.bike_horizon_max_deg = n;
+                    }
+                }
+                "bike_roll_level" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.bike_roll_level = n;
+                    }
+                }
+                "bike_roll_max_deg" => {
+                    if let Some(n) = parse_f32(0.0, 45.0) {
+                        cfg.bike_roll_max_deg = n;
+                    }
+                }
+                "bike_lean_shift_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.15) {
+                        cfg.bike_lean_shift_m = n;
+                    }
+                }
+                "bike_lean_drop_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.08) {
+                        cfg.bike_lean_drop_m = n;
+                    }
+                }
+                "bike_wheelie_peek_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.45) {
+                        cfg.bike_wheelie_peek_m = n;
+                    }
+                }
+                "bike_wheelie_peek_roll_deg" => {
+                    if let Some(n) = parse_f32(0.0, 20.0) {
+                        cfg.bike_wheelie_peek_roll_deg = n;
+                    }
+                }
                 "bike_wheelie_peek_side" => match val.to_ascii_lowercase().as_str() {
                     "lean" | "auto" => cfg.bike_wheelie_peek_side = PeekSide::Lean,
                     "left" => cfg.bike_wheelie_peek_side = PeekSide::Left,
                     "right" => cfg.bike_wheelie_peek_side = PeekSide::Right,
                     _ => {}
                 },
-                "quad_lean_shift_m" => if let Some(n) = parse_f32(0.0, 0.15) { cfg.quad_lean_shift_m = n; },
-                "quad_lean_drop_m" => if let Some(n) = parse_f32(0.0, 0.08) { cfg.quad_lean_drop_m = n; },
-                "quad_lean_roll_deg" => if let Some(n) = parse_f32(0.0, 15.0) { cfg.quad_lean_roll_deg = n; },
-                "boat_pitch_level" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.boat_pitch_level = n; },
-                "boat_roll_level" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.boat_roll_level = n; },
-                "boat_lean_shift_m" => if let Some(n) = parse_f32(0.0, 0.12) { cfg.boat_lean_shift_m = n; },
-                "boat_bump_scale" => if let Some(n) = parse_f32(0.5, 3.0) { cfg.boat_bump_scale = n; },
-                "aircraft_enabled" => if let Some(b) = parse_bool() { cfg.aircraft_enabled = b; },
-                "aircraft_g_sink_m_per_g" => if let Some(n) = parse_f32(0.0, 0.05) { cfg.aircraft_g_sink_m_per_g = n; },
-                "aircraft_look_strength" => if let Some(n) = parse_f32(0.0, 1.5) { cfg.aircraft_look_strength = n; },
-                "aircraft_roll_inertia" => if let Some(n) = parse_f32(0.0, 1.0) { cfg.aircraft_roll_inertia = n; },
-                "plane_horizon_level" => if let Some(n) = parse_f32(0.0, 0.5) { cfg.plane_horizon_level = n; },
-                "heli_horizon_level" => if let Some(n) = parse_f32(0.0, 0.6) { cfg.heli_horizon_level = n; },
-                "speed_fov_enabled" => if let Some(b) = parse_bool() { cfg.speed_fov_enabled = b; },
-                "speed_fov_deg" => if let Some(n) = parse_f32(0.0, 20.0) { cfg.speed_fov_deg = n; },
-                "speed_fov_start_mps" => if let Some(n) = parse_f32(0.0, 80.0) { cfg.speed_fov_start_mps = n; },
-                "speed_fov_full_mps" => if let Some(n) = parse_f32(1.0, 120.0) { cfg.speed_fov_full_mps = n; },
-                "speed_fov_smooth_secs" => if let Some(n) = parse_f32(0.05, 3.0) { cfg.speed_fov_smooth_secs = n; },
-                "accel_fov_enabled" => if let Some(b) = parse_bool() { cfg.accel_fov_enabled = b; },
-                "accel_fov_deg_per_g" => if let Some(n) = parse_f32(0.0, 10.0) { cfg.accel_fov_deg_per_g = n; },
-                "accel_fov_max_deg" => if let Some(n) = parse_f32(0.0, 10.0) { cfg.accel_fov_max_deg = n; },
-                "brake_fov_scale" => if let Some(n) = parse_f32(0.0, 2.0) { cfg.brake_fov_scale = n; },
-                "accel_fov_smooth_secs" => if let Some(n) = parse_f32(0.05, 1.5) { cfg.accel_fov_smooth_secs = n; },
-                "shift_jolt_enabled" => if let Some(b) = parse_bool() { cfg.shift_jolt_enabled = b; },
-                "shift_jolt_scale" => if let Some(n) = parse_f32(0.0, 3.0) { cfg.shift_jolt_scale = n; },
-                "debug_log" => if let Some(b) = parse_bool() { cfg.debug_log = b; },
-                "trace_csv" => if let Some(b) = parse_bool() { cfg.trace_csv = b; },
+                "quad_lean_shift_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.15) {
+                        cfg.quad_lean_shift_m = n;
+                    }
+                }
+                "quad_lean_drop_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.08) {
+                        cfg.quad_lean_drop_m = n;
+                    }
+                }
+                "quad_lean_roll_deg" => {
+                    if let Some(n) = parse_f32(0.0, 15.0) {
+                        cfg.quad_lean_roll_deg = n;
+                    }
+                }
+                "boat_pitch_level" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.boat_pitch_level = n;
+                    }
+                }
+                "boat_roll_level" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.boat_roll_level = n;
+                    }
+                }
+                "boat_lean_shift_m" => {
+                    if let Some(n) = parse_f32(0.0, 0.12) {
+                        cfg.boat_lean_shift_m = n;
+                    }
+                }
+                "boat_bump_scale" => {
+                    if let Some(n) = parse_f32(0.5, 3.0) {
+                        cfg.boat_bump_scale = n;
+                    }
+                }
+                "aircraft_enabled" => {
+                    if let Some(b) = parse_bool() {
+                        cfg.aircraft_enabled = b;
+                    }
+                }
+                "aircraft_g_sink_m_per_g" => {
+                    if let Some(n) = parse_f32(0.0, 0.05) {
+                        cfg.aircraft_g_sink_m_per_g = n;
+                    }
+                }
+                "aircraft_look_strength" => {
+                    if let Some(n) = parse_f32(0.0, 1.5) {
+                        cfg.aircraft_look_strength = n;
+                    }
+                }
+                "aircraft_roll_inertia" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.aircraft_roll_inertia = n;
+                    }
+                }
+                "plane_horizon_level" => {
+                    if let Some(n) = parse_f32(0.0, 0.5) {
+                        cfg.plane_horizon_level = n;
+                    }
+                }
+                "heli_horizon_level" => {
+                    if let Some(n) = parse_f32(0.0, 0.6) {
+                        cfg.heli_horizon_level = n;
+                    }
+                }
+                "speed_fov_enabled" => {
+                    if let Some(b) = parse_bool() {
+                        cfg.speed_fov_enabled = b;
+                    }
+                }
+                "speed_fov_deg" => {
+                    if let Some(n) = parse_f32(0.0, 20.0) {
+                        cfg.speed_fov_deg = n;
+                    }
+                }
+                "speed_fov_start_mps" => {
+                    if let Some(n) = parse_f32(0.0, 80.0) {
+                        cfg.speed_fov_start_mps = n;
+                    }
+                }
+                "speed_fov_full_mps" => {
+                    if let Some(n) = parse_f32(1.0, 120.0) {
+                        cfg.speed_fov_full_mps = n;
+                    }
+                }
+                "speed_fov_smooth_secs" => {
+                    if let Some(n) = parse_f32(0.05, 3.0) {
+                        cfg.speed_fov_smooth_secs = n;
+                    }
+                }
+                "accel_fov_enabled" => {
+                    if let Some(b) = parse_bool() {
+                        cfg.accel_fov_enabled = b;
+                    }
+                }
+                "accel_fov_deg_per_g" => {
+                    if let Some(n) = parse_f32(0.0, 10.0) {
+                        cfg.accel_fov_deg_per_g = n;
+                    }
+                }
+                "accel_fov_max_deg" => {
+                    if let Some(n) = parse_f32(0.0, 10.0) {
+                        cfg.accel_fov_max_deg = n;
+                    }
+                }
+                "brake_fov_scale" => {
+                    if let Some(n) = parse_f32(0.0, 2.0) {
+                        cfg.brake_fov_scale = n;
+                    }
+                }
+                "accel_fov_smooth_secs" => {
+                    if let Some(n) = parse_f32(0.05, 1.5) {
+                        cfg.accel_fov_smooth_secs = n;
+                    }
+                }
+                "shift_jolt_enabled" => {
+                    if let Some(b) = parse_bool() {
+                        cfg.shift_jolt_enabled = b;
+                    }
+                }
+                "shift_jolt_scale" => {
+                    if let Some(n) = parse_f32(0.0, 3.0) {
+                        cfg.shift_jolt_scale = n;
+                    }
+                }
+                "debug_log" => {
+                    if let Some(b) = parse_bool() {
+                        cfg.debug_log = b;
+                    }
+                }
+                "trace_csv" => {
+                    if let Some(b) = parse_bool() {
+                        cfg.trace_csv = b;
+                    }
+                }
                 _ => {}
             }
         }
@@ -392,7 +669,11 @@ impl DriveCamConfig {
         }
 
         let sections = parse_template_sections(template);
-        let eol = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+        let eol = if existing.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
         let mut lines: Vec<String> = existing.lines().map(String::from).collect();
         let mut changed = false;
 
@@ -403,17 +684,24 @@ impl DriveCamConfig {
                 .any(|s| s.entries.iter().any(|(k, _)| *k == "brake_stop_rebound"));
         if upgrading_to_v05 {
             const V05_UPGRADES: [(&str, f32, &str); 2] = [
-                ("lateral_roll_deg_per_g", 0.8, "lateral_roll_deg_per_g = -0.5"),
+                (
+                    "lateral_roll_deg_per_g",
+                    0.8,
+                    "lateral_roll_deg_per_g = -0.5",
+                ),
                 ("terrain_pitch_scale", 0.16, "terrain_pitch_scale = 0.0"),
             ];
             for line in &mut lines {
                 if line.contains('#') || line.contains(';') {
                     continue;
                 }
-                let Some((k, v)) = ini_key_val(line) else { continue };
+                let Some((k, v)) = ini_key_val(line) else {
+                    continue;
+                };
                 let Ok(num) = v.parse::<f32>() else { continue };
-                if let Some(&(_, _, replacement)) =
-                    V05_UPGRADES.iter().find(|&&(uk, old, _)| uk == k && (num - old).abs() < 1e-4)
+                if let Some(&(_, _, replacement)) = V05_UPGRADES
+                    .iter()
+                    .find(|&&(uk, old, _)| uk == k && (num - old).abs() < 1e-4)
                 {
                     *line = replacement.to_string();
                     changed = true;
@@ -497,7 +785,11 @@ struct IniSection<'a> {
 }
 
 fn ini_key_val(raw: &str) -> Option<(&str, &str)> {
-    let line = raw.trim_start_matches('\u{feff}').split(['#', ';']).next()?.trim();
+    let line = raw
+        .trim_start_matches('\u{feff}')
+        .split(['#', ';'])
+        .next()?
+        .trim();
     let (k, v) = line.split_once('=')?;
     let key = k.trim();
     (!key.is_empty()).then_some((key, v.trim()))
@@ -627,7 +919,10 @@ mod tests {
 
     #[test]
     fn migrate_returns_none_when_all_keys_present() {
-        assert_eq!(DriveCamConfig::migrate_ini(DriveCamConfig::default_ini()), None);
+        assert_eq!(
+            DriveCamConfig::migrate_ini(DriveCamConfig::default_ini()),
+            None
+        );
     }
 
     #[test]
@@ -717,8 +1012,8 @@ mod tests {
             "# Diagnostics\n",
             "debug_log = true\n",
         );
-        let migrated =
-            DriveCamConfig::migrate_ini_with_template(existing, template).expect("expected migration");
+        let migrated = DriveCamConfig::migrate_ini_with_template(existing, template)
+            .expect("expected migration");
         let expected = concat!(
             "# Core\n",
             "enabled = true\n",
@@ -730,7 +1025,10 @@ mod tests {
             "debug_log = true\n",
         );
         assert_eq!(migrated, expected);
-        assert_eq!(DriveCamConfig::migrate_ini_with_template(&migrated, template), None);
+        assert_eq!(
+            DriveCamConfig::migrate_ini_with_template(&migrated, template),
+            None
+        );
     }
 
     #[test]
@@ -750,10 +1048,7 @@ mod tests {
 
     #[test]
     fn migrate_respects_legacy_aliases() {
-        let existing = concat!(
-            "yaw_smooth_secs = 0.25\n",
-            "bike_horizon_level = 0.50\n",
-        );
+        let existing = concat!("yaw_smooth_secs = 0.25\n", "bike_horizon_level = 0.50\n",);
         let migrated = DriveCamConfig::migrate_ini(existing).expect("expected migration");
         assert!(!migrated.contains("yaw_attack_secs ="));
         assert!(!migrated.contains("bike_wheelie_level ="));
@@ -794,7 +1089,10 @@ mod tests {
             "enabled = true\r\ndrivecam_active = true\r\nmax_yaw_deg = 28.0\r\ndrivecam_active = false ; mine\r\n"
         );
         assert!(!DriveCamConfig::parse(&updated).drivecam_active);
-        assert_eq!(set_ini_value("enabled = true\n", "drivecam_active", "false"), None);
+        assert_eq!(
+            set_ini_value("enabled = true\n", "drivecam_active", "false"),
+            None
+        );
     }
 
     #[test]
@@ -872,14 +1170,20 @@ mod tests {
         assert_eq!(DriveCamConfig::migrate_ini(&migrated), None);
 
         // User-customized values in v0.4.0 stay untouched
-        let v04_custom = v04.replace("lateral_roll_deg_per_g = 0.8", "lateral_roll_deg_per_g = 0.4");
+        let v04_custom = v04.replace(
+            "lateral_roll_deg_per_g = 0.8",
+            "lateral_roll_deg_per_g = 0.4",
+        );
         let migrated_custom = DriveCamConfig::migrate_ini(&v04_custom).expect("expected migration");
         let parsed_custom = DriveCamConfig::parse(&migrated_custom);
         assert!((parsed_custom.lateral_roll_deg_per_g - 0.4).abs() < 1e-4);
         assert!((parsed_custom.terrain_pitch_scale - 0.0).abs() < 1e-4);
 
         // Intentionally setting 0.8 on an already-migrated v0.5.0 INI is never overwritten
-        let v05_manual_08 = migrated.replace("lateral_roll_deg_per_g = -0.5", "lateral_roll_deg_per_g = 0.8");
+        let v05_manual_08 = migrated.replace(
+            "lateral_roll_deg_per_g = -0.5",
+            "lateral_roll_deg_per_g = 0.8",
+        );
         assert_eq!(DriveCamConfig::migrate_ini(&v05_manual_08), None);
     }
 }

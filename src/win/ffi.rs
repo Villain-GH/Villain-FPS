@@ -116,14 +116,8 @@ pub unsafe fn make_rw(addr: usize, len: usize) -> Option<u32> {
 /// Makes `[addr, addr + len)` readable, writable, and executable, returning the previous protection flags.
 pub unsafe fn make_rwx(addr: usize, len: usize) -> Option<u32> {
     let mut old = 0u32;
-    let ok = unsafe {
-        VirtualProtect(
-            addr as *const c_void,
-            len,
-            PAGE_EXECUTE_READWRITE,
-            &mut old,
-        )
-    };
+    let ok =
+        unsafe { VirtualProtect(addr as *const c_void, len, PAGE_EXECUTE_READWRITE, &mut old) };
     (ok != 0).then_some(old)
 }
 

@@ -30,7 +30,7 @@ mod runtime {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use pengvin_mod::hud::Panel;
-    use pengvin_mod::{Host, Hook, Install};
+    use pengvin_mod::{Hook, Host, Install};
 
     use super::{d3d12_overlay, ffi, first_person, hook, pad};
     use crate::config::IniWatcher;
@@ -44,7 +44,12 @@ mod runtime {
 
     fn init_log(dir: &PathBuf) {
         let path = dir.join("villain_fps.log");
-        if let Ok(f) = OpenOptions::new().create(true).write(true).truncate(true).open(path) {
+        if let Ok(f) = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)
+        {
             if let Ok(mut g) = LOG_FILE.lock() {
                 *g = Some(f);
             }
@@ -125,7 +130,8 @@ mod runtime {
     fn dll_dir() -> PathBuf {
         let hmod = DLL_MODULE.load(Ordering::Acquire) as *mut c_void;
         let mut buf = [0u16; 512];
-        let n = unsafe { ffi::GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let n =
+            unsafe { ffi::GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) } as usize;
         if n > 0 && n < buf.len() {
             let s = String::from_utf16_lossy(&buf[..n]);
             if let Some(parent) = PathBuf::from(s).parent() {
@@ -226,7 +232,9 @@ mod runtime {
             unsafe { ffi::Sleep(100) };
         }
         if game_base == 0 {
-            crate::log("villain-fps: game_scarlett_master.exe 1.0.2.1 not found within 60s; hooks inactive");
+            crate::log(
+                "villain-fps: game_scarlett_master.exe 1.0.2.1 not found within 60s; hooks inactive",
+            );
             return;
         }
         crate::log(&format!("villain-fps: game found at {game_base:#x}"));
@@ -254,7 +262,10 @@ mod runtime {
                 crate::apply_all(&watcher.current, false);
                 first_person::set_enabled(watcher.current.first_person);
                 d3d12_overlay::set_hdr_paper_white_nits(watcher.current.hdr_paper_white_nits);
-                crate::log(&format!("villain-fps: reloaded {}", watcher.path().display()));
+                crate::log(&format!(
+                    "villain-fps: reloaded {}",
+                    watcher.path().display()
+                ));
             }
         }
     }

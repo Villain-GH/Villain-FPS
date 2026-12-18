@@ -3,8 +3,8 @@
 //! angled gear badge, and bold slanted digital speed readout.
 
 use super::{
-    along_sweep, inside, mix, rgb_or, smooth, Canvas, Dial, Layer, Mark, Marks, Rgb, GEAR_ALERT, GLASS, LABEL,
-    MANUAL, RADIUS, SLANT, WHITE, ZEROS,
+    Canvas, Dial, GEAR_ALERT, GLASS, LABEL, Layer, MANUAL, Mark, Marks, RADIUS, Rgb, SLANT, WHITE,
+    ZEROS, along_sweep, inside, mix, rgb_or, smooth,
 };
 
 const START: f32 = 145.0 * std::f32::consts::PI / 180.0;
@@ -42,7 +42,11 @@ pub(super) fn face(
         if bt >= red {
             red_col
         } else if bt >= 0.55 {
-            mix(low_col, mid_col, ((bt - 0.55) / (red - 0.55).max(0.05)).clamp(0.0, 1.0))
+            mix(
+                low_col,
+                mid_col,
+                ((bt - 0.55) / (red - 0.55).max(0.05)).clamp(0.0, 1.0),
+            )
         } else {
             low_col
         }
@@ -54,7 +58,10 @@ pub(super) fn face(
             c.over(x, y, GLASS, inside(r, radius * 0.99) * 0.50);
         });
         // 28 segmented RPM blocks: where each lies (`at` block, `a` cover, `b` halo), drawn in front.
-        let reach = (band_r - band_half - 4.0 * unit, (band_r + band_half + 4.0 * unit).min(radius + 1.5));
+        let reach = (
+            band_r - band_half - 4.0 * unit,
+            (band_r + band_half + 4.0 * unit).min(radius + 1.5),
+        );
         c.ring(centre, reach.0, reach.1, None, |_, x, y, dx, dy, r| {
             let t = along_sweep(dx, dy, START, SWEEP);
             if !(0.0..=1.0).contains(&t) {
@@ -86,7 +93,10 @@ pub(super) fn face(
         for n in (0..=dial.scale.top).step_by(usize::from(dial.scale.step.max(1))) {
             let f = f32::from(n) / top;
             let angle = START + SWEEP * f;
-            let at = (centre.0 + angle.cos() * radius * 0.60, centre.1 + angle.sin() * radius * 0.60);
+            let at = (
+                centre.0 + angle.cos() * radius * 0.60,
+                centre.1 + angle.sin() * radius * 0.60,
+            );
             let col = if f >= red { red_col } else { LABEL };
             c.text(
                 &[(&(n / dial.scale.per.max(1)).to_string(), col)],
@@ -99,18 +109,43 @@ pub(super) fn face(
 
         // MAN / AUTO tag.
         if let Some(manual) = dial.manual {
-            let (text, col) = if manual { ("MAN", MANUAL) } else { ("AUTO", LABEL) };
-            c.text(&[(text, col)], centre.0 - 29.0 * unit, centre.1 + 9.0 * unit, 0.46 * unit, SLANT);
+            let (text, col) = if manual {
+                ("MAN", MANUAL)
+            } else {
+                ("AUTO", LABEL)
+            };
+            c.text(
+                &[(text, col)],
+                centre.0 - 29.0 * unit,
+                centre.1 + 9.0 * unit,
+                0.46 * unit,
+                SLANT,
+            );
         }
         return;
     }
 
     // Subtle neon/redline rim.
-    let rim_col = if at_red || dial.alert { red_col } else { low_col };
+    let rim_col = if at_red || dial.alert {
+        red_col
+    } else {
+        low_col
+    };
     let rim = radius * 0.98;
-    c.ring(centre, rim - 0.9 * unit - 1.0, (rim + 0.9 * unit + 1.0).min(radius + 1.5), None, |c, x, y, _, _, r| {
-        c.over(x, y, rim_col, inside((r - rim).abs(), 0.9 * unit) * if at_red { 0.85 } else { 0.42 });
-    });
+    c.ring(
+        centre,
+        rim - 0.9 * unit - 1.0,
+        (rim + 0.9 * unit + 1.0).min(radius + 1.5),
+        None,
+        |c, x, y, _, _, r| {
+            c.over(
+                x,
+                y,
+                rim_col,
+                inside((r - rim).abs(), 0.9 * unit) * if at_red { 0.85 } else { 0.42 },
+            );
+        },
+    );
 
     // 28 segmented RPM blocks with neon gradient and redline glow.
     for m in &marks.band {
@@ -122,7 +157,11 @@ pub(super) fn face(
             c.over(x, y, col, m.b);
             c.over(x, y, col, m.a * 0.98);
         } else {
-            let dim = if bt >= red { mix(UNLIT, red_col, 0.32) } else { UNLIT };
+            let dim = if bt >= red {
+                mix(UNLIT, red_col, 0.32)
+            } else {
+                UNLIT
+            };
             c.over(x, y, dim, m.a * 0.85);
         }
     }
@@ -139,8 +178,16 @@ pub(super) fn face(
         (gx + bw - skew, gy + bh),
         (gx - bw - skew, gy + bh),
     ];
-    let gear_col = if dial.alert || at_red { alert_col } else { gear_base };
-    c.polygon_alpha(&badge_pts, if at_red { red_col } else { BADGE_BG }, if at_red { 0.35 } else { 0.88 });
+    let gear_col = if dial.alert || at_red {
+        alert_col
+    } else {
+        gear_base
+    };
+    c.polygon_alpha(
+        &badge_pts,
+        if at_red { red_col } else { BADGE_BG },
+        if at_red { 0.35 } else { 0.88 },
+    );
     // Neon bottom accent bar under gear badge.
     c.rect(
         (gx - bw - skew, gy + bh - 2.2 * unit),
@@ -170,7 +217,11 @@ pub(super) fn face(
 
     // Oversized slanted street-racer speed readout + unit.
     let digits = format!("{:03}", dial.speed.min(9999));
-    let zeros = digits.bytes().take(digits.len() - 1).take_while(|&b| b == b'0').count();
+    let zeros = digits
+        .bytes()
+        .take(digits.len() - 1)
+        .take_while(|&b| b == b'0')
+        .count();
     let (zeros, rest) = digits.split_at(zeros);
     c.text(
         &[(zeros, ZEROS), (rest, WHITE)],
@@ -179,5 +230,11 @@ pub(super) fn face(
         1.55 * unit,
         SLANT * 1.15,
     );
-    c.text(&[(dial.unit, low_col)], centre.0 + 2.0 * unit, centre.1 + 45.0 * unit, 0.50 * unit, SLANT);
+    c.text(
+        &[(dial.unit, low_col)],
+        centre.0 + 2.0 * unit,
+        centre.1 + 45.0 * unit,
+        0.50 * unit,
+        SLANT,
+    );
 }

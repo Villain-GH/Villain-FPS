@@ -53,7 +53,10 @@ fn first_person_active() -> bool {
 }
 
 pub fn apply_config(cfg: &Config) {
-    BASE_EV_BITS.store(cfg.fp_vehicle_exposure_ev.clamp(-4.0, 2.0).to_bits(), Ordering::Relaxed);
+    BASE_EV_BITS.store(
+        cfg.fp_vehicle_exposure_ev.clamp(-4.0, 2.0).to_bits(),
+        Ordering::Relaxed,
+    );
     SPEED_EV_BITS.store(
         cfg.fp_vehicle_speed_exposure_ev.clamp(-4.0, 2.0).to_bits(),
         Ordering::Relaxed,

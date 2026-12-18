@@ -7,9 +7,8 @@ use std::sync::Mutex;
 use pengvin_mod::HookEx;
 
 use crate::win::ffi::{
-    MEM_COMMIT, MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
-    PAGE_READWRITE, VirtualAlloc, VirtualProtect, VirtualQuery, flush_icache, make_rwx,
-    restore_protect,
+    MEM_COMMIT, MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_READWRITE,
+    VirtualAlloc, VirtualProtect, VirtualQuery, flush_icache, make_rwx, restore_protect,
 };
 
 const ALLOC_GRANULARITY: usize = 0x1_0000; // 64 KiB

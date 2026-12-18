@@ -570,8 +570,7 @@ pub struct HostExt {
     pub is_readable: extern "C" fn(usize, usize) -> bool,
     /// Fault-guarded Win64 call with up to 8 u64 args. Returns true on completion and writes
     /// RAX to `out_rax`; returns false and writes the signal number to `out_signal` on fault.
-    pub call_win64:
-        unsafe extern "C" fn(usize, *const u64, usize, *mut u64, *mut u32) -> bool,
+    pub call_win64: unsafe extern "C" fn(usize, *const u64, usize, *mut u64, *mut u32) -> bool,
     /// IDA-style hex/`?` pattern scan over guarded reads. Returns 0 when not found.
     pub find_pattern: unsafe extern "C" fn(usize, usize, *const u8, usize) -> usize,
     pub title_tls_block: extern "C" fn() -> usize,
@@ -660,8 +659,10 @@ pub struct Draw2dV25 {
 
 /// ABI 2.5: Script-start filter, bare content mode, mod commands, farewell hooks,
 /// Vulkan `vkGetDeviceProcAddr` pointer type without pulling Vulkan crates into `pengvin-mod`.
-pub type VkGetDeviceProcAddr =
-    unsafe extern "system" fn(usize, *const core::ffi::c_char) -> Option<unsafe extern "system" fn()>;
+pub type VkGetDeviceProcAddr = unsafe extern "system" fn(
+    usize,
+    *const core::ffi::c_char,
+) -> Option<unsafe extern "system" fn()>;
 
 /// C-ABI frame descriptor handed to registered pre-upscaler Vulkan 3D render hooks.
 #[repr(C)]
