@@ -18,7 +18,7 @@ First-person, speedometer, driving camera dynamics, Manual 6 gearbox, and 4-came
   - `man6`: compact digital box layout.
   - **Custom color zones** (`#RRGGBB` or `default` in `villain_fps.ini`): `dial_color_low`, `dial_color_mid`, `dial_color_redline`, `dial_color_needle`, `dial_color_gear`, `dial_color_nos`, `dial_color_fuel`.
 - **Manual 6 Gearbox with Clutch** (by jackonick, up to `b81bb19`) — press `B + X` together in a vehicle to toggle manual/auto, tap `B` / `X` to shift up/down with over-rev protection, hold `LB` for clutch.
-- **First-Person Driving Camera (`fp-drivecam` v0.5.2 by Stygia, `622aef9`)** — braking/accel/cornering/bump/impact head dynamics, bike/quad/boat/aircraft horizon leveling, wheelie side-peek, gear-shift head response, and dynamic speed/accel/braking FOV (`fp-drivecam.ini`, live-reloaded).
+- **First-Person Driving Camera (`fp-drivecam` v0.5.3 by Stygia, `07d6ad1`)** — per-vehicle seat eye offsets, braking/accel/cornering/bump/impact head dynamics, bike/quad/boat/aircraft horizon leveling, wheelie side-peek, gear-shift head response, and dynamic speed/accel/braking FOV (`fp-drivecam.ini`, live-reloaded).
 - **Per-Camera Gameplay FOV (4 cameras, no F10 menu needed)** — independent horizontal FOV at 16:9 (`60`–`130` or `default`) for:
   - `third_person_foot`
   - `third_person_vehicle`
@@ -113,5 +113,5 @@ DLSS / FSR on Linux (optional): copy `bin/dlss`, `bin/fsr` and `bin/streamline` 
 ## Credits & Licenses
 
 - **First Person, Speedometer, Gameplay FOV integration & Villain-FPS packaging:** Villain-GH (GPL-3.0-or-later).
-- **First-Person Driving Camera (`fp-drivecam` v0.5.2):** Stygia ([reqlay/fp-drivecam](https://github.com/reqlay/fp-drivecam)), MIT (`src/drivecam/LICENSE-fp-drivecam`).
+- **First-Person Driving Camera (`fp-drivecam` v0.5.3):** Stygia ([reqlay/fp-drivecam](https://github.com/reqlay/fp-drivecam)), MIT (`src/drivecam/LICENSE-fp-drivecam`).
 - **Manual 6 Gearbox (`b81bb19`):** jackonick ([jackonick/Manual-6](https://github.com/jackonick/Manual-6)), GPL-3.0-or-later.

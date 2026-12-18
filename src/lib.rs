@@ -4,7 +4,7 @@
 //! - Speedometer (round dial with RPM/speed scale, gear, MAN/AUTO, curved NOS & Fuel/Charge bars,
 //!   or compact `man6` box layout)
 //! - Manual 6 gearbox with clutch (jackonick/Manual-6, `b81bb19`)
-//! - First-person driving camera dynamics (Stygia/fp-drivecam v0.5.2, `622aef9`)
+//! - First-person driving camera dynamics (Stygia/fp-drivecam v0.5.3 + eye offsets, `07d6ad1`)
 //! - 4-camera Gameplay FOV override (`villain_fps.ini`, live-reloaded every second)
 //!
 //! Drop `villain_fps.so` into PengVIn's `mods/` folder. `villain_fps.ini` and `fp-drivecam.ini`
@@ -114,7 +114,7 @@ static PENGVIN_MOD_META: [u8; MOD_META.len()] = bytes_of(MOD_META);
 const MOD_META: &str = concat!(
     r#"{"name":"Villain-FPS","author":"Villain-GH","version":""#,
     env!("CARGO_PKG_VERSION"), // concat! takes literals only, so not VERSION
-    r#"","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.2), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#
+    r#"","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.3), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#
 );
 
 #[cfg(unix)]

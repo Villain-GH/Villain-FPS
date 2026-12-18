@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! First-person driving camera dynamics by Stygia (fp-drivecam v0.5.2,
+//! First-person driving camera dynamics by Stygia (fp-drivecam v0.5.3,
 //! github.com/reqlay/fp-drivecam, MIT, Copyright (c) 2026 reqlay).
 // Copyright (c) 2026 reqlay
 // SPDX-License-Identifier: MIT

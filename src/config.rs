@@ -95,7 +95,7 @@ impl Config {
         concat!(
             "# Villain-FPS configuration for PengVIn (edits reload live in-game every second)\n",
             "# Bundle: Speedometer (round dial / man6 box), Manual 6 gearbox with clutch,\n",
-            "#         fp-drivecam v0.5.2 (Stygia), and 4-camera Gameplay FOV.\n",
+            "#         fp-drivecam v0.5.3 (Stygia), and 4-camera Gameplay FOV.\n",
             "# Note: PengVIn already provides First Person (View's 4th step) built-in.\n",
             "\n",
             "# --- Speedometer ---\n",
@@ -147,7 +147,7 @@ impl Config {
             "fp_vehicle_exposure_ev = 0.0\n",
             "fp_vehicle_speed_exposure_ev = -1.5\n",
             "\n",
-            "# --- First-Person Driving Camera (fp-drivecam v0.5.2 by Stygia) ---\n",
+            "# --- First-Person Driving Camera (fp-drivecam v0.5.3 by Stygia) ---\n",
             "# Fine-tune all camera physics in fp-drivecam.ini beside villain_fps.so.\n",
             "drivecam_enabled = true\n",
             "\n",
