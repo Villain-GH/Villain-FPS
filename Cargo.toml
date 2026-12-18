@@ -1,6 +1,6 @@
 [package]
 name = "villain-fps"
-version = "1.2.9"
+version = "1.2.10"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Villain-FPS: First-person, Speedometer, Manual 6 gearbox with clutch, fp-drivecam v0.5.2, and 4-camera Gameplay FOV drop-in mod for PengVIn (.so) and Windows VODKA/LARP (.dll)"
