@@ -77,7 +77,7 @@ impl Default for Config {
             first_person: true,
             phone_focus: true,
             fp_vehicle_exposure_ev: 0.0,
-            fp_vehicle_speed_exposure_ev: -1.2,
+            fp_vehicle_speed_exposure_ev: -2.0,
 
             drivecam_enabled: true,
 
@@ -145,7 +145,7 @@ impl Config {
             "# First-person vehicle exposure compensation (EV, -4.0 to 2.0; 0 = off)\n",
             "# Counteracts exterior overexposure when driving fast in 1st person.\n",
             "fp_vehicle_exposure_ev = 0.0\n",
-            "fp_vehicle_speed_exposure_ev = -1.2\n",
+            "fp_vehicle_speed_exposure_ev = -2.0\n",
             "\n",
             "# --- First-Person Driving Camera (fp-drivecam v0.5.2 by Stygia) ---\n",
             "# Fine-tune all camera physics in fp-drivecam.ini beside villain_fps.so.\n",
