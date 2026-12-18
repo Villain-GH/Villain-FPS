@@ -279,10 +279,10 @@ unsafe fn patch_vtable_slot_chain(
     {
         let page = slot_addr & !0xfff;
         let ok = unsafe {
-            libc::mprotect(
-                page as *mut libc::c_void,
+            sys::mprotect(
+                page as *mut core::ffi::c_void,
                 0x1000,
-                libc::PROT_READ | libc::PROT_WRITE,
+                sys::PROT_READ | sys::PROT_WRITE,
             )
         };
         if ok != 0 {
@@ -293,7 +293,7 @@ unsafe fn patch_vtable_slot_chain(
             return false;
         }
         unsafe { std::ptr::write_volatile(slot_addr as *mut usize, new_fn) };
-        let _ = unsafe { libc::mprotect(page as *mut libc::c_void, 0x1000, libc::PROT_READ) };
+        let _ = unsafe { sys::mprotect(page as *mut core::ffi::c_void, 0x1000, sys::PROT_READ) };
     }
     #[cfg(windows)]
     {
@@ -441,4 +441,17 @@ pub fn install(base: usize) -> usize {
         ));
     }
     done
+}
+
+/// The two libc calls this module needs, declared here instead of pulling in the `libc` crate.
+#[cfg(unix)]
+mod sys {
+    use core::ffi::{c_int, c_void};
+
+    pub const PROT_READ: c_int = 1;
+    pub const PROT_WRITE: c_int = 2;
+
+    unsafe extern "C" {
+        pub fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+    }
 }

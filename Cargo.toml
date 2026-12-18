@@ -12,9 +12,6 @@ crate-type = ["cdylib"]
 [dependencies]
 pengvin-mod = { path = "vendor/pengvin-mod" }
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 [profile.release]
 opt-level = 3
 lto = "fat"
