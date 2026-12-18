@@ -33,6 +33,7 @@ mod runtime {
     use pengvin_mod::{Hook, Host, Install};
 
     use super::{d3d12_overlay, ffi, first_person, hook, pad};
+    use crate::VERSION;
     use crate::config::IniWatcher;
 
     static DLL_MODULE: AtomicUsize = AtomicUsize::new(0);
@@ -217,7 +218,7 @@ mod runtime {
             false
         };
         crate::log(&format!(
-            "villain-fps v1.2.9 (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
+            "villain-fps v{VERSION} (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
             mod_dir.display()
         ));
 
@@ -248,7 +249,7 @@ mod runtime {
         let pf = crate::phone_focus::start(game_base).is_ok();
         let fovs = crate::fov::install(game_base);
         crate::log(&format!(
-            "villain-fps v1.2.9 loaded (ini={}, first_person={fp}, manual6={mg}, gameinput_pad={gi_pad}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3)",
+            "villain-fps v{VERSION} loaded (ini={}, first_person={fp}, manual6={mg}, gameinput_pad={gi_pad}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3)",
             ini_path.display()
         ));
 

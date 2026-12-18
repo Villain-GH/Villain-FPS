@@ -103,10 +103,31 @@ extern "C" fn on_overlay(ov: &Overlay) {
     speedometer::draw(ov, host.base);
 }
 
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[cfg(unix)]
 #[used]
 #[unsafe(link_section = ".pengvin.mod")]
-static PENGVIN_MOD_META: [u8; 259] = *br#"{"name":"Villain-FPS","author":"Villain-GH","version":"1.2.9","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.2), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#;
+static PENGVIN_MOD_META: [u8; MOD_META.len()] = bytes_of(MOD_META);
+
+#[cfg(unix)]
+const MOD_META: &str = concat!(
+    r#"{"name":"Villain-FPS","author":"Villain-GH","version":""#,
+    env!("CARGO_PKG_VERSION"), // concat! takes literals only, so not VERSION
+    r#"","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.2), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#
+);
+
+#[cfg(unix)]
+const fn bytes_of<const N: usize>(s: &str) -> [u8; N] {
+    let b = s.as_bytes();
+    let mut out = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = b[i];
+        i += 1;
+    }
+    out
+}
 
 /// PengVIn mod entry point.
 ///
@@ -150,7 +171,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     listeners.overlay = Some(on_overlay);
 
     log(&format!(
-        "villain-fps v1.2.9 loaded (ini={}, manual6={}, drivecam={}, exposure={}, phone_focus={}, fov={}/3)",
+        "villain-fps v{VERSION} loaded (ini={}, manual6={}, drivecam={}, exposure={}, phone_focus={}, fov={}/3)",
         ini.display(),
         mg,
         dc,
