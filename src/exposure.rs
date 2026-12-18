@@ -4,7 +4,7 @@
 //! (`call +0x0e82170`) and applies a configurable EV offset to `[rsi+0x188]`
 //! (`exposure_compensation_ev`) only while the player is in first-person inside a vehicle.
 //!
-//! Ramps smoothly with vehicle speed (default `-2.0 EV` at highway speed, `0.0 EV` at rest)
+//! Ramps smoothly with vehicle speed (default `-1.5 EV` at highway speed, `0.0 EV` at rest)
 //! to counteract the auto-exposure blow-out caused by dark cabin interiors filling more of the
 //! frame as the first-person camera pulls back under speed/acceleration.
 
@@ -29,7 +29,7 @@ const SPEED_FULL_MPS: f32 = 50.0; // ~112 mph
 
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static BASE_EV_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
-static SPEED_EV_BITS: AtomicU32 = AtomicU32::new((-2.0f32).to_bits());
+static SPEED_EV_BITS: AtomicU32 = AtomicU32::new((-1.5f32).to_bits());
 static START: OnceLock<Instant> = OnceLock::new();
 static LAST_FP_MS: AtomicU64 = AtomicU64::new(0);
 
