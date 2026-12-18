@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # 22.04 keeps the .so's glibc requirement low for PengVIn users on older distros.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain (version from rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup component add rustfmt clippy
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: MinGW (Windows linker and windres)
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy (Linux)
+        run: cargo clippy --release --lib --tests -- -D warnings
+
+      - name: Clippy (Windows)
+        run: cargo clippy --release --lib --target x86_64-pc-windows-gnu -- -D warnings
+
+      - name: Tests
+        run: cargo test --release --lib
+
+      - name: Build
+        run: |
+          cargo build --release
+          cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: Package
+        run: |
+          ver=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          echo "VERSION=$ver" >> "$GITHUB_ENV"
+          d=dist/v$ver
+          mkdir -p "$d/win" "$d/linux"
+          cp target/x86_64-pc-windows-gnu/release/villain_fps.dll "$d/"
+          cp target/release/libvillain_fps.so "$d/villain_fps.so"
+          cp "$d/villain_fps.dll" README.md LICENSE "$d/win/"
+          cp "$d/villain_fps.so" README.md LICENSE "$d/linux/"
+          (cd "$d/win" && zip -q "../Villain-FPS-v$ver-VODKA-LARP-plugin-windows-x64.zip" villain_fps.dll README.md LICENSE)
+          (cd "$d/linux" && tar czf "../Villain-FPS-v$ver-PengVIn-linux-x64.tar.gz" villain_fps.so README.md LICENSE)
+          rm -r "$d/win" "$d/linux"
+          (cd "$d" && sha256sum villain_fps.so villain_fps.dll *.tar.gz *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: villain-fps-v${{ env.VERSION }}
+          path: dist/v${{ env.VERSION }}/*
+
+  release:
+    # A v* tag makes a draft release with the built files; notes are written by hand.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Tag matches Cargo.toml
+        run: |
+          ls dist
+          test -f "dist/Villain-FPS-${GITHUB_REF_NAME}-PengVIn-linux-x64.tar.gz" \
+            || { echo "tag ${GITHUB_REF_NAME} does not match the Cargo.toml version"; exit 1; }
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Villain-FPS $GITHUB_REF_NAME" --notes "Notes to be written."
