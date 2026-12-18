@@ -23,6 +23,8 @@ const HIGHEST: u64 = 0xd8;
 const LOWEST: u64 = 0xdc;
 const REVERSE: u64 = 0xe4;
 const FIRST: u64 = 0xe8;
+/// Shift timer the game clears when it sets `ENGAGED`/`WANTED` itself (+0x519b3d6).
+const SHIFT_TIMER: u64 = 0xec;
 const DRIVE_NONE: i32 = 3;
 
 const TAP: Duration = Duration::from_millis(300);
@@ -88,6 +90,9 @@ static TRIGGERS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static PLAYER: AtomicU64 = AtomicU64::new(0);
 static PLAYER_SEEN: AtomicU64 = AtomicU64::new(0);
 static HELD: AtomicI32 = AtomicI32::new(-1);
+/// Player gearbox's engaged gear at the previous update, -1 when unknown.
+static LAST_ENGAGED: AtomicI32 = AtomicI32::new(-1);
+static NOTED: AtomicU64 = AtomicU64::new(0);
 static REFUSED_AT: AtomicU64 = AtomicU64::new(0);
 static CLUTCH: AtomicBool = AtomicBool::new(false);
 
@@ -103,8 +108,22 @@ static PAD: Mutex<PadSide> = Mutex::new(PadSide {
 });
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
+/// What `before_update` changed on a gearbox, undone by `after_update`.
+#[derive(Clone, Copy)]
+struct Pinned {
+    gb: u64,
+    /// The box's own `HIGHEST`/`LOWEST`, put back after the update.
+    highest: i32,
+    lowest: i32,
+    /// The range we pinned the box to for this update.
+    pin: (i32, i32),
+    /// `ENGAGED`/`WANTED` going into the update.
+    engaged: i32,
+    wanted: i32,
+}
+
 thread_local! {
-    static UNDER_WAY: RefCell<Vec<Option<(u64, i32, i32)>>> = const { RefCell::new(Vec::new()) };
+    static UNDER_WAY: RefCell<Vec<Option<Pinned>>> = const { RefCell::new(Vec::new()) };
 }
 
 fn ms() -> u64 {
@@ -121,6 +140,7 @@ pub fn apply_config(cfg: &Config, initial: bool) {
     } else if !cfg.manual_enabled {
         MANUAL.store(false, Relaxed);
         HELD.store(-1, Relaxed);
+        LAST_ENGAGED.store(-1, Relaxed);
         PENDING.store(0, Relaxed);
         CLUTCH.store(false, Relaxed);
     }
@@ -196,6 +216,7 @@ pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Inst
         let on = !MANUAL.load(Relaxed);
         MANUAL.store(on, Relaxed);
         HELD.store(-1, Relaxed);
+        LAST_ENGAGED.store(-1, Relaxed);
         PENDING.store(0, Relaxed);
         crate::log(&format!(
             "manual6: switched {}",
@@ -405,6 +426,35 @@ fn decide(
     (gear, refused)
 }
 
+/// True when the engaged gear moved somewhere our held gear cannot explain: the box
+/// only ever steps from `last` towards `held`, so any other move came from outside.
+fn outside_change(b: &Box_, last: i32, held: i32) -> bool {
+    if last < b.first || held < b.first || b.engaged < b.first || b.engaged == last {
+        return false;
+    }
+    let (lo, hi) = (last.min(held), last.max(held));
+    !(lo..=hi).contains(&b.engaged)
+}
+
+/// True when the update moved the box from `before` to `after` away from or past the
+/// pinned range. Steps from `before` towards the range are the box obeying the pin.
+fn escaped_pin(pin: (i32, i32), before: i32, after: i32) -> bool {
+    after != before && !(before.min(pin.0)..=before.max(pin.1)).contains(&after)
+}
+
+/// Logs at most one gear-fight line every 5 s.
+fn note(msg: &str) {
+    let now = ms();
+    let last = NOTED.load(Relaxed);
+    if (last == 0 || now.saturating_sub(last) > 5000)
+        && NOTED
+            .compare_exchange(last, now.max(1), Relaxed, Relaxed)
+            .is_ok()
+    {
+        crate::log(msg);
+    }
+}
+
 fn limits(b: &Box_, gear: i32) -> (i32, i32) {
     let gear = gear.clamp(b.lowest.max(b.first), b.highest.max(b.first));
     let lowest = if gear == b.first && b.reverse >= 0 && b.reverse < b.first {
@@ -439,7 +489,7 @@ fn xmm_f32(regs: &RegsEx, idx: usize) -> f32 {
 unsafe extern "win64" fn before_update(regs: *mut RegsEx) {
     let regs = unsafe { &*regs };
     let gb = regs.rcx;
-    let mut saved: Option<(u64, i32, i32)> = None;
+    let mut saved: Option<Pinned> = None;
 
     if pointer_ok(gb) {
         if let Some((saved_gb, state)) = DRIVE_SAVED
@@ -476,6 +526,7 @@ unsafe extern "win64" fn before_update(regs: *mut RegsEx) {
             if PLAYER.swap(gb, Relaxed) != gb {
                 HELD.store(-1, Relaxed);
                 PENDING.store(0, Relaxed);
+                LAST_ENGAGED.store(-1, Relaxed);
             }
             PLAYER_SEEN.store(now, Relaxed);
         }
@@ -519,16 +570,33 @@ unsafe extern "win64" fn before_update(regs: *mut RegsEx) {
                     && idle > 0.0
                     && revs_now >= 0.0
                     && revs_now <= 1.5 * redline;
+                let mut held = HELD.load(Relaxed);
+                let last = LAST_ENGAGED.swap(b.engaged, Relaxed);
+                if outside_change(&b, last, held) {
+                    // Another mod (e.g. a trainer's auto-repair) reset the gear. Keep the
+                    // gear it set instead of forcing the box back to ours every update.
+                    held = b.engaged;
+                    note(&format!(
+                        "manual6: gear changed outside the gearbox ({last} -> {}), keeping it",
+                        b.engaged
+                    ));
+                }
                 let pending = PENDING.swap(0, Relaxed);
-                let (gear, refused) = decide(&b, HELD.load(Relaxed), pending, |g| {
-                    if trusted { revs(g) } else { None }
-                });
+                let (gear, refused) =
+                    decide(&b, held, pending, |g| if trusted { revs(g) } else { None });
                 if refused > 0 {
                     REFUSED_AT.store(now.max(1), Relaxed);
                 }
                 HELD.store(gear, Relaxed);
                 let (highest, lowest) = limits(&b, gear);
-                saved = Some((gb, b.highest, b.lowest));
+                saved = Some(Pinned {
+                    gb,
+                    highest: b.highest,
+                    lowest: b.lowest,
+                    pin: (lowest, highest),
+                    engaged: b.engaged,
+                    wanted: b.wanted,
+                });
                 unsafe {
                     wr(gb, HIGHEST, highest);
                     wr(gb, LOWEST, lowest);
@@ -542,8 +610,27 @@ unsafe extern "win64" fn before_update(regs: *mut RegsEx) {
 
 unsafe extern "win64" fn after_update(_regs: *mut RegsEx) {
     let saved = UNDER_WAY.with(|u| u.borrow_mut().pop()).flatten();
-    if let Some((gb, highest, lowest)) = saved {
+    if let Some(Pinned {
+        gb,
+        highest,
+        lowest,
+        pin,
+        engaged,
+        wanted,
+    }) = saved
+    {
         unsafe {
+            // The game's quick upshift (+0x519b080) sets ENGAGED/WANTED itself, capped
+            // only by the gear count, so it ignores the pinned range. Undo it.
+            let now: i32 = rd(gb, ENGAGED);
+            if escaped_pin(pin, engaged, now) {
+                wr(gb, ENGAGED, engaged);
+                wr(gb, WANTED, wanted);
+                wr(gb, SHIFT_TIMER, 0i32);
+                note(&format!(
+                    "manual6: game shifted {engaged} -> {now} past the manual gear, put back"
+                ));
+            }
             wr(gb, HIGHEST, highest);
             wr(gb, LOWEST, lowest);
             if CLUTCH.load(Relaxed) && PLAYER.load(Relaxed) == gb {
@@ -575,4 +662,51 @@ pub fn install(base: usize, inst: &mut Install) -> bool {
         crate::log("manual6: prologue mismatch or stage_ex unavailable at +0x5199c60");
     }
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gb(engaged: i32) -> Box_ {
+        Box_ {
+            engaged,
+            wanted: engaged,
+            gears: 7,
+            highest: 6,
+            lowest: 0,
+            reverse: 0,
+            first: 1,
+        }
+    }
+
+    #[test]
+    fn own_shifts_are_not_outside_changes() {
+        assert!(!outside_change(&gb(3), 2, 4));
+        assert!(!outside_change(&gb(4), 3, 4));
+        assert!(!outside_change(&gb(2), 3, 1));
+        assert!(!outside_change(&gb(4), 4, 4));
+        assert!(!outside_change(&gb(0), 1, 1));
+        assert!(!outside_change(&gb(1), -1, 4));
+    }
+
+    #[test]
+    fn quick_upshift_past_the_pin_is_caught() {
+        assert!(escaped_pin((3, 3), 3, 4));
+        assert!(escaped_pin((1, 1), 1, 2));
+        assert!(!escaped_pin((0, 1), 1, 0));
+        assert!(!escaped_pin((2, 4), 3, 4));
+        assert!(!escaped_pin((3, 3), 5, 5));
+        assert!(!escaped_pin((4, 4), 2, 3));
+        assert!(!escaped_pin((1, 1), 3, 2));
+        assert!(escaped_pin((4, 4), 2, 1));
+        assert!(escaped_pin((2, 2), 4, 5));
+    }
+
+    #[test]
+    fn repair_reset_is_an_outside_change() {
+        assert!(outside_change(&gb(1), 4, 4));
+        assert!(outside_change(&gb(5), 3, 3));
+        assert!(outside_change(&gb(1), 3, 5));
+    }
 }
