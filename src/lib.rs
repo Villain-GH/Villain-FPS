@@ -18,6 +18,7 @@ mod fov;
 mod manual_gearbox;
 mod phone_focus;
 mod speedometer;
+mod view_key;
 #[cfg(any(windows, test))]
 mod win;
 
@@ -69,8 +70,14 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     fov::apply_config(cfg);
 }
 
+/// Title image base, for work done in the once-a-second reload callback.
+#[cfg(unix)]
+static TITLE_BASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 #[cfg(unix)]
 extern "C" fn on_reload() {
+    // The title's GameInput keyboard reading exists only after it starts polling input.
+    unsafe { view_key::try_hook(TITLE_BASE.load(std::sync::atomic::Ordering::Relaxed)) };
     let Some(lock) = INI.get() else { return };
     if let Ok(mut watcher) = lock.try_lock()
         && watcher.reload(false)
@@ -160,6 +167,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let _ = INI.set(Mutex::new(watcher));
 
     let base = session.host.base;
+    TITLE_BASE.store(base, std::sync::atomic::Ordering::Relaxed);
     let mg = manual_gearbox::install(base, install);
     let dc = drivecam::install(base, install, mod_dir);
     let exp = exposure::install(base, install);

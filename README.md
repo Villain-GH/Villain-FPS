@@ -102,7 +102,7 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fps.dll` works th
 - **Manual / automatic:** `B` + `X` together in a vehicle.
 - **Shift up / down:** `B` / `X` in manual.
 - **Clutch:** hold `LB`.
-- **Drivecam on / off:** hold View (controller) for half a second while in first person in a vehicle. It switches between the game's own first person and drivecam, and the choice is saved (`drivecam_active` in `fp-drivecam.ini`). A short press still cycles the camera as usual.
+- **Drivecam on / off:** hold View (controller) or `V` (keyboard) for half a second while in first person in a vehicle. It switches between the game's own first person and drivecam, and the choice is saved (`drivecam_active` in `fp-drivecam.ini`). A short press still cycles the camera as usual.
 
 Buttons are set in `villain_fps.ini` (`manual_up`, `manual_down`, `manual_clutch`).
 

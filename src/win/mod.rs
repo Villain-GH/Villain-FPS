@@ -257,6 +257,7 @@ mod runtime {
         loop {
             unsafe { ffi::Sleep(1000) };
             unsafe { pad::try_hook_gameinput(game_base) };
+            unsafe { crate::view_key::try_hook(game_base) };
             unsafe { d3d12_overlay::maintain() };
             if watcher.reload(false) {
                 crate::apply_all(&watcher.current, false);

@@ -256,7 +256,7 @@ wrapper!(hk_fin0, 0);
 wrapper!(hk_fin1, 1);
 wrapper!(hk_fin2, 2);
 
-unsafe fn patch_vtable_slot_chain(
+pub(crate) unsafe fn patch_vtable_slot_chain(
     name: &str,
     vt_addr: usize,
     slot: usize,

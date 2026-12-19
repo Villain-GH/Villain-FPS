@@ -28,7 +28,6 @@ static LAST_FP_MS: AtomicU64 = AtomicU64::new(0);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 /// Set by a long View press, applied (and saved to the ini) on the next camera frame.
 static TOGGLE_PENDING: AtomicBool = AtomicBool::new(false);
-static VIEW_HOLD: Mutex<Hold> = Mutex::new(Hold::Up);
 
 /// How long View must be held in first person in a vehicle to switch drivecam on or off.
 const VIEW_LONG_PRESS: Duration = Duration::from_millis(500);
@@ -121,20 +120,38 @@ fn first_person_in_vehicle() -> bool {
         && player_in_vehicle() == Some(true)
 }
 
-/// Long press of View (controller Back/View) in first person in a vehicle switches between the
-/// game's own first-person camera and drivecam. Short presses still reach the game as a tap.
-pub fn filter_view(buttons: u32, view_mask: u32, now: Instant) -> u32 {
-    let mut hold = VIEW_HOLD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let down = buttons & view_mask != 0;
-    let fp_vehicle = matches!(*hold, Hold::Up) && down && first_person_in_vehicle();
-    let (next, pass, toggle) = view_step(*hold, down, fp_vehicle, now);
-    *hold = next;
-    if toggle {
-        TOGGLE_PENDING.store(true, Ordering::Release);
+/// Long press of View in first person in a vehicle switches between the game's own first-person
+/// camera and drivecam. A short press still reaches the game, replayed as a tap on release.
+pub struct ViewPress(Mutex<Hold>);
+
+impl ViewPress {
+    const fn new() -> Self {
+        Self(Mutex::new(Hold::Up))
     }
-    if pass {
+
+    /// One poll of the button. Returns whether the game should see it down now.
+    pub fn step(&self, down: bool, now: Instant) -> bool {
+        let mut hold = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fp_vehicle = matches!(*hold, Hold::Up) && down && first_person_in_vehicle();
+        let (next, pass, toggle) = view_step(*hold, down, fp_vehicle, now);
+        *hold = next;
+        if toggle {
+            TOGGLE_PENDING.store(true, Ordering::Release);
+        }
+        pass
+    }
+}
+
+/// Controller View button: a bit in the pad buttons.
+pub static PAD_VIEW: ViewPress = ViewPress::new();
+/// Keyboard View key (`V`).
+pub static KEY_VIEW: ViewPress = ViewPress::new();
+
+pub fn filter_view(buttons: u32, view_mask: u32, now: Instant) -> u32 {
+    if PAD_VIEW.step(buttons & view_mask != 0, now) {
         buttons | view_mask
     } else {
         buttons & !view_mask
