@@ -554,11 +554,19 @@ unsafe extern "win64" fn before_update(regs: *mut RegsEx) {
                 *slot = Some((shown, now));
             }
         }
+        // Manual 6 is off while a shop menu is open: the game's own gearbox runs, and the held
+        // gear is picked up again from the current one afterwards.
+        let shop = crate::shop::open();
+        if shop && player && HELD.swap(-1, Relaxed) != -1 {
+            LAST_ENGAGED.store(-1, Relaxed);
+            PENDING.store(0, Relaxed);
+        }
         if ENABLED.load(Relaxed)
             && player
             && PLAYER.load(Relaxed) == gb
             && MANUAL.load(Relaxed)
             && b.sane()
+            && !shop
             && in_vehicle() != Some(false)
         {
             let table: u64 = unsafe { rd(gb, RATIOS) };
