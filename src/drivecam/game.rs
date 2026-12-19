@@ -451,6 +451,17 @@ unsafe fn gameplay_director_weight(base: usize) -> f32 {
     }
 }
 
+/// True while the player is looking through the gameplay camera with the game unpaused: false
+/// in the pause menu and map, and while a cutscene or Photo Studio camera director has the view.
+/// Also returns the two inputs for logging.
+pub unsafe fn gameplay_view(base: usize) -> (bool, bool, f32) {
+    unsafe {
+        let play = in_play(base);
+        let weight = gameplay_director_weight(base);
+        (play && weight >= 0.5, play, weight)
+    }
+}
+
 /// Reads `LookInputBlock` from `camFirstPerson`'s embedded look helper after verifying its vtable.
 pub unsafe fn look_input(base: usize, cam: *const u8) -> Option<LookInput> {
     unsafe {

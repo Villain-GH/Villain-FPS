@@ -50,6 +50,23 @@ pub fn fov_scale_active() -> bool {
     s.is_finite() && (s - 1.0).abs() > 1e-3
 }
 
+/// See `game::gameplay_view`; `base` is the mapped title image.
+/// Logs each change so a missed or wrong hide shows up in villain-fps.log.
+pub fn gameplay_view(base: usize) -> bool {
+    static LAST: AtomicU32 = AtomicU32::new(2);
+    if base == 0 {
+        return false;
+    }
+    let (view, play, weight) = unsafe { game::gameplay_view(base) };
+    if LAST.swap(u32::from(view), Ordering::Relaxed) != u32::from(view) {
+        crate::log(&format!(
+            "speedometer: {} (unpaused {play}, gameplay camera weight {weight:.2})",
+            if view { "shown" } else { "hidden" }
+        ));
+    }
+    view
+}
+
 pub fn player_in_vehicle() -> Option<bool> {
     let base = TITLE_BASE.load(Ordering::Acquire);
     (base != 0).then(|| unsafe { game::active_vehicle(base, false) }.is_some())

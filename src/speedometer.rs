@@ -297,6 +297,10 @@ pub fn draw(ov: &Overlay, base: usize) {
     if s.units == SpeedoUnits::Off || ov.width <= 0.0 || ov.height <= 0.0 {
         return;
     }
+    // Hidden in the pause menu and map, cutscenes and Photo Studio (demo mode keeps it for placement).
+    if !s.demo && !crate::drivecam::gameplay_view(base) {
+        return;
+    }
     let now = Instant::now();
     if s.last.is_none_or(|t| now.duration_since(t) >= EVERY) {
         s.last = Some(now);
