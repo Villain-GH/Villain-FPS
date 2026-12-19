@@ -95,6 +95,9 @@ static LAST_ENGAGED: AtomicI32 = AtomicI32::new(-1);
 static NOTED: AtomicU64 = AtomicU64::new(0);
 static REFUSED_AT: AtomicU64 = AtomicU64::new(0);
 static CLUTCH: AtomicBool = AtomicBool::new(false);
+/// Set while a clutch press that began in play is still held: it stays ours until released, so a
+/// menu or wheel opening mid-press cannot hand the rest of the press to the game.
+static CLUTCH_HELD: AtomicBool = AtomicBool::new(false);
 
 static SHOWN: Mutex<Option<(GearboxShown, u64)>> = Mutex::new(None);
 static DRIVE_SAVED: Mutex<Option<(u64, i32)>> = Mutex::new(None);
@@ -143,6 +146,7 @@ pub fn apply_config(cfg: &Config, initial: bool) {
         LAST_ENGAGED.store(-1, Relaxed);
         PENDING.store(0, Relaxed);
         CLUTCH.store(false, Relaxed);
+        CLUTCH_HELD.store(false, Relaxed);
     }
 }
 
@@ -199,13 +203,14 @@ pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Inst
     TRIGGERS[1].store(right_trigger.to_bits(), Relaxed);
     if !ENABLED.load(Relaxed) {
         CLUTCH.store(false, Relaxed);
+        CLUTCH_HELD.store(false, Relaxed);
         return buttons;
     }
     let keys = (KEY_UP.load(Relaxed), KEY_DOWN.load(Relaxed));
     let mut side = PAD.lock().unwrap_or_else(PoisonError::into_inner);
     // Menus (mod shop, Pay 'n' Spray, pause) use B and X themselves: holding them back there
     // turns a held B into a late fresh press, which starts the shop's hold-to-exit.
-    let menu = crate::shop::open() || !crate::drivecam::in_gameplay();
+    let menu = crate::shop::open() || !crate::drivecam::unpaused();
     let (mut out, shift, toggled) = step(
         &mut side,
         buttons,
@@ -218,8 +223,13 @@ pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Inst
 
     let in_car = in_vehicle().unwrap_or_else(driving);
     let clutch_key = KEY_CLUTCH.load(Relaxed);
-    let ours = clutch_key != 0 && MANUAL.load(Relaxed) && in_car && !menu;
-    let clutch = ours && buttons & clutch_key != 0;
+    let down = buttons & clutch_key != 0;
+    let ours = clutch_key != 0
+        && MANUAL.load(Relaxed)
+        && in_car
+        && (!menu || (down && CLUTCH_HELD.load(Relaxed)));
+    let clutch = ours && down;
+    CLUTCH_HELD.store(clutch, Relaxed);
     CLUTCH.store(clutch, Relaxed);
     if ours {
         out &= !clutch_key;
