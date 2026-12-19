@@ -17,6 +17,7 @@ mod exposure;
 mod fov;
 mod manual_gearbox;
 mod phone_focus;
+mod shop;
 mod speedometer;
 mod view_key;
 #[cfg(any(windows, test))]
@@ -170,6 +171,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     TITLE_BASE.store(base, std::sync::atomic::Ordering::Relaxed);
     let mg = manual_gearbox::install(base, install);
     let dc = drivecam::install(base, install, mod_dir);
+    shop::install(base, install);
     let exp = exposure::install(base, install);
     let pf = phone_focus::start(base).is_ok();
     let fovs = fov::install(base);

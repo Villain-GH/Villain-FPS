@@ -301,6 +301,13 @@ pub fn draw(ov: &Overlay, base: usize) {
     if !s.demo && !crate::drivecam::gameplay_view(base) {
         return;
     }
+    // Hidden in mod shops, Pay 'n' Spray and other shops; on foot means no shop has the player.
+    if !s.demo && crate::shop::open() {
+        if crate::drivecam::player_in_vehicle() == Some(false) {
+            crate::shop::clear();
+        }
+        return;
+    }
     let now = Instant::now();
     if s.last.is_none_or(|t| now.duration_since(t) >= EVERY) {
         s.last = Some(now);

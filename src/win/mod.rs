@@ -245,6 +245,7 @@ mod runtime {
         let mg = crate::manual_gearbox::install(game_base, &mut install);
         let gi_pad = unsafe { pad::try_hook_gameinput(game_base) };
         let dc = crate::drivecam::install(game_base, &mut install, mod_dir);
+        crate::shop::install(game_base, &mut install);
         let exp = crate::exposure::install(game_base, &mut install);
         let pf = crate::phone_focus::start(game_base).is_ok();
         let fovs = crate::fov::install(game_base);
