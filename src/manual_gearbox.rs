@@ -192,6 +192,9 @@ struct PadSide {
 }
 
 pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Instant) -> u32 {
+    // Every pad path (PengVIn, XInput, GameInput) comes through here, so the drivecam View
+    // long press is handled here too.
+    let buttons = crate::drivecam::filter_view(buttons, pad::VIEW, now);
     TRIGGERS[0].store(left_trigger.to_bits(), Relaxed);
     TRIGGERS[1].store(right_trigger.to_bits(), Relaxed);
     if !ENABLED.load(Relaxed) {

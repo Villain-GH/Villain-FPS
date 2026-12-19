@@ -10,9 +10,9 @@ use std::cell::Cell;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pengvin_mod::{Install, RegsEx};
 
@@ -23,6 +23,18 @@ static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static ENABLED_BY_MOD: AtomicBool = AtomicBool::new(true);
 static LAST_FOV_SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
+/// Last time `camFirstPerson::Finalize` ran, in ms since `CLOCK` started (0 = never).
+static LAST_FP_MS: AtomicU64 = AtomicU64::new(0);
+static CLOCK: OnceLock<Instant> = OnceLock::new();
+/// Set by a long View press, applied (and saved to the ini) on the next camera frame.
+static TOGGLE_PENDING: AtomicBool = AtomicBool::new(false);
+static VIEW_HOLD: Mutex<Hold> = Mutex::new(Hold::Up);
+
+/// How long View must be held in first person in a vehicle to switch drivecam on or off.
+const VIEW_LONG_PRESS: Duration = Duration::from_millis(500);
+/// A short press is replayed to the game as a View tap this long.
+const VIEW_TAP: Duration = Duration::from_millis(60);
+const FP_RECENT_MS: u64 = 250;
 
 struct Runtime {
     config: ConfigWatcher,
@@ -65,6 +77,68 @@ pub fn gameplay_view(base: usize) -> bool {
         ));
     }
     view
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hold {
+    Up,
+    /// Pressed in first person in a vehicle; held back from the game until we know tap or hold.
+    Deciding(Instant),
+    /// Long press used for the drivecam switch; the game never sees it.
+    Used,
+    /// Pressed anywhere else; goes straight to the game.
+    Passed,
+    /// Short press being replayed to the game until this time.
+    Tap(Instant),
+}
+
+/// One controller poll. Returns the next state, whether View reaches the game, and whether to
+/// switch drivecam.
+fn view_step(hold: Hold, down: bool, fp_vehicle: bool, now: Instant) -> (Hold, bool, bool) {
+    match (hold, down) {
+        (Hold::Up, true) if fp_vehicle => (Hold::Deciding(now), false, false),
+        (Hold::Up, true) | (Hold::Passed, true) => (Hold::Passed, true, false),
+        (Hold::Up | Hold::Passed | Hold::Used, false) => (Hold::Up, false, false),
+        (Hold::Deciding(t), true) if now.duration_since(t) >= VIEW_LONG_PRESS => {
+            (Hold::Used, false, true)
+        }
+        (Hold::Deciding(_), true) | (Hold::Used, true) => (hold, false, false),
+        (Hold::Deciding(_), false) => (Hold::Tap(now + VIEW_TAP), true, false),
+        (Hold::Tap(until), _) if now < until => (hold, true, false),
+        (Hold::Tap(_), _) => (Hold::Up, false, false),
+    }
+}
+
+fn clock_ms() -> u64 {
+    CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+fn first_person_in_vehicle() -> bool {
+    let last = LAST_FP_MS.load(Ordering::Relaxed);
+    ENABLED_BY_MOD.load(Ordering::Acquire)
+        && last != 0
+        && clock_ms().saturating_sub(last) <= FP_RECENT_MS
+        && player_in_vehicle() == Some(true)
+}
+
+/// Long press of View (controller Back/View) in first person in a vehicle switches between the
+/// game's own first-person camera and drivecam. Short presses still reach the game as a tap.
+pub fn filter_view(buttons: u32, view_mask: u32, now: Instant) -> u32 {
+    let mut hold = VIEW_HOLD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let down = buttons & view_mask != 0;
+    let fp_vehicle = matches!(*hold, Hold::Up) && down && first_person_in_vehicle();
+    let (next, pass, toggle) = view_step(*hold, down, fp_vehicle, now);
+    *hold = next;
+    if toggle {
+        TOGGLE_PENDING.store(true, Ordering::Release);
+    }
+    if pass {
+        buttons | view_mask
+    } else {
+        buttons & !view_mask
+    }
 }
 
 pub fn player_in_vehicle() -> Option<bool> {
@@ -171,6 +245,7 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
         return;
     }
     crate::exposure::note_first_person();
+    LAST_FP_MS.store(clock_ms(), Ordering::Relaxed);
     let Some(rt_lock) = RUNTIME.get() else {
         return;
     };
@@ -183,6 +258,18 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
         crate::log(&format!(
             "fp-drivecam: reloaded {}",
             rt.config.path().display()
+        ));
+    }
+    if TOGGLE_PENDING.swap(false, Ordering::AcqRel) {
+        let active = !rt.config.current.drivecam_active;
+        let saved = rt.config.persist_drivecam_active(active);
+        crate::log(&format!(
+            "fp-drivecam: View long press -> {} (saved to ini: {saved})",
+            if active {
+                "drivecam (2/2)"
+            } else {
+                "game first person (1/2)"
+            }
         ));
     }
     let cfg = rt.config.current;
@@ -411,4 +498,47 @@ pub fn install(base: usize, inst: &mut Install, dir: PathBuf) -> bool {
         ));
     }
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_press_replays_a_tap() {
+        let t = Instant::now();
+        let (h, pass, toggle) = view_step(Hold::Up, true, true, t);
+        assert!(!pass && !toggle);
+        let (h, pass, _) = view_step(h, false, false, t + Duration::from_millis(100));
+        assert!(pass);
+        let (h, pass, _) = view_step(h, false, false, t + Duration::from_millis(130));
+        assert!(pass);
+        let (h, pass, _) = view_step(h, false, false, t + Duration::from_millis(200));
+        assert!(!pass);
+        assert_eq!(h, Hold::Up);
+    }
+
+    #[test]
+    fn long_press_toggles_once_and_never_reaches_the_game() {
+        let t = Instant::now();
+        let (mut h, _, _) = view_step(Hold::Up, true, true, t);
+        let mut toggles = 0;
+        for ms in (50..1500).step_by(50) {
+            let (n, pass, toggle) = view_step(h, true, false, t + Duration::from_millis(ms));
+            assert!(!pass);
+            toggles += u32::from(toggle);
+            h = n;
+        }
+        let (h, pass, _) = view_step(h, false, false, t + Duration::from_millis(1600));
+        assert!(!pass && toggles == 1 && h == Hold::Up);
+    }
+
+    #[test]
+    fn outside_a_vehicle_view_passes_straight_through() {
+        let t = Instant::now();
+        let (h, pass, _) = view_step(Hold::Up, true, false, t);
+        assert!(pass);
+        let (_, pass, toggle) = view_step(h, true, false, t + Duration::from_secs(2));
+        assert!(pass && !toggle);
+    }
 }
