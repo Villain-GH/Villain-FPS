@@ -158,6 +158,13 @@ pub fn filter_view(buttons: u32, view_mask: u32, now: Instant) -> u32 {
     }
 }
 
+/// True while the gameplay camera has the view and the game is unpaused (no logging). Without
+/// the drivecam hook there is no way to tell, so this answers true.
+pub fn in_gameplay() -> bool {
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    base == 0 || unsafe { game::gameplay_view(base) }.0
+}
+
 pub fn player_in_vehicle() -> Option<bool> {
     let base = TITLE_BASE.load(Ordering::Acquire);
     (base != 0).then(|| unsafe { game::active_vehicle(base, false) }.is_some())

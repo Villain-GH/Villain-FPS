@@ -203,11 +203,14 @@ pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Inst
     }
     let keys = (KEY_UP.load(Relaxed), KEY_DOWN.load(Relaxed));
     let mut side = PAD.lock().unwrap_or_else(PoisonError::into_inner);
+    // Menus (mod shop, Pay 'n' Spray, pause) use B and X themselves: holding them back there
+    // turns a held B into a late fresh press, which starts the shop's hold-to-exit.
+    let menu = crate::shop::open() || !crate::drivecam::in_gameplay();
     let (mut out, shift, toggled) = step(
         &mut side,
         buttons,
         now,
-        driving(),
+        driving() && !menu,
         MANUAL.load(Relaxed),
         keys,
     );
@@ -215,7 +218,7 @@ pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Inst
 
     let in_car = in_vehicle().unwrap_or_else(driving);
     let clutch_key = KEY_CLUTCH.load(Relaxed);
-    let ours = clutch_key != 0 && MANUAL.load(Relaxed) && in_car;
+    let ours = clutch_key != 0 && MANUAL.load(Relaxed) && in_car && !menu;
     let clutch = ours && buttons & clutch_key != 0;
     CLUTCH.store(clutch, Relaxed);
     if ours {
