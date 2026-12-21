@@ -219,7 +219,7 @@ fn rpm_scale(redline: u32) -> Scale {
 }
 
 /// Cycles speedometer layout in-game (`dial -> forza -> nfs -> man6 -> gear -> off`)
-/// and persists the choice to `villain_fps.ini`.
+/// and persists the choice to `villain_fpv.ini`.
 pub fn cycle_layout() {
     let cfg = crate::config::update_live(
         |c| {

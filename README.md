@@ -5,9 +5,9 @@
 <h3 align="center">First person, a 5-layout speedometer with a live settings & colour overlay, proper gated manual shifting, and a living driving camera.<br>One drop-in file, native on Windows and Linux.</h3>
 
 <p align="center">
-  <a href="https://github.com/Villain-GH/Villain-FPS/releases/latest"><img src="https://img.shields.io/github/v/release/Villain-GH/Villain-FPS?style=for-the-badge&label=stable&color=b91c1c" alt="Latest stable release"></a>
-  <a href="https://github.com/Villain-GH/Villain-FPS/releases"><img src="https://img.shields.io/github/downloads/Villain-GH/Villain-FPS/total?style=for-the-badge&label=downloads&color=2f855a" alt="Downloads"></a>
-  <a href="https://github.com/Villain-GH/Villain-FPS/stargazers"><img src="https://img.shields.io/github/stars/Villain-GH/Villain-FPS?style=for-the-badge&color=ffd678" alt="Stars"></a>
+  <a href="https://github.com/Villain-GH/Villain-FPV/releases/latest"><img src="https://img.shields.io/github/v/release/Villain-GH/Villain-FPV?style=for-the-badge&label=stable&color=b91c1c" alt="Latest stable release"></a>
+  <a href="https://github.com/Villain-GH/Villain-FPV/releases"><img src="https://img.shields.io/github/downloads/Villain-GH/Villain-FPV/total?style=for-the-badge&label=downloads&color=2f855a" alt="Downloads"></a>
+  <a href="https://github.com/Villain-GH/Villain-FPV/stargazers"><img src="https://img.shields.io/github/stars/Villain-GH/Villain-FPV?style=for-the-badge&color=ffd678" alt="Stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-8a5cff?style=for-the-badge" alt="License: GPL-3.0-or-later"></a>
   <br>
   <img src="https://img.shields.io/badge/game-1.0.2.1-1f1f2e?style=for-the-badge" alt="Game version 1.0.2.1">
@@ -22,7 +22,7 @@
   <a href="#controls">Controls</a> ·
   <a href="#settings">Settings</a> ·
   <a href="#troubleshooting">Troubleshooting</a> ·
-  <a href="https://github.com/Villain-GH/Villain-FPS/issues">Report a bug</a> ·
+  <a href="https://github.com/Villain-GH/Villain-FPV/issues">Report a bug</a> ·
   <a href="https://github.com/Villain-GH/Villain-Wear">Villain Wear</a>
 </b></p>
 
@@ -32,22 +32,26 @@
 
 ---
 
-**Villain-FPV** (formerly Villain-FPS; keeps the same `villain_fps.dll` / `villain_fps.so` / `villain_fps.ini` drop-in names so existing installs update cleanly) adds a first-person view on foot and in vehicles, a 5-layout speedometer with a live in-game settings & colour selector overlay, proper gated manual shifting (ported from `0xAuro/NativeTransmission`), the `fp-drivecam` head and per-vehicle seat dynamics, first-person exposure compensation, and a separate field of view for each of the four gameplay cameras. Everything can be tuned live in-game (`F6` or `Hold D-Pad Down + RB`) or in plain `.ini` files that reload live while you play. It runs natively on both systems:
+**Villain-FPV** adds a first-person view on foot and in vehicles, a 5-layout speedometer with a live in-game settings & colour selector overlay, proper gated manual shifting (ported from `0xAuro/NativeTransmission`), the `fp-drivecam` head and per-vehicle seat dynamics, first-person exposure compensation, and a separate field of view for each of the four gameplay cameras. Everything can be tuned live in-game (`F6` or `Hold D-Pad Down + RB`) or in plain `.ini` files that reload live while you play. It runs natively on both systems:
 
-- **Windows:** one drop-in plugin, **`villain_fps.dll`**, for VODKA, Tequila, LARP, GIMZZY and Jaxe. It loads from the launcher's `mods\` folder; no `.exe` is replaced.
-- **Linux:** a native PengVIn mod, **`villain_fps.so`**, dropped into the PengVIn `mods/` folder.
+- **Windows:** one drop-in plugin, **`villain_fpv.dll`**, for VODKA, Tequila, LARP, GIMZZY and Jaxe. It loads from the launcher's `mods\` folder; no `.exe` is replaced.
+- **Linux:** a native PengVIn mod, **`villain_fpv.so`**, dropped into the PengVIn `mods/` folder.
 
-**Download** the **[latest release](https://github.com/Villain-GH/Villain-FPS/releases/latest)**.
+**Download** the **[latest release](https://github.com/Villain-GH/Villain-FPV/releases/latest)**.
 
 | System | File |
 |---|---|
-| Windows | `Villain-FPS-v<version>-VODKA-LARP-plugin-windows-x64.zip` (or the bare `villain_fps.dll`) |
-| Linux (PengVIn) | `Villain-FPS-v<version>-PengVIn-linux-x64.tar.gz` (or the bare `villain_fps.so`) |
+| Windows | `Villain-FPV-v<version>-VODKA-LARP-plugin-windows-x64.zip` (or the bare `villain_fpv.dll`) |
+| Linux (PengVIn) | `Villain-FPV-v<version>-PengVIn-linux-x64.tar.gz` (or the bare `villain_fpv.so`) |
 
 **Author:** Villain ([Villain-GH](https://github.com/Villain-GH))
 **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 
 ## See it in action
+
+<p align="center">
+  <img src="docs/fov-slider.gif" alt="Live in-game F6 overlay sweeping 1P Vehicle FOV from 60 to 130 degrees" width="100%">
+</p>
 
 ![First-person driving with the speedometer dial](docs/first-person.jpg)
 
@@ -87,20 +91,24 @@
 ## Quick install
 
 ### Windows (VODKA / Tequila / LARP / GIMZZY / Jaxe)
-1. Extract the zip and copy **`villain_fps.dll`** into your launcher's **`mods\`** folder (beside `vodka.exe`, `tequila.exe` or `larp.exe`, or **Mods -> Open folder** in the VODKA launcher). Do **not** replace your launcher's `.exe`.
+1. Extract the zip and copy **`villain_fpv.dll`** into your launcher's **`mods\`** folder (beside `vodka.exe`, `tequila.exe` or `larp.exe`, or **Mods -> Open folder** in the VODKA launcher). Do **not** replace your launcher's `.exe`.
 2. **Turn off your launcher's own first-person setting** (VODKA: **Settings -> Effects & Camera -> First-person view**, or `F7` in game). Left on, it forces first person and you can't switch back through the Camera Menu.
-3. Start the game. On the first run `villain_fps.ini`, `fp-drivecam.ini` and `villain_fps.log` appear in `mods\`.
+3. Start the game. On the first run `villain_fpv.ini`, `fp-drivecam.ini` and `villain_fpv.log` appear in `mods\`.
 
-Running VODKA or LARP under Proton on Linux? The same `villain_fps.dll` works there.
+Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works there.
 
 ### Linux (PengVIn)
 1. Close the title.
-2. Extract the archive and copy **`villain_fps.so`** into your PengVIn **`mods/`** folder (`<pengvin>/mods/`, or the path set in `title.mods` in `config.toml`).
-3. Start the title. PengVIn loads the mod, and `villain_fps.ini` and `fp-drivecam.ini` appear beside it on the first run.
+2. Extract the archive and copy **`villain_fpv.so`** into your PengVIn **`mods/`** folder (`<pengvin>/mods/`, or the path set in `title.mods` in `config.toml`).
+3. Start the title. PengVIn loads the mod, and `villain_fpv.ini` and `fp-drivecam.ini` appear beside it on the first run.
 
-**Updating:** replace the `.dll` / `.so`. Your `.ini` files are kept and existing `B` up / `X` down shift defaults stay intact.
+**Updating:** replace the `.dll` / `.so` (delete any old `villain_fps.dll` / `villain_fps.so` from earlier releases). Existing `villain_fps.ini` files are migrated automatically to `villain_fpv.ini`, and `B` up / `X` down shift defaults stay intact.
 
 ## Controls
+
+<p align="center">
+  <img src="docs/controls.png" alt="Villain-FPV Controls Reference" width="100%">
+</p>
 
 | Action | Gamepad (default) | Keyboard (default) |
 | --- | --- | --- |
@@ -116,12 +124,12 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fps.dll` works th
 | First Person | `View` / Camera Menu | `V` |
 | DriveCam On / Off (1P in car) | Hold `View` (0.5s) | Hold `V` (0.5s) |
 
-All bindings can be customised live in the overlay (click/Enter/A -> press key, `Esc` unbinds to `off`; LMB disallowed) or in `villain_fps.ini` (`manual_up`, `manual_down`, `manual_clutch`, `manual_hands_off`, `manual_hud_cycle`, `manual_key_*`, `menu_key`, `menu_button`, `repair_key`, `repair_button`).
+All bindings can be customised live in the overlay (click/Enter/A -> press key, `Esc` unbinds to `off`; LMB disallowed) or in `villain_fpv.ini` (`manual_up`, `manual_down`, `manual_clutch`, `manual_hands_off`, `manual_hud_cycle`, `manual_key_*`, `menu_key`, `menu_button`, `repair_key`, `repair_button`).
 
 ## Settings
 Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or edit the two `.ini` files directly (reloaded live every second):
 
-- **`villain_fps.ini`:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay keys (`menu_key`, `menu_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
+- **`villain_fpv.ini`:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay keys (`menu_key`, `menu_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
 - **`fp-drivecam.ini`:** every drivecam setting, including the per-class eye offsets (`car_eye_up_m`, `car_eye_fwd_m` and the bike, quad, boat and aircraft pairs).
 
 On PengVIn the four FOV rows start at `default`, so PengVIn's own Pause Menu FOV sliders keep working until you set a number.
@@ -138,19 +146,19 @@ On PengVIn the four FOV rows start at `default`, so PengVIn's own Pause Menu FOV
 ## Troubleshooting
 - **Stuck in first person, or the Camera Menu won't leave it:** turn off your launcher's own first-person setting (see Quick install), or set `first_person = false` to keep only the launcher's.
 - **Windows Defender or SmartScreen blocks the DLL:** a few scanners flag game hooks as suspicious. Add your `mods\` folder to the Windows Security exclusions, and before extracting right-click the zip, choose **Properties** and tick **Unblock**. You can check every file against `SHA256SUMS.txt` on the release.
-- **Something doesn't work:** post your log with the bug report: `villain_fps.log` in `mods\` on Windows, or the mod's log in the PengVIn Launcher on Linux. Lines start with the part they come from, such as `transmission:`, `overlay:`, `fp-drivecam:` or `speedometer:`.
-- **Linux:** close the title before replacing `villain_fps.so`; copying over it while the game runs can crash it.
+- **Something doesn't work:** post your log with the bug report: `villain_fpv.log` in `mods\` on Windows, or the mod's log in the PengVIn Launcher on Linux. Lines start with the part they come from, such as `transmission:`, `overlay:`, `fp-drivecam:` or `speedometer:`.
+- **Linux:** close the title before replacing `villain_fpv.so`; copying over it while the game runs can crash it.
 
 ## Building from source
 ```bash
 # Linux (PengVIn native .so)
 cargo build --release
-cp target/release/libvillain_fps.so target/release/villain_fps.so
+cp target/release/libvillain_fpv.so target/release/villain_fpv.so
 
 # Windows (drop-in .dll, cross-compiled on Linux with mingw-w64)
 rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
-# output: target/x86_64-pc-windows-gnu/release/villain_fps.dll
+# output: target/x86_64-pc-windows-gnu/release/villain_fpv.dll
 ```
 
 Every release is built by GitHub Actions from its tag; `SHA256SUMS.txt` on the release lists the checksums.

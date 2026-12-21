@@ -1,4 +1,4 @@
-//! Windows drop-in DLL host for Villain-FPS (`villain_fps.dll` in VODKA/LARP/GIMZZY `mods/`).
+//! Windows drop-in DLL host for Villain-FPV (`villain_fpv.dll` in VODKA/LARP/GIMZZY `mods/`).
 //!
 //! Loads via `LoadLibraryW` from the launcher's `mods/` folder without replacing `vodka.exe` or
 //! `larp.exe`. Provides the same `pengvin_mod::Host` / `Install` surface to `manual_gearbox`,
@@ -44,7 +44,7 @@ mod runtime {
     const GAME_CHECK_BYTES: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
 
     fn init_log(dir: &Path) {
-        let path = dir.join("villain_fps.log");
+        let path = dir.join("villain_fpv.log");
         if let Ok(f) = OpenOptions::new()
             .create(true)
             .write(true)
@@ -199,7 +199,7 @@ mod runtime {
         let early_host = unsafe { Host::new(0, 0, 0, 0, host_read, host_log, host_show) };
         let _ = crate::HOST.set(early_host);
 
-        let ini_path = mod_dir.join("villain_fps.ini");
+        let ini_path = mod_dir.join("villain_fpv.ini");
         let mut watcher = IniWatcher::new(ini_path.clone());
         crate::apply_all(&watcher.current, true);
 
@@ -231,11 +231,11 @@ mod runtime {
         }
         if game_base == 0 {
             crate::log(
-                "villain-fps: game_scarlett_master.exe 1.0.2.1 not found within 60s; hooks inactive",
+                "villain-fpv: game_scarlett_master.exe 1.0.2.1 not found within 60s; hooks inactive",
             );
             return;
         }
-        crate::log(&format!("villain-fps: game found at {game_base:#x}"));
+        crate::log(&format!("villain-fpv: game found at {game_base:#x}"));
         d3d12_overlay::set_game_base(game_base);
 
         let mut install = unsafe { Install::with_ex(null_mut(), stage_noop, hook::stage_ex) };
@@ -253,7 +253,7 @@ mod runtime {
             ini_path.display()
         ));
 
-        // Live-reload villain_fps.ini every second (and hook GameInput pad once a controller connects).
+        // Live-reload villain_fpv.ini every second (and hook GameInput pad once a controller connects).
         loop {
             unsafe { ffi::Sleep(1000) };
             unsafe { pad::try_hook_gameinput(game_base) };

@@ -1,7 +1,7 @@
 //! Gated manual transmission for GTA VI (build 1.0.2.1), ported from
 //! 0xAuro/NativeTransmission (v0.2.1, GPL-3.0-or-later) building on
 //! MonolithBI/Eq-Transmission-control and jackonick/Manual-6 (`b81bb19`),
-//! adapted to Villain-FPS's cross-platform PengVIn (.so) and Windows (.dll) host.
+//! adapted to Villain-FPV's cross-platform PengVIn (.so) and Windows (.dll) host.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};

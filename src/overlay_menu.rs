@@ -2361,7 +2361,7 @@ pub fn draw(ov: &Overlay, _base: usize) {
     // Refresh auto-lapsing input block on PengVIn so no keys/mouse/pad leak to the game.
     crate::platform_input::keep_overlay_blocked();
 
-    // Debounced auto-save to villain_fps.ini 400ms after last edit.
+    // Debounced auto-save to villain_fpv.ini 400ms after last edit.
     let save_due = {
         let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
         if st.dirty

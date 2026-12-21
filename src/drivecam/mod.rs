@@ -69,7 +69,7 @@ pub fn fov_scale_active() -> bool {
 }
 
 /// See `game::gameplay_view`; `base` is the mapped title image.
-/// Logs each change so a missed or wrong hide shows up in villain-fps.log.
+/// Logs each change so a missed or wrong hide shows up in villain_fpv.log.
 pub fn gameplay_view(base: usize) -> bool {
     static LAST: AtomicU32 = AtomicU32::new(2);
     if base == 0 {

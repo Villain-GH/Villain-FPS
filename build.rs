@@ -16,8 +16,8 @@ fn main() {
     let patch = parts.next().unwrap_or(0);
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let rc_path = out_dir.join("villain_fps.rc");
-    let obj_path = out_dir.join("villain_fps_res.o");
+    let rc_path = out_dir.join("villain_fpv.rc");
+    let obj_path = out_dir.join("villain_fpv_res.o");
 
     let rc = format!(
         r#"1 VERSIONINFO
@@ -34,12 +34,12 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Villain-GH"
-            VALUE "FileDescription", "Villain-FPS Gameplay and Camera Plugin"
+            VALUE "FileDescription", "Villain-FPV Gameplay and Camera Plugin"
             VALUE "FileVersion", "{major}.{minor}.{patch}.0"
-            VALUE "InternalName", "villain_fps.dll"
+            VALUE "InternalName", "villain_fpv.dll"
             VALUE "LegalCopyright", "Copyright (c) 2026 Villain-GH (GPL-3.0-or-later)"
-            VALUE "OriginalFilename", "villain_fps.dll"
-            VALUE "ProductName", "Villain-FPS"
+            VALUE "OriginalFilename", "villain_fpv.dll"
+            VALUE "ProductName", "Villain-FPV"
             VALUE "ProductVersion", "{major}.{minor}.{patch}.0"
         END
     END
@@ -51,7 +51,7 @@ END
 "#
     );
 
-    fs::write(&rc_path, rc).expect("write villain_fps.rc");
+    fs::write(&rc_path, rc).expect("write villain_fpv.rc");
 
     // Resource compiler: `WINDRES` when set, else the mingw-w64 cross one. Without it the DLL
     // builds fine, only without version details in its properties.

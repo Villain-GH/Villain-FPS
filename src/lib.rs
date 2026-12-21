@@ -1,13 +1,13 @@
-//! Villain-FPS: Drop-in PengVIn native mod (`villain_fps.so`).
+//! Villain-FPV: Drop-in PengVIn native mod (`villain_fpv.so`).
 //!
 //! Combines:
 //! - Speedometer (round dial with RPM/speed scale, gear, MAN/AUTO, curved NOS & Fuel/Charge bars,
 //!   or compact `man6` box layout)
-//! - Manual 6 gearbox with clutch (jackonick/Manual-6, `b81bb19`)
+//! - Gated Manual Shifting (ported from 0xAuro/NativeTransmission v0.2.1)
 //! - First-person driving camera dynamics (Stygia/fp-drivecam v0.5.3 + eye offsets, `07d6ad1`)
-//! - 4-camera Gameplay FOV override (`villain_fps.ini`, live-reloaded every second)
+//! - 4-camera Gameplay FOV override (`villain_fpv.ini`, live-reloaded every second)
 //!
-//! Drop `villain_fps.so` into PengVIn's `mods/` folder. `villain_fps.ini` and `fp-drivecam.ini`
+//! Drop `villain_fpv.so` into PengVIn's `mods/` folder. `villain_fpv.ini` and `fp-drivecam.ini`
 //! are created automatically beside it on first launch.
 
 mod config;
@@ -227,7 +227,7 @@ extern "C" fn on_reload() {
     {
         apply_all(&watcher.current, false);
         log(&format!(
-            "villain-fps: reloaded {}",
+            "villain-fpv: reloaded {}",
             watcher.path().display()
         ));
     }
@@ -316,7 +316,7 @@ static PENGVIN_MOD_META: [u8; MOD_META.len()] = bytes_of(MOD_META);
 const MOD_META: &str = concat!(
     r#"{"name":"Villain-FPV","author":"Villain-GH","version":""#,
     env!("CARGO_PKG_VERSION"), // concat! takes literals only, so not VERSION
-    r#"","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.3 + per-class seats), 5-layout speedometer with live overlay/color selector, gated manual shifting (NativeTransmission v0.2.1), 4-camera FOV, exposure ramp, and phone focus fix."}"#
+    r#"","repo":"Villain-GH/Villain-FPV","description":"First-person driving camera (fp-drivecam v0.5.3 + per-class seats), 5-layout speedometer with live overlay/color selector, gated manual shifting (NativeTransmission v0.2.1), 4-camera FOV, exposure ramp, and phone focus fix."}"#
 );
 
 #[cfg(unix)]
@@ -348,7 +348,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let _ = HOST.set(session.host);
     let _ = SESSION.set(SyncSession(*session));
     let ini = if ini_path.is_null() {
-        PathBuf::from("villain_fps.ini")
+        PathBuf::from("villain_fpv.ini")
     } else {
         let s = unsafe { CStr::from_ptr(ini_path) }.to_string_lossy();
         PathBuf::from(s.into_owned())

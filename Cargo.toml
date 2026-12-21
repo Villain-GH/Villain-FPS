@@ -1,12 +1,12 @@
 [package]
-name = "villain-fps"
+name = "villain-fpv"
 version = "1.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Villain-FPV: First-person, 5-layout Speedometer + live overlay/color selector, Gated Manual Shifting (NativeTransmission v0.2.1), fp-drivecam v0.5.3 + per-vehicle seats, exposure ramp, and 4-camera Gameplay FOV for PengVIn (.so) and Windows VODKA/LARP (.dll)"
 
 [lib]
-name = "villain_fps"
+name = "villain_fpv"
 crate-type = ["cdylib"]
 
 [dependencies]

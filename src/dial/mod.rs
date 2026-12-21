@@ -1022,9 +1022,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes docs preview images as raw RGBA when VILLAIN_FPS_DOCS_OUT is set"]
+    #[ignore = "writes docs preview images as raw RGBA when VILLAIN_FPV_DOCS_OUT is set"]
     fn render_docs_previews() {
-        let Ok(dir) = std::env::var("VILLAIN_FPS_DOCS_OUT") else {
+        let Ok(dir) = std::env::var("VILLAIN_FPV_DOCS_OUT") else {
             return;
         };
         let cases: [(&str, Style, Dial); 4] = [

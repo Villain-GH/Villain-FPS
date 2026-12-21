@@ -1,4 +1,4 @@
-//! 4-camera gameplay FOV override for PengVIn (`villain_fps.ini`).
+//! 4-camera gameplay FOV override for PengVIn (`villain_fpv.ini`).
 //!
 //! Chains whatever pointer is currently in the 3 gameplay camera finalize vtable slots
 //! (so it coexists cleanly with PengVIn's built-in `gameplay_fov` Pause Menu hook).
@@ -481,7 +481,7 @@ mod context {
             return;
         }
         let _ = std::thread::Builder::new()
-            .name("villain-fps-fov".into())
+            .name("villain-fpv-fov".into())
             .spawn(move || {
                 loop {
                     std::thread::sleep(POLL);

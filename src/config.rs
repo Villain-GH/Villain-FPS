@@ -1,4 +1,4 @@
-//! Live-reloading `villain_fps.ini` configuration for Villain-FPS (PengVIn + Windows).
+//! Live-reloading `villain_fpv.ini` configuration for Villain-FPV (PengVIn + Windows).
 
 use std::collections::HashMap;
 use std::fs;
@@ -295,7 +295,7 @@ pub struct Config {
     pub hdr_paper_white_nits: f32,
     pub dial_colors: DialColors,
 
-    // NativeTransmission gearbox (defaults keep Villain-FPS / Manual-6 B up, X down)
+    // NativeTransmission gearbox (defaults keep Villain-FPV / Manual-6 B up, X down)
     pub manual_enabled: bool,
     pub manual_start_on: bool,
     pub manual_input: InputMode,
@@ -1142,7 +1142,7 @@ pub fn snapshot() -> Config {
 }
 
 /// Applies an in-memory edit from the overlay menu or Cycle HUD immediately, optionally saving
-/// to `villain_fps.ini`.
+/// to `villain_fpv.ini`.
 pub fn update_live(mutator: impl FnOnce(&mut Config), persist: bool) -> Config {
     let (cfg, path) = {
         let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1187,7 +1187,16 @@ pub struct IniWatcher {
 impl IniWatcher {
     pub fn new(path: PathBuf) -> Self {
         if !path.exists() {
-            let _ = fs::write(&path, Config::default_ini());
+            let migrated = path
+                .parent()
+                .map(|dir| dir.join("villain_fps.ini"))
+                .filter(|legacy| legacy != &path && legacy.exists())
+                .and_then(|legacy| fs::read_to_string(legacy).ok());
+            if let Some(old) = migrated {
+                let _ = fs::write(&path, old);
+            } else {
+                let _ = fs::write(&path, Config::default_ini());
+            }
         }
         let mut w = Self {
             path: path.clone(),

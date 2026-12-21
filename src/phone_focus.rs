@@ -50,7 +50,7 @@ pub fn start(base: usize) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(1));
     };
     std::thread::Builder::new()
-        .name("villain-fps-phone-focus".into())
+        .name("villain-fpv-phone-focus".into())
         .spawn(watch)
         .map(|_| ())
         .map_err(|e| {

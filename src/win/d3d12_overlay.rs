@@ -859,7 +859,7 @@ unsafe fn compile_shaders() -> Result<ShaderSet, RenderError> {
             compile(
                 HLSL.as_ptr().cast(),
                 HLSL.len(),
-                c"villain-fps.hlsl".as_ptr().cast(),
+                c"villain-fpv.hlsl".as_ptr().cast(),
                 null(),
                 null_mut(),
                 entry.as_ptr().cast(),
@@ -1956,7 +1956,7 @@ fn first_for(table: &'static Table, vt: usize, kind: usize) -> usize {
                 let was = e.orig[kind].swap(o, AcqRel);
                 if was != o {
                     crate::log(&format!(
-                        "villain-fps: overlay: slot {kind} (vtable {vt:#x}): {was:#x} calls back into us; chaining past it to {o:#x}"
+                        "villain-fpv: overlay: slot {kind} (vtable {vt:#x}): {was:#x} calls back into us; chaining past it to {o:#x}"
                     ));
                 }
                 return o;
@@ -2137,7 +2137,7 @@ unsafe fn after_create(hr: HRESULT, device: *mut c_void, pp: *mut *mut c_void) {
     }
     register_swapchain(sc as usize, device as usize);
     crate::log(&format!(
-        "villain-fps: overlay: swapchain {:#x} created on queue {:#x}; hooked, now primary",
+        "villain-fpv: overlay: swapchain {:#x} created on queue {:#x}; hooked, now primary",
         sc as usize, device as usize
     ));
 }
@@ -2298,7 +2298,7 @@ unsafe fn on_present(sc: *mut c_void) {
     let Some(queue_addr) = queue_of_swapchain(sc_addr) else {
         if !LOGGED_UNREGISTERED.swap(true, Relaxed) {
             crate::log(&format!(
-                "villain-fps: overlay: present on swapchain {sc_addr:#x} that was not created through our hooks; no queue known, nothing drawn on it"
+                "villain-fpv: overlay: present on swapchain {sc_addr:#x} that was not created through our hooks; no queue known, nothing drawn on it"
             ));
         }
         return;
@@ -2310,7 +2310,7 @@ unsafe fn on_present(sc: *mut c_void) {
         PRIMARY_SC.store(sc_addr, Release);
         PRIMARY_IDLE.store(0, Relaxed);
         crate::log(&format!(
-            "villain-fps: overlay: primary swapchain {primary:#x} stopped presenting; drawing on {sc_addr:#x}"
+            "villain-fpv: overlay: primary swapchain {primary:#x} stopped presenting; drawing on {sc_addr:#x}"
         ));
     } else {
         return;
@@ -2331,19 +2331,19 @@ unsafe fn on_present(sc: *mut c_void) {
             STRIKES.store(0, Relaxed);
             if !LOGGED_FIRST_DRAW.swap(true, Relaxed) {
                 crate::log(&format!(
-                    "villain-fps: overlay: rendering on swapchain {sc_addr:#x}"
+                    "villain-fpv: overlay: rendering on swapchain {sc_addr:#x}"
                 ));
             }
         }
         Err(e) => {
             let n = STRIKES.fetch_add(1, Relaxed) + 1;
             crate::log(&format!(
-                "villain-fps: d3d12 overlay error ({n}/{MAX_STRIKES}): {e:?}"
+                "villain-fpv: d3d12 overlay error ({n}/{MAX_STRIKES}): {e:?}"
             ));
             if e.is_fatal() || n >= MAX_STRIKES {
                 DISABLED.store(true, Release);
                 unsafe { st.release_gpu() };
-                crate::log("villain-fps: d3d12 overlay disabled after errors");
+                crate::log("villain-fpv: d3d12 overlay disabled after errors");
             }
         }
     }
@@ -2536,7 +2536,7 @@ unsafe fn repair_table(
             if chained {
                 if !LOGGED_CHAINED.swap(true, Relaxed) {
                     crate::log(&format!(
-                        "villain-fps: overlay: {what} slot {kind} now {cur:#x}, but calls still reach our hooks (chained); left as is"
+                        "villain-fpv: overlay: {what} slot {kind} now {cur:#x}, but calls still reach our hooks (chained); left as is"
                     ));
                 }
                 continue;
@@ -2551,7 +2551,7 @@ unsafe fn repair_table(
             }
             let ok = unsafe { write_word(addr, our) };
             crate::log(&format!(
-                "villain-fps: overlay: {what} slot {kind} (vtable {vt:#x}) was replaced by {cur:#x}; re-hooked={ok}, chaining to it ({}/{MAX_REHOOKS})",
+                "villain-fpv: overlay: {what} slot {kind} (vtable {vt:#x}) was replaced by {cur:#x}; re-hooked={ok}, chaining to it ({}/{MAX_REHOOKS})",
                 n + 1
             ));
         }
@@ -2566,7 +2566,7 @@ pub unsafe fn maintain() {
     let ticks = MAINTAIN_TICKS.fetch_add(1, Relaxed) + 1;
     if ticks == 20 && PRIMARY_SC.load(Acquire) == 0 && !LOGGED_NO_SWAPCHAIN.swap(true, Relaxed) {
         crate::log(
-            "villain-fps: overlay: no swapchain seen 20 s after install (game or another mod created it outside our factory hooks)",
+            "villain-fpv: overlay: no swapchain seen 20 s after install (game or another mod created it outside our factory hooks)",
         );
     }
     let Some(_lock) = try_lock(&HOOK_LOCK) else {
@@ -2672,7 +2672,7 @@ pub unsafe fn install(host_base: usize, game_base: usize) -> bool {
 
     let ok = iat1.is_some() || iat2.is_some() || probe_hooked;
     crate::log(&format!(
-        "villain-fps: d3d12 overlay install={ok} (iat1={}, iat2={}, probe={probe_hooked})",
+        "villain-fpv: d3d12 overlay install={ok} (iat1={}, iat2={}, probe={probe_hooked})",
         iat1.is_some(),
         iat2.is_some()
     ));
