@@ -26,6 +26,10 @@
   <a href="https://github.com/Villain-GH/Villain-Wear">Villain Wear</a>
 </b></p>
 
+<p align="center">
+  <img src="docs/speedometers.gif" alt="Villain-FPV speedometer layouts: Classic (dial), Forza (forza), Need for Speed (nfs), Manual 6 (man6), Gear Badge (gear), and Custom Colors" width="440">
+</p>
+
 ---
 
 **Villain-FPV** (formerly Villain-FPS; keeps the same `villain_fps.dll` / `villain_fps.so` / `villain_fps.ini` drop-in names so existing installs update cleanly) adds a first-person view on foot and in vehicles, a 5-layout speedometer with a live in-game settings & colour selector overlay, proper gated manual shifting (ported from `0xAuro/NativeTransmission`), the `fp-drivecam` head and per-vehicle seat dynamics, first-person exposure compensation, and a separate field of view for each of the four gameplay cameras. Everything can be tuned live in-game (`F6` or `Hold D-Pad Down + RB`) or in plain `.ini` files that reload live while you play. It runs natively on both systems:
@@ -46,10 +50,6 @@
 ## See it in action
 
 ![First-person driving with the speedometer dial](docs/first-person.jpg)
-
-| Classic (`dial`, default) | Forza (`forza`) | Need for Speed (`nfs`) | Custom colour zones (`dial_color_*`) |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/speedometer-dial.png" alt="Classic dial" width="210"> | <img src="docs/speedometer-forza.png" alt="Forza dial" width="210"> | <img src="docs/speedometer-nfs.png" alt="Need for Speed dial" width="210"> | <img src="docs/speedometer-custom.png" alt="Custom colour zones example" width="210"> |
 
 ## What you can do
 
