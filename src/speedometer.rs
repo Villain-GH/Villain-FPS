@@ -12,7 +12,7 @@ use crate::config::{Config, SpeedoLayout, SpeedoUnits};
 use crate::dial::{
     self, Colors as DialColors, Dial, Kind as GaugeKind, Level as GaugeLevel, Style as DialStyle,
 };
-use crate::manual_gearbox::{self, GearboxShown};
+use crate::manual_gearbox::{self, GEAR_PARK, GEAR_REVERSE, GearboxShown};
 
 const ABOARD: usize = 0x856_87f7;
 const SPEED: usize = 0x9e2_a960;
@@ -48,14 +48,15 @@ struct Reading {
 }
 
 const DEMO: Reading = Reading {
-    speed: 25.5,
-    forward: Some(25.5),
+    speed: 42.5,
+    forward: Some(42.5),
     gearbox: Some(GearboxShown {
         gear: 3,
         manual: true,
-        rpm: 3400,
+        rpm: 7100,
         redline_rpm: 7000,
         refused: false,
+        stalled: false,
     }),
     reversing: false,
     nos: Some(0.64),
@@ -217,9 +218,26 @@ fn rpm_scale(redline: u32) -> Scale {
     }
 }
 
+/// Cycles speedometer layout in-game (`dial -> forza -> nfs -> man6 -> gear -> off`)
+/// and persists the choice to `villain_fps.ini`.
+pub fn cycle_layout() {
+    let cfg = crate::config::update_live(
+        |c| {
+            c.speedometer_layout = c.speedometer_layout.next_cycle();
+        },
+        true,
+    );
+    crate::log(&format!(
+        "speedometer: cycled layout -> {}",
+        cfg.speedometer_layout.as_ini()
+    ));
+}
+
 fn gear_text(r: &Reading) -> String {
     match r.gearbox {
-        Some(g) if g.gear == 0 => "R".to_owned(),
+        Some(g) if g.gear == GEAR_PARK => "P".to_owned(),
+        Some(g) if g.gear == GEAR_REVERSE => "R".to_owned(),
+        Some(g) if g.gear == 0 => "N".to_owned(),
         Some(g) if !g.manual && r.speed <= MOVING => "P".to_owned(),
         Some(g) => g.gear.to_string(),
         None => match r.forward {
@@ -233,7 +251,7 @@ fn gear_text(r: &Reading) -> String {
 }
 
 impl State {
-    fn sample(&mut self, base: usize) -> Option<Reading> {
+    fn sample(&mut self, base: usize, menu_open: bool) -> Option<Reading> {
         let aboard = crate::read_mem::<u8>(base + ABOARD);
         let speed = if aboard == Some(1) {
             crate::read_mem::<f32>(base + SPEED)
@@ -244,11 +262,14 @@ impl State {
         };
         let Some(speed) = speed else {
             self.gearbox = None;
-            self.needle = 0.0;
             self.nos_seen = false;
             self.fuel_start = None;
             self.fuel_seen = false;
-            return self.demo.then_some(DEMO);
+            if self.demo || menu_open {
+                return Some(DEMO);
+            }
+            self.needle = 0.0;
+            return None;
         };
         let forward = crate::read_mem::<[f32; 3]>(base + VELOCITY)
             .zip(crate::read_mem::<[f32; 3]>(base + HEADING))
@@ -294,24 +315,36 @@ impl State {
 
 pub fn draw(ov: &Overlay, base: usize) {
     let mut s = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-    if s.units == SpeedoUnits::Off || ov.width <= 0.0 || ov.height <= 0.0 {
+    let menu_open = crate::overlay_menu::is_open();
+    if s.units == SpeedoUnits::Off
+        || s.layout == SpeedoLayout::Off
+        || ov.width <= 0.0
+        || ov.height <= 0.0
+    {
         return;
     }
     // Hidden in the pause menu and map, cutscenes and Photo Studio (demo mode keeps it for placement).
-    if !s.demo && !crate::drivecam::gameplay_view(base) {
+    if !s.demo && !menu_open && !crate::drivecam::gameplay_view(base) {
         return;
     }
-    // Hidden in mod shops, Pay 'n' Spray and other shops; on foot means no shop has the player.
-    if !s.demo && crate::shop::open() {
+    // Hidden in mod shops, Pay 'n' Spray and other shops; clear if on foot or actively driving
+    // away in gameplay view (guards against missed `_TELEMETRY_SHOP_EXIT` calls).
+    if !s.demo && !menu_open && crate::shop::open() {
         if crate::drivecam::player_in_vehicle() == Some(false) {
             crate::shop::clear();
+        } else if crate::read_mem::<f32>(base + SPEED)
+            .map(f32::abs)
+            .is_some_and(|v| v.is_finite() && v > 2.5 && v <= MAX_SPEED)
+        {
+            crate::shop::clear_driving();
+        } else {
+            return;
         }
-        return;
     }
     let now = Instant::now();
     if s.last.is_none_or(|t| now.duration_since(t) >= EVERY) {
         s.last = Some(now);
-        s.reading = s.sample(base);
+        s.reading = s.sample(base, menu_open);
     }
     let Some(r) = s.reading else {
         return;
@@ -338,7 +371,13 @@ pub fn draw(ov: &Overlay, base: usize) {
         SpeedoLayout::Nfs => {
             draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Nfs)
         }
-        SpeedoLayout::Man6 => draw_man6(ov, &r, s.units, ui_scale, s.opacity, s.pos_x, s.pos_y),
+        SpeedoLayout::Man6 => draw_man6(
+            ov, &r, s.units, s.colors, ui_scale, s.opacity, s.pos_x, s.pos_y,
+        ),
+        SpeedoLayout::Gear => {
+            draw_gear_only(ov, &r, s.colors, ui_scale, s.opacity, s.pos_x, s.pos_y)
+        }
+        SpeedoLayout::Off => {}
     }
 }
 
@@ -451,10 +490,149 @@ fn draw_dial_canvas(
     }
 }
 
+fn rgb_f(c: Option<[u8; 3]>, fallback: [f32; 4]) -> [f32; 4] {
+    match c {
+        Some([r, g, b]) => [
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+            fallback[3],
+        ],
+        None => fallback,
+    }
+}
+
+fn draw_gear_only(
+    ov: &Overlay,
+    r: &Reading,
+    colors: DialColors,
+    s: f32,
+    opacity: f32,
+    pos_x: f32,
+    pos_y: f32,
+) {
+    let w = 78.0 * s;
+    let h = 76.0 * s;
+    let (x, y) = position_rect(ov.width, ov.height, w, h, s, pos_x, pos_y);
+    let a = opacity.clamp(0.1, 1.0);
+    let fade = |col: [f32; 4]| [col[0], col[1], col[2], col[3] * a];
+    let alert = r.gearbox.is_some_and(|g| g.refused || g.stalled);
+
+    let border = if alert {
+        [0.95, 0.30, 0.25, 0.90]
+    } else {
+        [0.35, 0.42, 0.52, 0.72]
+    };
+    unsafe {
+        (ov.rect)(ov.ctx, x, y, w, h, 0.05, 0.06, 0.08, 0.84 * a, 10.0 * s);
+        (ov.outline)(
+            ov.ctx,
+            x,
+            y,
+            w,
+            h,
+            border[0],
+            border[1],
+            border[2],
+            border[3] * a,
+            10.0 * s,
+            1.6 * s,
+        );
+    }
+
+    let g_col = if alert {
+        [0.95, 0.32, 0.28, 1.0]
+    } else {
+        rgb_f(colors.gear, [0.96, 0.98, 1.0, 1.0])
+    };
+    draw_text(
+        ov,
+        x + w * 0.5,
+        y + 8.0 * s,
+        &gear_text(r),
+        2.15 * s,
+        fade(g_col),
+        1,
+    );
+
+    let tag = match r.gearbox {
+        Some(g) if g.stalled => "STALL",
+        Some(g) if g.manual => "MAN",
+        Some(_) => "AUTO",
+        None => "",
+    };
+    if !tag.is_empty() {
+        let tag_col = if r.gearbox.is_some_and(|g| g.stalled) {
+            [0.96, 0.32, 0.26, 0.98]
+        } else if r.gearbox.is_some_and(|g| g.manual) {
+            [1.0, 0.68, 0.26, 0.95]
+        } else {
+            [0.62, 0.72, 0.84, 0.88]
+        };
+        draw_text(
+            ov,
+            x + w * 0.5,
+            y + 47.0 * s,
+            tag,
+            0.72 * s,
+            fade(tag_col),
+            1,
+        );
+    }
+
+    // Thin RPM strip at the bottom of the gear badge.
+    let pad = 8.0 * s;
+    let bar_x = x + pad;
+    let bar_w = w - pad * 2.0;
+    let bar_y = y + h - 10.0 * s;
+    let bar_h = 4.5 * s;
+    let share = match r.gearbox {
+        Some(g) if g.redline_rpm > 0 => (g.rpm as f32 / g.redline_rpm as f32).clamp(0.0, 1.0),
+        _ => 0.0,
+    };
+    let bar_col = if share >= 0.92 {
+        rgb_f(colors.redline, [0.94, 0.30, 0.26, 0.98])
+    } else if share >= 0.78 {
+        rgb_f(colors.mid, [1.0, 0.77, 0.36, 0.95])
+    } else {
+        rgb_f(colors.low, [0.36, 0.87, 0.51, 0.95])
+    };
+    unsafe {
+        (ov.rect)(
+            ov.ctx,
+            bar_x,
+            bar_y,
+            bar_w,
+            bar_h,
+            0.16,
+            0.19,
+            0.24,
+            0.85 * a,
+            2.0 * s,
+        );
+        if share > 0.01 {
+            (ov.rect)(
+                ov.ctx,
+                bar_x,
+                bar_y,
+                bar_w * share,
+                bar_h,
+                bar_col[0],
+                bar_col[1],
+                bar_col[2],
+                bar_col[3] * a,
+                2.0 * s,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_man6(
     ov: &Overlay,
     r: &Reading,
     units: SpeedoUnits,
+    colors: DialColors,
     s: f32,
     opacity: f32,
     pos_x: f32,
@@ -485,11 +663,11 @@ fn draw_man6(
         );
     }
 
-    let alert = r.gearbox.is_some_and(|g| g.refused);
+    let alert = r.gearbox.is_some_and(|g| g.refused || g.stalled);
     let g_col = if alert {
         [0.95, 0.32, 0.28, 1.0]
     } else {
-        [0.96, 0.98, 1.0, 1.0]
+        rgb_f(colors.gear, [0.96, 0.98, 1.0, 1.0])
     };
     draw_text(
         ov,
@@ -501,7 +679,13 @@ fn draw_man6(
         0,
     );
     if let Some(g) = r.gearbox {
-        let mode = if g.manual { "MANUAL" } else { "AUTO" };
+        let mode = if g.stalled {
+            "STALLED"
+        } else if g.manual {
+            "MANUAL"
+        } else {
+            "AUTO"
+        };
         let m_col = if alert {
             [0.95, 0.32, 0.28, 1.0]
         } else {
@@ -544,11 +728,11 @@ fn draw_man6(
         y + 44.0 * s,
         units.label(),
         0.85 * s,
-        fade([0.36, 0.88, 0.52, 0.95]),
+        fade(rgb_f(colors.low, [0.36, 0.88, 0.52, 0.95])),
         0,
     );
 
-    // Segmented rev bar (green -> gold -> red).
+    // Segmented rev bar (low -> mid -> redline).
     let bar_x = x + pad;
     let bar_w = w - pad * 2.0;
     let mut bar_y = y + 66.0 * s;
@@ -557,6 +741,9 @@ fn draw_man6(
         Some(g) if g.redline_rpm > 0 => (g.rpm as f32 / g.redline_rpm as f32).clamp(0.0, 1.0),
         _ => (r.speed * units.per_mps() / f32::from(units.speed_scale().top)).clamp(0.0, 1.0),
     };
+    let low_c = rgb_f(colors.low, [0.36, 0.87, 0.51, 0.95]);
+    let mid_c = rgb_f(colors.mid, [1.0, 0.77, 0.36, 0.95]);
+    let red_c = rgb_f(colors.redline, [0.92, 0.33, 0.28, 0.98]);
     unsafe {
         (ov.rect)(
             ov.ctx,
@@ -580,10 +767,10 @@ fn draw_man6(
                 bar_y,
                 bar_w * g_part,
                 bar_h,
-                0.36,
-                0.87,
-                0.51,
-                0.95 * a,
+                low_c[0],
+                low_c[1],
+                low_c[2],
+                low_c[3] * a,
                 2.0 * s,
             );
         }
@@ -597,10 +784,10 @@ fn draw_man6(
                 bar_y,
                 bar_w * y_part,
                 bar_h,
-                1.0,
-                0.77,
-                0.36,
-                0.95 * a,
+                mid_c[0],
+                mid_c[1],
+                mid_c[2],
+                mid_c[3] * a,
                 2.0 * s,
             );
         }
@@ -614,10 +801,10 @@ fn draw_man6(
                 bar_y,
                 bar_w * r_part,
                 bar_h,
-                0.92,
-                0.33,
-                0.28,
-                0.98 * a,
+                red_c[0],
+                red_c[1],
+                red_c[2],
+                red_c[3] * a,
                 2.0 * s,
             );
         }
@@ -667,17 +854,18 @@ fn draw_man6(
         }
     };
     if let Some(nos) = r.nos {
-        draw_bar("NOS", nos, [0.47, 0.75, 1.0, 0.95]);
+        draw_bar("NOS", nos, rgb_f(colors.nos, [0.47, 0.75, 1.0, 0.95]));
     }
     if let Some((fuel, electric)) = r.fuel {
+        let def = if electric {
+            [0.36, 0.87, 0.51, 0.95]
+        } else {
+            [1.0, 0.77, 0.36, 0.95]
+        };
         draw_bar(
             if electric { "CHARGE" } else { "FUEL" },
             fuel,
-            if electric {
-                [0.36, 0.87, 0.51, 0.95]
-            } else {
-                [1.0, 0.77, 0.36, 0.95]
-            },
+            rgb_f(colors.fuel, def),
         );
     }
 }

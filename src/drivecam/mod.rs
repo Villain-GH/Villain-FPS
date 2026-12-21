@@ -21,6 +21,7 @@ use self::physics::{DriveCamState, EyeOffsetState, Vec3, apply_offset};
 
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static ENABLED_BY_MOD: AtomicBool = AtomicBool::new(true);
+static ENTRY_FORWARD_ENABLED: AtomicBool = AtomicBool::new(true);
 static LAST_FOV_SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
 /// Last time `camFirstPerson::Finalize` ran, in ms since `CLOCK` started (0 = never).
@@ -43,6 +44,8 @@ struct Runtime {
     start: Instant,
     last_frame: Option<Instant>,
     last_game_ms: Option<u32>,
+    last_entry_veh: u64,
+    entry_recenter_until_ms: Option<u32>,
     last_log: Option<Instant>,
     trace_path: PathBuf,
     trace_out: Option<BufWriter<File>>,
@@ -54,6 +57,10 @@ pub fn set_enabled(on: bool) {
     if !on {
         LAST_FOV_SCALE.store(1.0f32.to_bits(), Ordering::Relaxed);
     }
+}
+
+pub fn set_entry_forward(on: bool) {
+    ENTRY_FORWARD_ENABLED.store(on, Ordering::Release);
 }
 
 pub fn fov_scale_active() -> bool {
@@ -166,9 +173,71 @@ pub fn unpaused() -> bool {
     base == 0 || unsafe { game::gameplay_view(base) }.1
 }
 
+pub use self::config::DriveCamConfig;
+pub use self::game::{PlayerVehInfo, VehicleClass, veh_controls};
+
+pub fn config_snapshot() -> DriveCamConfig {
+    RUNTIME
+        .get()
+        .and_then(|r| r.lock().ok().map(|rt| rt.config.current))
+        .unwrap_or_default()
+}
+
+pub fn update_config(mutator: impl FnOnce(&mut DriveCamConfig), persist_pairs: &[(&str, String)]) {
+    if let Some(lock) = RUNTIME.get()
+        && let Ok(mut rt) = lock.lock()
+    {
+        mutator(&mut rt.config.current);
+        if !persist_pairs.is_empty() {
+            rt.config.persist_keys(persist_pairs);
+        }
+    }
+}
+
+pub fn current_vehicle_seat() -> Option<(VehicleClass, u32)> {
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return None;
+    }
+    unsafe { game::player_vehicle_seat_identity(base) }
+}
+
+pub fn vehicle_eye_override(model_hash: u32) -> Option<(f32, f32)> {
+    if model_hash == 0 {
+        return None;
+    }
+    RUNTIME.get().and_then(|r| {
+        r.lock()
+            .ok()
+            .and_then(|rt| rt.config.vehicle_eyes.get(&model_hash).copied())
+    })
+}
+
+pub fn set_vehicle_eye_override(model_hash: u32, offset: Option<(f32, f32)>) {
+    if let Some(lock) = RUNTIME.get()
+        && let Ok(mut rt) = lock.lock()
+    {
+        rt.config.persist_vehicle_eye(model_hash, offset);
+    }
+}
+
 pub fn player_in_vehicle() -> Option<bool> {
     let base = TITLE_BASE.load(Ordering::Acquire);
     (base != 0).then(|| unsafe { game::active_vehicle(base, false) }.is_some())
+}
+
+pub fn player_veh_info(base: usize) -> Option<PlayerVehInfo> {
+    if base == 0 {
+        return None;
+    }
+    unsafe { game::player_veh_info(base) }
+}
+
+pub fn game_time(base: usize) -> (u32, f32) {
+    if base == 0 {
+        return (0, 0.0);
+    }
+    unsafe { game::game_time(base) }
 }
 
 fn step_game_dt(last_ms: &mut Option<u32>, game_ms: u32, time_step: f32) -> f32 {
@@ -250,7 +319,12 @@ unsafe extern "win64" fn after_fp_anchor_update(_regs: *mut RegsEx) {
         } else {
             0.0
         };
-        let (base_fwd, base_up) = cfg.eye_offset(seat.class);
+        let (base_fwd, base_up) = rt
+            .config
+            .vehicle_eyes
+            .get(&seat.model_hash)
+            .copied()
+            .unwrap_or_else(|| cfg.eye_offset(seat.class));
         rt.eye.step(seat.ptr, base_fwd, base_up, keep, dt_wall)
     };
     if fwd_m.abs() > 1e-5 || up_m.abs() > 1e-5 {
@@ -298,6 +372,44 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
         ));
     }
     let cfg = rt.config.current;
+    let entry_fix = ENTRY_FORWARD_ENABLED.load(Ordering::Acquire);
+    let veh_opt = unsafe { game::active_vehicle(base, cfg.aircraft_enabled) };
+    let (game_ms, time_step) = unsafe { game::game_time(base) };
+
+    // Fix 1P camera facing sideways/behind when entering a vehicle (works even if drivecam is off).
+    if let Some(ref veh) = veh_opt {
+        if rt.last_entry_veh != veh.ptr {
+            rt.last_entry_veh = veh.ptr;
+            rt.entry_recenter_until_ms = entry_fix.then_some(game_ms.wrapping_add(1400));
+        }
+        if entry_fix && let Some(until_ms) = rt.entry_recenter_until_ms {
+            let look_active = unsafe { game::look_input(base, cam) }.is_some_and(|l| l.active);
+            let expired = game_ms.wrapping_sub(until_ms) < 0x8000_0000;
+            if look_active || expired {
+                rt.entry_recenter_until_ms = None;
+            } else {
+                let fwd = unsafe {
+                    let f = cam.add(game::CAM_FWD_AT).cast::<f32>();
+                    Vec3::new(
+                        f.read_unaligned(),
+                        f.add(1).read_unaligned(),
+                        f.add(2).read_unaligned(),
+                    )
+                };
+                if fwd.is_finite() && veh.pose.fwd.is_finite() && fwd.dot(veh.pose.fwd) < 0.85 {
+                    let heading = (-veh.pose.fwd.x).atan2(veh.pose.fwd.y);
+                    let pitch = veh.pose.fwd.z.clamp(-0.99, 0.99).asin();
+                    let _ = unsafe {
+                        game::veh_controls::set_fp_look_heading_pitch(base, cam, heading, pitch)
+                    };
+                }
+            }
+        }
+    } else {
+        rt.last_entry_veh = 0;
+        rt.entry_recenter_until_ms = None;
+    }
+
     if !ENABLED_BY_MOD.load(Ordering::Acquire) || !cfg.enabled {
         rt.physics.reset();
         rt.last_frame = None;
@@ -306,7 +418,7 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
         return;
     }
 
-    let Some(veh) = (unsafe { game::active_vehicle(base, cfg.aircraft_enabled) }) else {
+    let Some(veh) = veh_opt else {
         rt.physics.reset();
         rt.last_frame = None;
         rt.last_game_ms = None;
@@ -323,7 +435,6 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
         rt.last_frame = Some(now);
     }
 
-    let (game_ms, time_step) = unsafe { game::game_time(base) };
     let dt_game = step_game_dt(&mut rt.last_game_ms, game_ms, time_step);
     let effective_wall = if dt_game > 0.35 { 1.0 } else { dt_wall };
     let active = cfg.drivecam_active;
@@ -489,6 +600,8 @@ pub fn install(base: usize, inst: &mut Install, dir: PathBuf) -> bool {
         start: Instant::now(),
         last_frame: None,
         last_game_ms: None,
+        last_entry_veh: 0,
+        entry_recenter_until_ms: None,
         last_log: None,
         trace_path: dir.join("fp-drivecam-trace.csv"),
         trace_out: None,

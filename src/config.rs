@@ -1,7 +1,9 @@
-//! Live-reloading `villain_fps.ini` configuration for Villain-FPS on PengVIn.
+//! Live-reloading `villain_fps.ini` configuration for Villain-FPS (PengVIn + Windows).
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use crate::dial::Colors as DialColors;
@@ -15,12 +17,270 @@ pub enum SpeedoUnits {
     Kmh,
 }
 
+impl SpeedoUnits {
+    pub fn as_ini(self) -> &'static str {
+        match self {
+            Self::Mph => "mph",
+            Self::Kmh => "kmh",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn next_cycle(self) -> Self {
+        match self {
+            Self::Mph => Self::Kmh,
+            Self::Kmh => Self::Off,
+            Self::Off => Self::Mph,
+        }
+    }
+
+    pub fn prev_cycle(self) -> Self {
+        match self {
+            Self::Mph => Self::Off,
+            Self::Kmh => Self::Mph,
+            Self::Off => Self::Kmh,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeedoLayout {
     Dial,
     Forza,
     Nfs,
     Man6,
+    Gear,
+    Off,
+}
+
+impl SpeedoLayout {
+    pub fn next_cycle(self) -> Self {
+        match self {
+            Self::Dial => Self::Forza,
+            Self::Forza => Self::Nfs,
+            Self::Nfs => Self::Man6,
+            Self::Man6 => Self::Gear,
+            Self::Gear => Self::Off,
+            Self::Off => Self::Dial,
+        }
+    }
+
+    pub fn prev_cycle(self) -> Self {
+        match self {
+            Self::Dial => Self::Off,
+            Self::Forza => Self::Dial,
+            Self::Nfs => Self::Forza,
+            Self::Man6 => Self::Nfs,
+            Self::Gear => Self::Man6,
+            Self::Off => Self::Gear,
+        }
+    }
+
+    pub fn as_ini(self) -> &'static str {
+        match self {
+            Self::Dial => "dial",
+            Self::Forza => "forza",
+            Self::Nfs => "nfs",
+            Self::Man6 => "man6",
+            Self::Gear => "gear",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Dial => "Dial",
+            Self::Forza => "Forza",
+            Self::Nfs => "NFS",
+            Self::Man6 => "Man6 Box",
+            Self::Gear => "Gear Only",
+            Self::Off => "Off",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputMode {
+    Auto,
+    Gamepad,
+    Keyboard,
+}
+
+impl InputMode {
+    pub fn as_ini(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Gamepad => "gamepad",
+            Self::Keyboard => "keyboard",
+        }
+    }
+}
+
+pub mod key {
+    pub const MINUS: u8 = 0xBD;
+    pub const EQUALS: u8 = 0xBB;
+    pub const LBRACKET: u8 = 0xDB;
+    pub const RBRACKET: u8 = 0xDD;
+    pub const F6: u8 = 0x75;
+    pub const INSERT: u8 = 0x2D;
+    pub const HOME: u8 = 0x24;
+    pub const END: u8 = 0x23;
+    pub const PGUP: u8 = 0x21;
+    pub const PGDN: u8 = 0x22;
+    pub const BACKTICK: u8 = 0xC0;
+
+    const PUNCT: [(char, u8); 11] = [
+        ('-', MINUS),
+        ('=', EQUALS),
+        ('[', LBRACKET),
+        (']', RBRACKET),
+        ('\\', 0xDC),
+        (';', 0xBA),
+        ('\'', 0xDE),
+        (',', 0xBC),
+        ('.', 0xBE),
+        ('/', 0xBF),
+        ('`', BACKTICK),
+    ];
+
+    const NAMED: [(&str, u8); 21] = [
+        ("INSERT", INSERT),
+        ("DELETE", 0x2E),
+        ("HOME", HOME),
+        ("END", END),
+        ("PGUP", PGUP),
+        ("PGDN", PGDN),
+        ("TAB", 0x09),
+        ("PAUSE", 0x13),
+        ("SCROLL", 0x91),
+        ("NUMLOCK", 0x90),
+        ("PRTSC", 0x2C),
+        ("BACKTICK", BACKTICK),
+        ("NUM*", 0x6A),
+        ("NUM+", 0x6B),
+        ("NUM-", 0x6D),
+        ("NUM.", 0x6E),
+        ("NUM/", 0x6F),
+        ("LEFT", 0x25),
+        ("UP", 0x26),
+        ("RIGHT", 0x27),
+        ("DOWN", 0x28),
+    ];
+
+    pub fn parse(raw: &str) -> Option<u8> {
+        let s = raw.trim();
+        let lo = s.to_ascii_lowercase();
+        if matches!(lo.as_str(), "0x0" | "off" | "none" | "false") {
+            return Some(0);
+        }
+        match lo.as_str() {
+            "ins" | "insert" => return Some(INSERT),
+            "del" | "delete" => return Some(0x2E),
+            "home" => return Some(HOME),
+            "end" => return Some(END),
+            "pgup" | "pageup" | "page_up" => return Some(PGUP),
+            "pgdn" | "pagedown" | "page_down" => return Some(PGDN),
+            "tab" => return Some(0x09),
+            "pause" => return Some(0x13),
+            "scroll" | "scrolllock" => return Some(0x91),
+            "numlock" => return Some(0x90),
+            "prtsc" | "printscreen" => return Some(0x2C),
+            "backtick" | "tilde" | "grave" => return Some(BACKTICK),
+            "semicolon" => return Some(0xBA),
+            "num*" | "numpad*" | "nummul" | "multiply" => return Some(0x6A),
+            "num+" | "numpad+" | "numadd" | "numplus" | "add" => return Some(0x6B),
+            "num-" | "numpad-" | "numsub" | "numminus" | "subtract" => return Some(0x6D),
+            "num." | "numpad." | "numdec" | "numdot" | "decimal" => return Some(0x6E),
+            "num/" | "numpad/" | "numdiv" | "divide" => return Some(0x6F),
+            "left" => return Some(0x25),
+            "up" => return Some(0x26),
+            "right" => return Some(0x27),
+            "down" => return Some(0x28),
+            _ => {}
+        }
+        if let Some(rest) = lo.strip_prefix("numpad").or_else(|| lo.strip_prefix("num"))
+            && rest.len() == 1
+        {
+            let b = rest.as_bytes()[0];
+            if b.is_ascii_digit() {
+                return Some(0x60 + (b - b'0'));
+            }
+        }
+        if let Some(hex) = lo.strip_prefix("0x")
+            && let Ok(v) = u8::from_str_radix(hex, 16)
+        {
+            return Some(v);
+        }
+        let bytes = s.as_bytes();
+        if bytes.len() == 1 {
+            let c = (bytes[0] as char).to_ascii_uppercase();
+            if c.is_ascii_uppercase() || c.is_ascii_digit() {
+                return Some(c as u8);
+            }
+            for &(pc, vk) in &PUNCT {
+                if pc == c {
+                    return Some(vk);
+                }
+            }
+            return None;
+        }
+        if (bytes.len() == 2 || bytes.len() == 3) && (bytes[0] as char).eq_ignore_ascii_case(&'F') {
+            if bytes[1] == b'0' {
+                return None;
+            }
+            let n: u8 = s[1..].parse().ok()?;
+            if (1..=24).contains(&n) {
+                return Some(0x70 + n - 1);
+            }
+        }
+        None
+    }
+
+    pub fn name(vk: u8) -> String {
+        if vk == 0 {
+            return "off".to_owned();
+        }
+        if vk.is_ascii_uppercase() || vk.is_ascii_digit() {
+            return (vk as char).to_string();
+        }
+        if (0x70..=0x87).contains(&vk) {
+            return format!("F{}", vk - 0x70 + 1);
+        }
+        if (0x60..=0x69).contains(&vk) {
+            return format!("NUM{}", vk - 0x60);
+        }
+        for &(label, nvk) in &NAMED {
+            if nvk == vk {
+                return label.to_owned();
+            }
+        }
+        for &(pc, pvk) in &PUNCT {
+            if pvk == vk {
+                return pc.to_string();
+            }
+        }
+        format!("0x{vk:02X}")
+    }
+}
+
+pub fn button_name(mask: u32) -> &'static str {
+    match mask {
+        0 => "off",
+        pad::A => "A",
+        pad::B => "B",
+        pad::X => "X",
+        pad::Y => "Y",
+        pad::LB => "LB",
+        pad::RB => "RB",
+        pad::LS => "LS",
+        pad::RS => "RS",
+        pad::UP => "UP",
+        pad::DOWN => "DOWN",
+        pad::LEFT => "LEFT",
+        pad::RIGHT => "RIGHT",
+        pad::VIEW => "VIEW",
+        _ => "off",
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,14 +295,42 @@ pub struct Config {
     pub hdr_paper_white_nits: f32,
     pub dial_colors: DialColors,
 
+    // NativeTransmission gearbox (defaults keep Villain-FPS / Manual-6 B up, X down)
     pub manual_enabled: bool,
     pub manual_start_on: bool,
+    pub manual_input: InputMode,
     pub manual_up: u32,
     pub manual_down: u32,
     pub manual_clutch: u32,
+    pub manual_hands_off: u32,
+    pub manual_hud_cycle: u32,
+    pub manual_key_up: u8,
+    pub manual_key_down: u8,
+    pub manual_key_clutch: u8,
+    pub manual_key_toggle: u8,
+    pub manual_key_hud_cycle: u8,
+    pub manual_over_rev_limit: f32,
+    pub manual_idle_creep: bool,
+    pub manual_creep_strength: f32,
+    pub manual_shift_throttle_cut: bool,
+    pub manual_shift_throttle_cut_ms: u32,
+    pub manual_auto_clutch_when_armed: bool,
+    pub manual_engine_damage: bool,
+    pub manual_engine_damage_scale: f32,
+    pub manual_stall_engine: bool,
+
+    // In-game settings overlay menu & quick repair hotkeys
+    pub menu_key: u8,
+    pub menu_button: u32,
+    pub repair_key: u8,
+    pub repair_button: u32,
 
     pub first_person: bool,
     pub phone_focus: bool,
+    pub fov_lod_fix: bool,
+    pub vehicle_entry_forward: bool,
+    pub traffic_density: f32,
+    pub parked_density: f32,
     pub fp_vehicle_exposure_ev: f32,
     pub fp_vehicle_speed_exposure_ev: f32,
 
@@ -70,12 +358,38 @@ impl Default for Config {
 
             manual_enabled: true,
             manual_start_on: false,
+            manual_input: InputMode::Auto,
             manual_up: pad::B,
             manual_down: pad::X,
             manual_clutch: pad::LB,
+            manual_hands_off: pad::DOWN,
+            manual_hud_cycle: pad::B,
+            manual_key_up: key::LBRACKET,
+            manual_key_down: key::RBRACKET,
+            manual_key_clutch: key::MINUS,
+            manual_key_toggle: key::EQUALS,
+            manual_key_hud_cycle: b'0',
+            manual_over_rev_limit: 1.15,
+            manual_idle_creep: true,
+            manual_creep_strength: 1.0,
+            manual_shift_throttle_cut: true,
+            manual_shift_throttle_cut_ms: 120,
+            manual_auto_clutch_when_armed: true,
+            manual_engine_damage: true,
+            manual_engine_damage_scale: 1.0,
+            manual_stall_engine: false,
+
+            menu_key: key::F6,
+            menu_button: pad::RB,
+            repair_key: 0,
+            repair_button: 0,
 
             first_person: true,
             phone_focus: true,
+            fov_lod_fix: true,
+            vehicle_entry_forward: true,
+            traffic_density: 1.0,
+            parked_density: 1.0,
             fp_vehicle_exposure_ev: 0.0,
             fp_vehicle_speed_exposure_ev: -1.5,
 
@@ -93,26 +407,22 @@ impl Default for Config {
 impl Config {
     pub fn default_ini() -> &'static str {
         concat!(
-            "# Villain-FPS configuration for PengVIn (edits reload live in-game every second)\n",
-            "# Bundle: Speedometer (round dial / man6 box), Manual 6 gearbox with clutch,\n",
-            "#         fp-drivecam v0.5.3 (Stygia), and 4-camera Gameplay FOV.\n",
-            "# Note: PengVIn already provides First Person (View's 4th step) built-in.\n",
+            "# Villain-FPV v1.3.0 configuration (edits reload live every second, or press F6 / D-Pad Down+RB in-game)\n",
+            "# Bundle: Speedometer (dial / forza / nfs / man6 / gear + live overlay & color selector),\n",
+            "#         Gated Manual Shifting (ported from 0xAuro/NativeTransmission v0.2.1),\n",
+            "#         fp-drivecam v0.5.3 (Stygia) + per-vehicle seat offsets, exposure ramp, and 4-camera FOV.\n",
             "\n",
             "# --- Speedometer ---\n",
             "# units: mph | kmh | off\n",
             "speedometer = mph\n",
-            "# layout:\n",
-            "#   dial  (default: crisp classic round dial + curved NOS/fuel bars)\n",
-            "#   forza (Forza Horizon/Motorsport sweeping tach arc + gear badge)\n",
-            "#   nfs   (Need for Speed segmented neon RPM blocks + shift light)\n",
-            "#   man6  (compact digital box)\n",
+            "# layout: dial | forza | nfs | man6 | gear | off\n",
+            "# Hold D-Pad Down + press B (or press 0 on keyboard) in a vehicle to cycle layouts.\n",
             "speedometer_layout = dial\n",
             "# scale: HUD size multiplier (0.5 to 2.5)\n",
             "speedometer_scale = 1.0\n",
             "# opacity: HUD opacity (0.1 to 1.0; default 0.80)\n",
             "speedometer_opacity = 0.80\n",
             "# position: screen placement in percent (0 = left/top, 50 = center, 100 = right/bottom)\n",
-            "# default (98, 84) sits above the bottom-right Camera Menu / story prompts\n",
             "speedometer_x = 98.0\n",
             "speedometer_y = 84.0\n",
             "# demo: show speedometer on foot with sample values (true | false)\n",
@@ -120,7 +430,7 @@ impl Config {
             "# hdr_paper_white_nits: Windows HDR overlay brightness in nits (80 to 1000, default 250)\n",
             "hdr_paper_white_nits = 250\n",
             "\n",
-            "# --- Custom Speedometer Color Zones (optional #RRGGBB hex; \"default\" uses the layout palette) ---\n",
+            "# --- Custom Speedometer Color Zones (#RRGGBB hex or \"default\"; editable live via F6 / Down+RB) ---\n",
             "dial_color_low = default\n",
             "dial_color_mid = default\n",
             "dial_color_redline = default\n",
@@ -129,38 +439,68 @@ impl Config {
             "dial_color_nos = default\n",
             "dial_color_fuel = default\n",
             "\n",
-            "# --- Manual 6 Gearbox (by jackonick) ---\n",
-            "# Press manual_up + manual_down together in a vehicle to toggle manual/auto.\n",
-            "# Button names: A B X Y LB RB LS RS UP DOWN LEFT RIGHT VIEW (or PlayStation: CROSS CIRCLE SQUARE TRIANGLE L1 R1 L3 R3 CREATE; clutch: or off)\n",
+            "# --- In-Game Settings Overlay ---\n",
+            "# Open live HUD, Color Selector, Gearbox, Camera, and Vehicle overlay during gameplay.\n",
+            "# menu_key: keyboard toggle (F1-F24, INSERT, HOME, END, PGUP, PGDN, TAB, BACKTICK, A-Z, 0-9, NUM0-NUM9, 0xNN, or off)\n",
+            "# menu_button: gamepad button pressed while holding manual_hands_off (default RB -> Down+RB, or off)\n",
+            "menu_key = F6\n",
+            "menu_button = RB\n",
+            "# repair_key: keyboard hotkey to instantly repair your current vehicle (same key names as menu_key, or off)\n",
+            "# repair_button: gamepad button pressed while holding manual_hands_off (e.g. Y -> Down+Y, or off)\n",
+            "repair_key = off\n",
+            "repair_button = off\n",
+            "\n",
+            "# --- NativeTransmission Gearbox (ported from 0xAuro/NativeTransmission v0.2.1) ---\n",
+            "# Tap manual_up / manual_down to shift (1st <-> R); hold manual_down ~1.2s while stopped for Park (P).\n",
+            "# Press manual_up + manual_down together in a vehicle to toggle MANUAL / AUTO.\n",
+            "# RT accelerates in forward AND reverse; LT brakes in all gears.\n",
+            "# Button names: A B X Y LB RB LS RS UP DOWN LEFT RIGHT VIEW (or CROSS CIRCLE SQUARE TRIANGLE L1 R1 L3 R3 CREATE; or off)\n",
             "manual_enabled = true\n",
             "manual_start_on = false\n",
+            "manual_input = auto\n",
             "manual_up = B\n",
             "manual_down = X\n",
             "manual_clutch = LB\n",
+            "manual_hands_off = DOWN\n",
+            "manual_hud_cycle = B\n",
+            "# Keyboard bindings (active when manual_input = auto or keyboard): A-Z, 0-9, F1-F24, - = [ ] \\ ' , . / ` or off\n",
+            "manual_key_up = [\n",
+            "manual_key_down = ]\n",
+            "manual_key_clutch = -\n",
+            "manual_key_toggle = =\n",
+            "manual_key_hud_cycle = 0\n",
+            "# Driving feel & realism\n",
+            "manual_idle_creep = true\n",
+            "manual_creep_strength = 1.0\n",
+            "manual_shift_throttle_cut = true\n",
+            "manual_shift_throttle_cut_ms = 120\n",
+            "manual_auto_clutch_when_armed = true\n",
+            "manual_over_rev_limit = 1.15\n",
+            "manual_engine_damage = true\n",
+            "manual_engine_damage_scale = 1.0\n",
+            "manual_stall_engine = false\n",
             "\n",
             "# --- First Person (View's 4th step, Windows VODKA/LARP/GIMZZY) ---\n",
             "first_person = true\n",
             "# phone_focus: keep the world sharp during first-person phone calls (true | false)\n",
             "phone_focus = true\n",
+            "# fov_lod_fix: keep distant textures and LODs sharp at high FOV (90+) while driving (true | false)\n",
+            "fov_lod_fix = true\n",
+            "# vehicle_entry_forward: re-center 1P camera forward when entering a vehicle (true | false)\n",
+            "vehicle_entry_forward = true\n",
             "# First-person vehicle exposure compensation (EV, -4.0 to 2.0; 0 = off)\n",
-            "# Counteracts exterior overexposure when driving fast in 1st person.\n",
             "fp_vehicle_exposure_ev = 0.0\n",
             "fp_vehicle_speed_exposure_ev = -1.5\n",
             "\n",
+            "# --- World Traffic Density (0.0 = empty, 1.0 = default, up to 3.0 = heavy) ---\n",
+            "traffic_density = 1.00\n",
+            "parked_density = 1.00\n",
+            "\n",
             "# --- First-Person Driving Camera (fp-drivecam v0.5.3 by Stygia) ---\n",
-            "# Fine-tune all camera physics in fp-drivecam.ini beside villain_fps.so.\n",
+            "# Fine-tune all camera physics in fp-drivecam.ini beside the mod.\n",
             "drivecam_enabled = true\n",
             "\n",
             "# --- Gameplay Camera FOV (horizontal degrees at 16:9) ---\n",
-            "# Values:\n",
-            "#   default (or 0) = leave untouched (uses game default or PengVIn Pause Menu FOV)\n",
-            "#   60 to 130      = custom horizontal FOV (aiming, scopes, sprint & drivecam speed FOV scale proportionally)\n",
-            "#\n",
-            "# Suggested values:\n",
-            "#   Game default:    ~79 (third person on foot), ~84 (first person)\n",
-            "#   Comfortable:     85 - 95  (third person),  90 - 105 (first person)\n",
-            "#   Wide / PC feel:  95 - 105 (third person), 100 - 115 (first person)\n",
-            "#   Ultrawide / max: 110 - 130\n",
             "fov_enabled = true\n",
             "third_person_foot = default\n",
             "third_person_vehicle = default\n",
@@ -176,17 +516,19 @@ impl Config {
                 continue;
             };
             match key.to_ascii_lowercase().as_str() {
-                "speedometer" => match val.to_ascii_lowercase().as_str() {
+                "speedometer" | "speed_unit" => match val.to_ascii_lowercase().as_str() {
                     "mph" | "1" | "on" | "true" => cfg.speedometer = SpeedoUnits::Mph,
                     "kmh" | "km/h" | "kph" => cfg.speedometer = SpeedoUnits::Kmh,
                     "off" | "0" | "false" | "none" => cfg.speedometer = SpeedoUnits::Off,
                     _ => {}
                 },
                 "speedometer_layout" => match val.to_ascii_lowercase().as_str() {
-                    "dial" | "classic" => cfg.speedometer_layout = SpeedoLayout::Dial,
+                    "dial" | "classic" | "verbose" => cfg.speedometer_layout = SpeedoLayout::Dial,
                     "forza" => cfg.speedometer_layout = SpeedoLayout::Forza,
                     "nfs" | "needforspeed" | "street" => cfg.speedometer_layout = SpeedoLayout::Nfs,
                     "man6" | "box" => cfg.speedometer_layout = SpeedoLayout::Man6,
+                    "gear" | "gear_only" | "minimal" => cfg.speedometer_layout = SpeedoLayout::Gear,
+                    "off" | "none" | "hidden" => cfg.speedometer_layout = SpeedoLayout::Off,
                     _ => {}
                 },
                 "dial_color_low" => {
@@ -264,32 +606,144 @@ impl Config {
                         cfg.speedometer_demo = b;
                     }
                 }
+                "menu_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.menu_key = vk;
+                    }
+                }
+                "menu_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.menu_button = b;
+                    }
+                }
+                "repair_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.repair_key = vk;
+                    }
+                }
+                "repair_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.repair_button = b;
+                    }
+                }
                 "manual_enabled" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.manual_enabled = b;
                     }
                 }
-                "manual_start_on" => {
+                "manual_start_on" | "start_manual" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.manual_start_on = b;
                     }
                 }
-                "manual_up" => {
+                "manual_input" => match val.to_ascii_lowercase().as_str() {
+                    "auto" | "both" => cfg.manual_input = InputMode::Auto,
+                    "gamepad" | "controller" | "pad" => cfg.manual_input = InputMode::Gamepad,
+                    "keyboard" | "kb" => cfg.manual_input = InputMode::Keyboard,
+                    _ => {}
+                },
+                "manual_up" | "shift_up" => {
                     if let Some(b) = pad::named(val) {
                         cfg.manual_up = b;
                     }
                 }
-                "manual_down" => {
+                "manual_down" | "shift_down" => {
                     if let Some(b) = pad::named(val) {
                         cfg.manual_down = b;
                     }
                 }
-                "manual_clutch" => {
-                    let lo = val.to_ascii_lowercase();
-                    if matches!(lo.as_str(), "0" | "off" | "none" | "false") {
-                        cfg.manual_clutch = 0;
-                    } else if let Some(b) = pad::named(val) {
+                "manual_clutch" | "clutch" => {
+                    if let Some(b) = parse_pad_or_off(val) {
                         cfg.manual_clutch = b;
+                    }
+                }
+                "manual_hands_off" | "hands_off" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.manual_hands_off = b;
+                    }
+                }
+                "manual_hud_cycle" | "gauge_toggle" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.manual_hud_cycle = b;
+                    }
+                }
+                "manual_key_up" | "key_up" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.manual_key_up = vk;
+                    }
+                }
+                "manual_key_down" | "key_down" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.manual_key_down = vk;
+                    }
+                }
+                "manual_key_clutch" | "key_clutch" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.manual_key_clutch = vk;
+                    }
+                }
+                "manual_key_toggle" | "key_toggle" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.manual_key_toggle = vk;
+                    }
+                }
+                "manual_key_hud_cycle" | "key_gauge" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.manual_key_hud_cycle = vk;
+                    }
+                }
+                "manual_over_rev_limit" | "over_rev_limit" => {
+                    let lo = val.to_ascii_lowercase();
+                    if matches!(lo.as_str(), "off" | "none" | "0" | "false") {
+                        cfg.manual_over_rev_limit = 0.0;
+                    } else if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.manual_over_rev_limit = v.clamp(1.0, 2.0);
+                    }
+                }
+                "manual_idle_creep" | "idle_creep" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.manual_idle_creep = b;
+                    }
+                }
+                "manual_creep_strength" | "creep_strength" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.manual_creep_strength = v.clamp(0.2, 2.0);
+                    }
+                }
+                "manual_shift_throttle_cut" | "shift_throttle_cut" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.manual_shift_throttle_cut = b;
+                    }
+                }
+                "manual_shift_throttle_cut_ms" | "shift_throttle_cut_ms" => {
+                    if let Ok(v) = val.parse::<u32>() {
+                        cfg.manual_shift_throttle_cut_ms = v.clamp(20, 500);
+                    }
+                }
+                "manual_auto_clutch_when_armed" | "auto_clutch_when_armed" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.manual_auto_clutch_when_armed = b;
+                    }
+                }
+                "manual_engine_damage" | "engine_damage" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.manual_engine_damage = b;
+                    }
+                }
+                "manual_engine_damage_scale" | "engine_damage_scale" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.manual_engine_damage_scale = v.clamp(0.1, 5.0);
+                    }
+                }
+                "manual_stall_engine" | "stall_engine" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.manual_stall_engine = b;
                     }
                 }
                 "first_person" => {
@@ -300,6 +754,30 @@ impl Config {
                 "phone_focus" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.phone_focus = b;
+                    }
+                }
+                "fov_lod_fix" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.fov_lod_fix = b;
+                    }
+                }
+                "vehicle_entry_forward" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.vehicle_entry_forward = b;
+                    }
+                }
+                "traffic_density" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.traffic_density = v.clamp(0.0, 3.0);
+                    }
+                }
+                "parked_density" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.parked_density = v.clamp(0.0, 3.0);
                     }
                 }
                 "fp_vehicle_exposure_ev" => {
@@ -355,11 +833,162 @@ impl Config {
         }
         cfg
     }
+
+    /// Updates editable HUD, color, and gearbox keys inside existing INI text, preserving
+    /// comments, ordering, and untouched sections (FOV, drivecam, exposure, custom binds).
+    pub fn update_ini_text(existing: &str, cfg: &Config) -> String {
+        let fmt_color = |c: Option<[u8; 3]>| match c {
+            Some([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
+            None => "default".to_owned(),
+        };
+        let fmt_over_rev = if cfg.manual_over_rev_limit <= 0.0 {
+            "off".to_owned()
+        } else {
+            format!("{:.2}", cfg.manual_over_rev_limit)
+        };
+        let fmt_fov = |v: f32| {
+            if v <= 0.0 {
+                "default".to_owned()
+            } else {
+                format!("{v:.0}")
+            }
+        };
+        let updates: Vec<(&str, String)> = vec![
+            ("speedometer", cfg.speedometer.as_ini().to_owned()),
+            (
+                "speedometer_layout",
+                cfg.speedometer_layout.as_ini().to_owned(),
+            ),
+            ("speedometer_scale", format!("{:.2}", cfg.speedometer_scale)),
+            (
+                "speedometer_opacity",
+                format!("{:.2}", cfg.speedometer_opacity),
+            ),
+            ("speedometer_x", format!("{:.1}", cfg.speedometer_x)),
+            ("speedometer_y", format!("{:.1}", cfg.speedometer_y)),
+            ("speedometer_demo", cfg.speedometer_demo.to_string()),
+            (
+                "hdr_paper_white_nits",
+                format!("{:.0}", cfg.hdr_paper_white_nits),
+            ),
+            ("dial_color_low", fmt_color(cfg.dial_colors.low)),
+            ("dial_color_mid", fmt_color(cfg.dial_colors.mid)),
+            ("dial_color_redline", fmt_color(cfg.dial_colors.redline)),
+            ("dial_color_needle", fmt_color(cfg.dial_colors.needle)),
+            ("dial_color_gear", fmt_color(cfg.dial_colors.gear)),
+            ("dial_color_nos", fmt_color(cfg.dial_colors.nos)),
+            ("dial_color_fuel", fmt_color(cfg.dial_colors.fuel)),
+            ("menu_key", key::name(cfg.menu_key)),
+            ("menu_button", button_name(cfg.menu_button).to_owned()),
+            ("repair_key", key::name(cfg.repair_key)),
+            ("repair_button", button_name(cfg.repair_button).to_owned()),
+            ("manual_enabled", cfg.manual_enabled.to_string()),
+            ("manual_start_on", cfg.manual_start_on.to_string()),
+            ("manual_input", cfg.manual_input.as_ini().to_owned()),
+            ("manual_idle_creep", cfg.manual_idle_creep.to_string()),
+            (
+                "manual_creep_strength",
+                format!("{:.2}", cfg.manual_creep_strength),
+            ),
+            (
+                "manual_shift_throttle_cut",
+                cfg.manual_shift_throttle_cut.to_string(),
+            ),
+            (
+                "manual_shift_throttle_cut_ms",
+                cfg.manual_shift_throttle_cut_ms.to_string(),
+            ),
+            (
+                "manual_auto_clutch_when_armed",
+                cfg.manual_auto_clutch_when_armed.to_string(),
+            ),
+            ("manual_over_rev_limit", fmt_over_rev),
+            ("manual_engine_damage", cfg.manual_engine_damage.to_string()),
+            (
+                "manual_engine_damage_scale",
+                format!("{:.2}", cfg.manual_engine_damage_scale),
+            ),
+            ("manual_stall_engine", cfg.manual_stall_engine.to_string()),
+            ("first_person", cfg.first_person.to_string()),
+            ("phone_focus", cfg.phone_focus.to_string()),
+            ("fov_lod_fix", cfg.fov_lod_fix.to_string()),
+            (
+                "vehicle_entry_forward",
+                cfg.vehicle_entry_forward.to_string(),
+            ),
+            ("traffic_density", format!("{:.2}", cfg.traffic_density)),
+            ("parked_density", format!("{:.2}", cfg.parked_density)),
+            (
+                "fp_vehicle_exposure_ev",
+                format!("{:.2}", cfg.fp_vehicle_exposure_ev),
+            ),
+            (
+                "fp_vehicle_speed_exposure_ev",
+                format!("{:.2}", cfg.fp_vehicle_speed_exposure_ev),
+            ),
+            ("drivecam_enabled", cfg.drivecam_enabled.to_string()),
+            ("fov_enabled", cfg.fov_enabled.to_string()),
+            ("third_person_foot", fmt_fov(cfg.third_person_foot)),
+            ("third_person_vehicle", fmt_fov(cfg.third_person_vehicle)),
+            ("first_person_foot", fmt_fov(cfg.first_person_foot)),
+            ("first_person_vehicle", fmt_fov(cfg.first_person_vehicle)),
+        ];
+
+        let mut map: HashMap<&str, (&str, bool)> = HashMap::with_capacity(updates.len());
+        for (k, v) in &updates {
+            map.insert(*k, (v.as_str(), false));
+        }
+
+        let newline = if existing.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut out_lines: Vec<String> = Vec::new();
+        for line in existing.lines() {
+            if let Some((k, _)) = ini_key_val(line) {
+                let lo = k.to_ascii_lowercase();
+                if let Some((new_val, seen)) = map.get_mut(lo.as_str()) {
+                    *seen = true;
+                    out_lines.push(format!("{k} = {new_val}"));
+                    continue;
+                }
+            }
+            out_lines.push(line.to_owned());
+        }
+
+        let mut missing: Vec<String> = Vec::new();
+        for (k, v) in &updates {
+            if map.get(*k).is_some_and(|(_, seen)| !*seen) {
+                missing.push(format!("{k} = {v}"));
+            }
+        }
+        if !missing.is_empty() {
+            if out_lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                out_lines.push(String::new());
+            }
+            out_lines.push("# --- Added by Villain-FPV v1.3.0 ---".to_owned());
+            out_lines.extend(missing);
+        }
+
+        let mut out = out_lines.join(newline);
+        out.push_str(newline);
+        out
+    }
+}
+
+fn parse_pad_or_off(val: &str) -> Option<u32> {
+    let lo = val.to_ascii_lowercase();
+    if matches!(lo.as_str(), "0" | "off" | "none" | "false") {
+        Some(0)
+    } else {
+        pad::named(val)
+    }
 }
 
 fn ini_key_val(raw: &str) -> Option<(&str, &str)> {
     let s = raw.trim_start_matches('\u{feff}').trim();
-    if s.is_empty() || s.starts_with('#') || s.starts_with(';') {
+    if s.is_empty() || s.starts_with('#') || s.starts_with(';') || s.starts_with('[') {
         return None;
     }
     let (k, v) = s.split_once('=')?;
@@ -367,15 +996,17 @@ fn ini_key_val(raw: &str) -> Option<(&str, &str)> {
     if key.is_empty() {
         return None;
     }
-    let v = v.split(';').next().unwrap_or("").trim();
-    let val = if let Some(rest) = v.strip_prefix('#') {
+    // Preserve literal `;` or `#` only when it's a single-char key binding or #RRGGBB hex color.
+    let v_trim = v.trim();
+    let val = if let Some(rest) = v_trim.strip_prefix('#') {
         let hex = rest.split_whitespace().next().unwrap_or("");
         if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            &v[..7]
+            &v_trim[..7]
         } else {
             ""
         }
     } else {
+        let v = v_trim.split(';').next().unwrap_or("").trim();
         v.split('#').next().unwrap_or("").trim()
     };
     Some((key, val))
@@ -431,6 +1062,122 @@ fn parse_fov_value(raw: &str) -> Option<f32> {
     }
 }
 
+/// Shared live config + INI path so the in-game overlay and Cycle HUD can mutate and persist
+/// settings cleanly without fighting the 1-second `IniWatcher`.
+struct SharedConfig {
+    path: Option<PathBuf>,
+    current: Config,
+    last_written_stamp: Option<(SystemTime, u64)>,
+}
+
+static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
+    path: None,
+    current: Config {
+        speedometer: SpeedoUnits::Mph,
+        speedometer_layout: SpeedoLayout::Dial,
+        speedometer_scale: 1.0,
+        speedometer_opacity: 0.80,
+        speedometer_x: 98.0,
+        speedometer_y: 84.0,
+        speedometer_demo: false,
+        hdr_paper_white_nits: 250.0,
+        dial_colors: DialColors {
+            low: None,
+            mid: None,
+            redline: None,
+            needle: None,
+            gear: None,
+            nos: None,
+            fuel: None,
+        },
+        manual_enabled: true,
+        manual_start_on: false,
+        manual_input: InputMode::Auto,
+        manual_up: pad::B,
+        manual_down: pad::X,
+        manual_clutch: pad::LB,
+        manual_hands_off: pad::DOWN,
+        manual_hud_cycle: pad::B,
+        manual_key_up: key::LBRACKET,
+        manual_key_down: key::RBRACKET,
+        manual_key_clutch: key::MINUS,
+        manual_key_toggle: key::EQUALS,
+        manual_key_hud_cycle: b'0',
+        manual_over_rev_limit: 1.15,
+        manual_idle_creep: true,
+        manual_creep_strength: 1.0,
+        manual_shift_throttle_cut: true,
+        manual_shift_throttle_cut_ms: 120,
+        manual_auto_clutch_when_armed: true,
+        manual_engine_damage: true,
+        manual_engine_damage_scale: 1.0,
+        manual_stall_engine: false,
+        menu_key: key::F6,
+        menu_button: pad::RB,
+        repair_key: 0,
+        repair_button: 0,
+        first_person: true,
+        phone_focus: true,
+        fov_lod_fix: true,
+        vehicle_entry_forward: true,
+        traffic_density: 1.0,
+        parked_density: 1.0,
+        fp_vehicle_exposure_ev: 0.0,
+        fp_vehicle_speed_exposure_ev: -1.5,
+        drivecam_enabled: true,
+        fov_enabled: true,
+        third_person_foot: 0.0,
+        third_person_vehicle: 0.0,
+        first_person_foot: 0.0,
+        first_person_vehicle: 0.0,
+    },
+    last_written_stamp: None,
+});
+
+pub fn snapshot() -> Config {
+    SHARED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .current
+}
+
+/// Applies an in-memory edit from the overlay menu or Cycle HUD immediately, optionally saving
+/// to `villain_fps.ini`.
+pub fn update_live(mutator: impl FnOnce(&mut Config), persist: bool) -> Config {
+    let (cfg, path) = {
+        let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        mutator(&mut g.current);
+        (g.current, g.path.clone())
+    };
+    crate::apply_all(&cfg, false);
+    if persist && let Some(p) = path {
+        persist_to_disk(&p, &cfg);
+    }
+    cfg
+}
+
+pub fn save_now() {
+    let (cfg, path) = {
+        let g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        (g.current, g.path.clone())
+    };
+    if let Some(p) = path {
+        persist_to_disk(&p, &cfg);
+    }
+}
+
+fn persist_to_disk(path: &Path, cfg: &Config) {
+    let existing = fs::read_to_string(path).unwrap_or_else(|_| Config::default_ini().to_owned());
+    let updated = Config::update_ini_text(&existing, cfg);
+    if fs::write(path, updated).is_ok()
+        && let Ok(meta) = fs::metadata(path)
+        && let Ok(mtime) = meta.modified()
+    {
+        let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        g.last_written_stamp = Some((mtime, meta.len()));
+    }
+}
+
 pub struct IniWatcher {
     path: PathBuf,
     stamp: Option<(SystemTime, u64)>,
@@ -443,11 +1190,17 @@ impl IniWatcher {
             let _ = fs::write(&path, Config::default_ini());
         }
         let mut w = Self {
-            path,
+            path: path.clone(),
             stamp: None,
             current: Config::default(),
         };
         w.reload(true);
+        {
+            let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+            g.path = Some(path);
+            g.current = w.current;
+            g.last_written_stamp = w.stamp;
+        }
         w
     }
 
@@ -463,16 +1216,66 @@ impl IniWatcher {
             return false;
         };
         let stamp = (mtime, meta.len());
-        if !force && self.stamp == Some(stamp) {
-            return false;
+        if !force {
+            let written = SHARED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .last_written_stamp;
+            if self.stamp == Some(stamp) || written == Some(stamp) {
+                self.stamp = Some(stamp);
+                return false;
+            }
         }
         if let Ok(text) = fs::read_to_string(&self.path) {
             let parsed = Config::parse(&text);
             let changed = force || parsed != self.current;
             self.current = parsed;
             self.stamp = Some(stamp);
+            let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+            g.current = parsed;
             return changed;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_parse_and_name_roundtrip() {
+        assert_eq!(key::parse("["), Some(key::LBRACKET));
+        assert_eq!(key::parse("]"), Some(key::RBRACKET));
+        assert_eq!(key::parse("-"), Some(key::MINUS));
+        assert_eq!(key::parse("="), Some(key::EQUALS));
+        assert_eq!(key::parse("0"), Some(b'0'));
+        assert_eq!(key::parse("F6"), Some(key::F6));
+        assert_eq!(key::parse("off"), Some(0));
+        assert_eq!(key::name(key::LBRACKET), "[");
+        assert_eq!(key::name(key::F6), "F6");
+        assert_eq!(key::name(0), "off");
+    }
+
+    #[test]
+    fn update_ini_preserves_comments_and_roundtrips() {
+        let mut cfg = Config {
+            speedometer_layout: SpeedoLayout::Gear,
+            speedometer_scale: 1.35,
+            manual_idle_creep: false,
+            manual_over_rev_limit: 0.0,
+            ..Config::default()
+        };
+        cfg.dial_colors.low = Some([0x11, 0x22, 0x33]);
+        let updated = Config::update_ini_text(Config::default_ini(), &cfg);
+        assert!(updated.contains("# --- Speedometer ---"));
+        assert!(updated.contains("dial_color_low = #112233"));
+        assert!(updated.contains("manual_over_rev_limit = off"));
+        let parsed = Config::parse(&updated);
+        assert_eq!(parsed.speedometer_layout, SpeedoLayout::Gear);
+        assert!((parsed.speedometer_scale - 1.35).abs() < 1e-4);
+        assert_eq!(parsed.dial_colors.low, Some([0x11, 0x22, 0x33]));
+        assert!(!parsed.manual_idle_creep);
+        assert_eq!(parsed.manual_over_rev_limit, 0.0);
     }
 }

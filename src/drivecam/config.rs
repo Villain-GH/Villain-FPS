@@ -4,7 +4,7 @@
 // Copyright (c) 2026 reqlay
 // SPDX-License-Identifier: MIT
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
@@ -953,11 +953,68 @@ fn parse_template_sections(template: &str) -> Vec<IniSection<'_>> {
     sections
 }
 
+/// Parses per-vehicle seat overrides (`veh_eye_<8hex> = <up_m>, <fwd_m>`) from `fp-drivecam.ini`.
+pub fn parse_vehicle_eye_overrides(text: &str) -> BTreeMap<u32, (f32, f32)> {
+    let mut map = BTreeMap::new();
+    for raw in text.lines() {
+        let Some((key, val)) = ini_key_val(raw) else {
+            continue;
+        };
+        let lo = key.to_ascii_lowercase();
+        let Some(hex) = lo.strip_prefix("veh_eye_") else {
+            continue;
+        };
+        let Ok(hash) = u32::from_str_radix(hex, 16) else {
+            continue;
+        };
+        if hash == 0 {
+            continue;
+        }
+        let mut parts = val.split(',').map(str::trim);
+        if let (Some(up_s), Some(fwd_s)) = (parts.next(), parts.next())
+            && let (Ok(up), Ok(fwd)) = (up_s.parse::<f32>(), fwd_s.parse::<f32>())
+            && up.is_finite()
+            && fwd.is_finite()
+        {
+            map.insert(hash, (fwd.clamp(-0.25, 0.25), up.clamp(-0.25, 0.25)));
+        }
+    }
+    map
+}
+
+fn upsert_or_remove_ini_key(text: &str, key: &str, value: Option<&str>) -> String {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let existing = lines
+        .iter()
+        .rposition(|l| ini_key(l).is_some_and(|k| k.eq_ignore_ascii_case(key)));
+    match (existing, value) {
+        (Some(idx), Some(val)) => {
+            lines[idx] = format!("{key} = {val}");
+        }
+        (Some(idx), None) => {
+            lines.remove(idx);
+        }
+        (None, Some(val)) => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(format!("{key} = {val}"));
+        }
+        (None, None) => return text.to_owned(),
+    }
+    let mut out = lines.join(eol);
+    out.push_str(eol);
+    out
+}
+
 pub struct ConfigWatcher {
     path: PathBuf,
     mtime: Option<SystemTime>,
     last_poll: Option<Instant>,
     pub current: DriveCamConfig,
+    /// Per-vehicle model hash overrides: `model_hash -> (fwd_m, up_m)`.
+    pub vehicle_eyes: BTreeMap<u32, (f32, f32)>,
 }
 
 impl ConfigWatcher {
@@ -974,6 +1031,7 @@ impl ConfigWatcher {
             mtime: None,
             last_poll: None,
             current: DriveCamConfig::default(),
+            vehicle_eyes: BTreeMap::new(),
         };
         w.reload_if_changed(Instant::now(), true);
         w
@@ -993,6 +1051,70 @@ impl ConfigWatcher {
         let Some(updated) = set_ini_value(&text, "drivecam_active", value) else {
             return false;
         };
+        if updated == text {
+            return true;
+        }
+        if fs::write(&self.path, updated).is_err() {
+            return false;
+        }
+        if let Ok(mtime) = fs::metadata(&self.path).and_then(|m| m.modified()) {
+            self.mtime = Some(mtime);
+        }
+        true
+    }
+
+    /// Rewrites one or more keys in `fp-drivecam.ini`, preserving comments and updating `mtime`.
+    pub fn persist_keys(&mut self, pairs: &[(&str, String)]) -> bool {
+        let Ok(mut text) = fs::read_to_string(&self.path) else {
+            return false;
+        };
+        let mut changed = false;
+        for (k, v) in pairs {
+            let updated = set_ini_value(&text, k, v)
+                .unwrap_or_else(|| upsert_or_remove_ini_key(&text, k, Some(v)));
+            if updated != text {
+                text = updated;
+                changed = true;
+            }
+        }
+        if !changed {
+            return true;
+        }
+        if fs::write(&self.path, text).is_err() {
+            return false;
+        }
+        if let Ok(mtime) = fs::metadata(&self.path).and_then(|m| m.modified()) {
+            self.mtime = Some(mtime);
+        }
+        true
+    }
+
+    /// Persists or clears a per-vehicle eye offset (`veh_eye_<8hex> = <up_m>, <fwd_m>`) in `fp-drivecam.ini`.
+    pub fn persist_vehicle_eye(&mut self, model_hash: u32, offset: Option<(f32, f32)>) -> bool {
+        if model_hash == 0 {
+            return false;
+        }
+        match offset {
+            Some((fwd, up)) => {
+                self.vehicle_eyes
+                    .insert(model_hash, (fwd.clamp(-0.25, 0.25), up.clamp(-0.25, 0.25)));
+            }
+            None => {
+                self.vehicle_eyes.remove(&model_hash);
+            }
+        }
+        let key = format!("veh_eye_{model_hash:08x}");
+        let val = offset.map(|(fwd, up)| {
+            format!(
+                "{:.3}, {:.3}",
+                up.clamp(-0.25, 0.25),
+                fwd.clamp(-0.25, 0.25)
+            )
+        });
+        let Ok(text) = fs::read_to_string(&self.path) else {
+            return false;
+        };
+        let updated = upsert_or_remove_ini_key(&text, &key, val.as_deref());
         if updated == text {
             return true;
         }
@@ -1025,6 +1147,7 @@ impl ConfigWatcher {
         }
         if let Ok(text) = fs::read_to_string(&self.path) {
             self.current = DriveCamConfig::parse(&text);
+            self.vehicle_eyes = parse_vehicle_eye_overrides(&text);
             self.mtime = Some(mtime);
             return true;
         }
@@ -1035,6 +1158,19 @@ impl ConfigWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vehicle_eye_overrides_roundtrip_and_survive_migrate() {
+        let base = DriveCamConfig::default_ini();
+        let with_car = upsert_or_remove_ini_key(base, "veh_eye_1a2b3c4d", Some("0.045, -0.020"));
+        assert!(DriveCamConfig::migrate_ini(&with_car).is_none());
+        let parsed = parse_vehicle_eye_overrides(&with_car);
+        let &(fwd, up) = parsed.get(&0x1a2b_3c4d).expect("override parsed");
+        assert!((up - 0.045).abs() < 1e-4);
+        assert!((fwd + 0.020).abs() < 1e-4);
+        let cleared = upsert_or_remove_ini_key(&with_car, "veh_eye_1a2b3c4d", None);
+        assert!(parse_vehicle_eye_overrides(&cleared).is_empty());
+    }
 
     #[test]
     fn migrate_returns_none_when_all_keys_present() {

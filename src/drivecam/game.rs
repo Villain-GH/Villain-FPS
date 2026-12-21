@@ -89,8 +89,11 @@ const VEH_COMPS: CompStore = CompStore {
     pools: 0x0abb_e000,
     handle_type: 0x0004_0000,
 };
+const VEH_COMP_BRAKE: usize = 0x0c;
 const VEH_COMP_TRANSMISSION: usize = 0x10;
 const VEH_COMP_POWERTRAIN: usize = 0x12;
+const POWER_FLAGS_OFF: u64 = 0x10;
+const POWER_ENGINE_RUNNING_BIT: u8 = 0x04;
 const POWER_ENGINE_COUNT_OFF: u64 = 0xec;
 const POWER_ENGINES_OFF: u64 = 0xf0;
 // rad/s, written by the drivetrain solver
@@ -263,6 +266,7 @@ pub unsafe fn cam_cycle_prompt_fired(base: usize) -> bool {
 pub struct VehicleSeat {
     pub ptr: u64,
     pub class: VehicleClass,
+    pub model_hash: u32,
     pub pose: Pose,
     pub paused: bool,
 }
@@ -276,13 +280,24 @@ pub unsafe fn active_vehicle_seat(base: usize, include_aircraft: bool) -> Option
         }
         let paused = !in_play(base);
         let (veh, _, _, class) = player_vehicle_raw(base, include_aircraft)?;
+        let model_hash = vehicle_model_hash(veh).unwrap_or(0);
         let pose = read_entity_pose(veh)?;
         Some(VehicleSeat {
             ptr: veh,
             class,
+            model_hash,
             pose,
             paused,
         })
+    }
+}
+
+/// Reads the vehicle's current seat class + model hash even when the idle/cinematic camera is active.
+pub unsafe fn player_vehicle_seat_identity(base: usize) -> Option<(VehicleClass, u32)> {
+    unsafe {
+        let (veh, _, _, class) = player_vehicle_raw(base, true)?;
+        let model_hash = vehicle_model_hash(veh).unwrap_or(0);
+        Some((class, model_hash))
     }
 }
 
@@ -653,6 +668,18 @@ unsafe fn vehicle_type(veh: u64) -> Option<u32> {
     }
 }
 
+/// Reads the 32-bit model hash from `veh -> model_info (+0x20) -> +0x60` (verified from `GET_ENTITY_MODEL`).
+unsafe fn vehicle_model_hash(veh: u64) -> Option<u32> {
+    unsafe {
+        let model_info = read::<u64>(veh + 0x20)?;
+        if !ptr_ok(model_info) {
+            return None;
+        }
+        let hash = read::<u32>(model_info + 0x60)?;
+        (hash != 0).then_some(hash)
+    }
+}
+
 unsafe fn read_vec3(ptr: u64) -> Option<Vec3> {
     unsafe { read::<[f32; 3]>(ptr).map(|[x, y, z]| Vec3::new(x, y, z)) }
 }
@@ -758,6 +785,436 @@ unsafe fn bike_peek_scale(veh: u64) -> f32 {
         CACHED_SCALE.store(scale.to_bits(), Ordering::Relaxed);
         CACHED_BOUND.store(bound, Ordering::Release);
         scale
+    }
+}
+
+/// Snapshot of the player's current vehicle for transmission logic (pure ECS memory reads).
+#[derive(Clone, Copy, Debug)]
+pub struct PlayerVehInfo {
+    pub ptr: u64,
+    pub handle: u32,
+    pub is_land_geared: bool,
+    pub armed: bool,
+    pub engine_running: bool,
+}
+
+/// Reads the player's current vehicle directly from ECS memory (works in both 1st and 3rd person,
+/// including when the engine is off). Returns `None` when on foot or no local player exists.
+pub unsafe fn player_veh_info(base: usize) -> Option<PlayerVehInfo> {
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        if !ptr_ok(player) || read::<u8>(player + 0x30)? != ENTITY_TYPE_PED {
+            return None;
+        }
+        let ped_handle = read::<u32>(player + 0x9c)?;
+        let veh = vehicle_ped_is_in(base, ped_handle)?;
+        let veh_handle = read::<u32>(veh + 0x9c)?;
+        let vt = vehicle_type(veh).unwrap_or(0);
+        let is_land_geared = !matches!(
+            vt,
+            VEH_TYPE_PLANE
+                | VEH_TYPE_HELI
+                | VEH_TYPE_BLIMP
+                | VEH_TYPE_BICYCLE
+                | VEH_TYPE_BOAT
+                | VEH_TYPE_KAYAK
+        );
+        let armed = ped_is_armed(base, ped_handle);
+        let engine_running = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_POWERTRAIN)
+            .and_then(|(power, _)| read::<u8>(power + POWER_FLAGS_OFF))
+            .is_none_or(|flags| flags & POWER_ENGINE_RUNNING_BIT != 0);
+        Some(PlayerVehInfo {
+            ptr: veh,
+            handle: veh_handle,
+            is_land_geared,
+            armed,
+            engine_running,
+        })
+    }
+}
+
+/// Verified build 1.0.2.1 direct `CVehicle*` / ECS component control helpers (called only on the
+/// main simulation/camera thread). Every RVA is verified against its exact 8-byte prologue before
+/// any call is ever attempted, so a different build safely no-ops.
+pub mod veh_controls {
+    use std::ffi::c_void;
+    use std::ptr::null;
+    use std::sync::OnceLock;
+
+    use super::{VEH_COMP_BRAKE, VEH_COMPS, comp_with_size, ptr_ok, read};
+
+    const ENGINE_PART_HASH: u32 = 0xc647_b0e0;
+    const DMG_MGR_GLOBAL: usize = 0x0ab5_6e30;
+
+    const SET_BRAKE_RVA: usize = 0x0529_9b70;
+    const SET_BRAKE_PRO: [u8; 8] = [0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83];
+
+    const SET_HANDBRAKE_RVA: usize = 0x0529_9b00;
+    const SET_HANDBRAKE_PRO: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40, 0x89];
+
+    const SET_BRAKE_LIGHTS_RVA: usize = 0x05a1_7c00;
+    const SET_BRAKE_LIGHTS_PRO: [u8; 8] = [0x53, 0x48, 0x81, 0xec, 0x10, 0x01, 0x00, 0x00];
+
+    const SET_ENGINE_ON_RVA: usize = 0x01b8_a940;
+    const SET_ENGINE_ON_PRO: [u8; 8] = [0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83];
+
+    const GET_DMG_COMP_RO_RVA: usize = 0x04db_7b80;
+    const GET_DMG_COMP_RO_PRO: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 0x15];
+
+    const GET_DMG_COMP_RW_RVA: usize = 0x0504_9640;
+    const GET_DMG_COMP_RW_PRO: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 0x15];
+
+    const HAS_DMG_COMP_RVA: usize = 0x051e_64e0;
+    const HAS_DMG_COMP_PRO: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0xc4, 0xe2, 0x78];
+
+    const ENSURE_DMG_COMP_RVA: usize = 0x01a6_1c00;
+    const ENSURE_DMG_COMP_PRO: [u8; 8] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x48, 0x48, 0x89];
+
+    const GET_MODEL_DMG_RVA: usize = 0x0038_9ab0;
+    const GET_MODEL_DMG_PRO: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x60, 0x8b];
+
+    const FIND_DMG_IDX_RVA: usize = 0x0038_9a50;
+    const FIND_DMG_IDX_PRO: [u8; 8] = [0x31, 0xc0, 0x85, 0xc9, 0x74, 0x1c, 0x89, 0xc9];
+
+    const READ_DMG_PART_RVA: usize = 0x04f7_c510;
+    const READ_DMG_PART_PRO: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
+
+    const APPLY_DMG_PART_RVA: usize = 0x01d6_4c00;
+    const APPLY_DMG_PART_PRO: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+
+    const VEH_FIX_RVA: usize = 0x01d1_b1c0;
+    const VEH_FIX_PRO: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce];
+
+    const FP_SET_HEADING_PITCH_RVA: usize = 0x05df_3830;
+    const FP_SET_HEADING_PITCH_PRO: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xe0, 0x00];
+    const FP_HEADING_CACHE_OFF: usize = 0x4890;
+
+    // Traffic & parked vehicle per-frame multipliers and caps (verified via 0x95c700 reset fn).
+    const DENSITY_RESET_RVA: usize = 0x0095_c700;
+    const DENSITY_RESET_PRO: [u8; 8] = [0xc4, 0xe2, 0x79, 0x18, 0x05, 0xcf, 0xa7, 0x66];
+    const DENSITY_RANDOM_RVA: usize = 0x0a4a_7d14;
+    const DENSITY_ROADS_RVA: usize = 0x0a4a_7d18;
+    const DENSITY_VEH_CAP_RVA: usize = 0x0a4a_7d1c;
+    const DENSITY_PARKED_RVA: usize = 0x0a4a_7d20;
+    const DENSITY_PARKED_CAP_RVA: usize = 0x0a4a_7d24;
+
+    struct Verified {
+        brake: bool,
+        handbrake: bool,
+        brake_lights: bool,
+        engine_on: bool,
+        engine_health: bool,
+        veh_fix: bool,
+        fp_heading: bool,
+        density: bool,
+    }
+
+    static VERIFIED: OnceLock<Verified> = OnceLock::new();
+    static ORIG_VEH_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static ORIG_PARKED_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static VEH_CAP_RAISED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static PARKED_CAP_RAISED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    fn check(base: usize, rva: usize, pro: [u8; 8]) -> bool {
+        crate::read_mem::<[u8; 8]>(base + rva) == Some(pro)
+    }
+
+    fn verified(base: usize) -> &'static Verified {
+        VERIFIED.get_or_init(|| {
+            let v = Verified {
+                brake: check(base, SET_BRAKE_RVA, SET_BRAKE_PRO),
+                handbrake: check(base, SET_HANDBRAKE_RVA, SET_HANDBRAKE_PRO),
+                brake_lights: check(base, SET_BRAKE_LIGHTS_RVA, SET_BRAKE_LIGHTS_PRO),
+                engine_on: check(base, SET_ENGINE_ON_RVA, SET_ENGINE_ON_PRO),
+                engine_health: check(base, GET_DMG_COMP_RO_RVA, GET_DMG_COMP_RO_PRO)
+                    && check(base, GET_DMG_COMP_RW_RVA, GET_DMG_COMP_RW_PRO)
+                    && check(base, HAS_DMG_COMP_RVA, HAS_DMG_COMP_PRO)
+                    && check(base, ENSURE_DMG_COMP_RVA, ENSURE_DMG_COMP_PRO)
+                    && check(base, GET_MODEL_DMG_RVA, GET_MODEL_DMG_PRO)
+                    && check(base, FIND_DMG_IDX_RVA, FIND_DMG_IDX_PRO)
+                    && check(base, READ_DMG_PART_RVA, READ_DMG_PART_PRO)
+                    && check(base, APPLY_DMG_PART_RVA, APPLY_DMG_PART_PRO),
+                veh_fix: check(base, VEH_FIX_RVA, VEH_FIX_PRO),
+                fp_heading: check(base, FP_SET_HEADING_PITCH_RVA, FP_SET_HEADING_PITCH_PRO),
+                density: check(base, DENSITY_RESET_RVA, DENSITY_RESET_PRO),
+            };
+            crate::log(&format!(
+                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, fp_heading={}, density={})",
+                v.brake,
+                v.handbrake,
+                v.brake_lights,
+                v.engine_on,
+                v.engine_health,
+                v.veh_fix,
+                v.fp_heading,
+                v.density
+            ));
+            v
+        })
+    }
+
+    pub unsafe fn set_brake(base: usize, veh_handle: u32, amount: f32) {
+        if base == 0 || !verified(base).brake {
+            return;
+        }
+        unsafe {
+            let Some((comp, _)) = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_BRAKE)
+            else {
+                return;
+            };
+            let f: unsafe extern "win64" fn(*mut c_void, f32, u32) =
+                std::mem::transmute(base + SET_BRAKE_RVA);
+            f(comp as *mut c_void, amount, 0);
+        }
+    }
+
+    pub unsafe fn set_handbrake(base: usize, veh_handle: u32, on: bool) {
+        if base == 0 || !verified(base).handbrake {
+            return;
+        }
+        unsafe {
+            let Some((comp, _)) = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_BRAKE)
+            else {
+                return;
+            };
+            let f: unsafe extern "win64" fn(*mut c_void, u8) =
+                std::mem::transmute(base + SET_HANDBRAKE_RVA);
+            f(comp as *mut c_void, u8::from(on));
+        }
+    }
+
+    pub unsafe fn set_brake_lights(base: usize, veh_ptr: u64, on: bool) {
+        if base == 0 || !ptr_ok(veh_ptr) || !verified(base).brake_lights {
+            return;
+        }
+        unsafe {
+            let f: unsafe extern "win64" fn(*mut c_void, u8) =
+                std::mem::transmute(base + SET_BRAKE_LIGHTS_RVA);
+            f(veh_ptr as *mut c_void, u8::from(on));
+        }
+    }
+
+    pub unsafe fn set_engine_on(
+        base: usize,
+        veh_ptr: u64,
+        on: bool,
+        instantly: bool,
+        no_auto_start: bool,
+    ) {
+        if base == 0 || !ptr_ok(veh_ptr) || !verified(base).engine_on {
+            return;
+        }
+        unsafe {
+            let f: unsafe extern "win64" fn(*mut c_void, u8, u8, f32, u8) =
+                std::mem::transmute(base + SET_ENGINE_ON_RVA);
+            f(
+                veh_ptr as *mut c_void,
+                u8::from(on),
+                u8::from(instantly),
+                -1.0,
+                u8::from(no_auto_start),
+            );
+        }
+    }
+
+    pub unsafe fn get_engine_health(base: usize, veh_ptr: u64, veh_handle: u32) -> Option<f32> {
+        if base == 0 || !ptr_ok(veh_ptr) || !verified(base).engine_health {
+            return None;
+        }
+        unsafe {
+            let get_comp: unsafe extern "win64" fn(u32) -> *mut c_void =
+                std::mem::transmute(base + GET_DMG_COMP_RO_RVA);
+            let dmg_comp = get_comp(veh_handle);
+            if dmg_comp.is_null() {
+                // Pristine vehicles do not allocate a damage component until first damaged.
+                return Some(1.0);
+            }
+            let get_model_dmg: unsafe extern "win64" fn(*mut c_void) -> *const c_void =
+                std::mem::transmute(base + GET_MODEL_DMG_RVA);
+            let model_dmg = get_model_dmg(veh_ptr as *mut c_void) as u64;
+            if !ptr_ok(model_dmg) {
+                return None;
+            }
+            let count = read::<u32>(model_dmg + 0x2c)?;
+            let arr = read::<u64>(model_dmg + 0x30)?;
+            if count == 0 || !ptr_ok(arr) {
+                return None;
+            }
+            let find_idx: unsafe extern "win64" fn(u32, u64, u32) -> u32 =
+                std::mem::transmute(base + FIND_DMG_IDX_RVA);
+            let idx = find_idx(count, arr, ENGINE_PART_HASH);
+            if idx >= count {
+                return None;
+            }
+            let entry = arr + u64::from(idx) * 24;
+            if read::<u32>(entry) != Some(ENGINE_PART_HASH) {
+                return None;
+            }
+            let read_part: unsafe extern "win64" fn(*mut c_void, u64, u32) -> f32 =
+                std::mem::transmute(base + READ_DMG_PART_RVA);
+            let dmg = read_part(dmg_comp, entry, 1000);
+            if !dmg.is_finite() {
+                return None;
+            }
+            let hp = (1.0 - dmg).clamp(0.0, 1.5);
+            (hp <= 1.5).then_some(hp)
+        }
+    }
+
+    pub unsafe fn set_engine_health(base: usize, veh_ptr: u64, veh_handle: u32, target_hp: f32) {
+        if base == 0 || !ptr_ok(veh_ptr) || !verified(base).engine_health {
+            return;
+        }
+        // Build 1.0.2.1 scales (1.0 - arg) by 5x internally; compensate so wear applies linearly.
+        let clamped = target_hp.clamp(0.0, 1.0);
+        let dmg_arg = (1.0 - clamped) / 5.0;
+        unsafe {
+            let has_comp: unsafe extern "win64" fn(u32) -> u8 =
+                std::mem::transmute(base + HAS_DMG_COMP_RVA);
+            if has_comp(veh_handle) == 0 {
+                let Some(mgr) = read::<u64>((base + DMG_MGR_GLOBAL) as u64).filter(|&p| ptr_ok(p))
+                else {
+                    return;
+                };
+                let ensure_comp: unsafe extern "win64" fn(*mut c_void, *mut c_void) =
+                    std::mem::transmute(base + ENSURE_DMG_COMP_RVA);
+                ensure_comp(mgr as *mut c_void, veh_ptr as *mut c_void);
+            }
+            let get_comp: unsafe extern "win64" fn(u32) -> *mut c_void =
+                std::mem::transmute(base + GET_DMG_COMP_RW_RVA);
+            let dmg_comp = get_comp(veh_handle);
+            if dmg_comp.is_null() {
+                return;
+            }
+            let zero_ctx = [0u64; 3];
+            let apply_part: unsafe extern "win64" fn(
+                *mut c_void,
+                u32,
+                f32,
+                u8,
+                u8,
+                *const c_void,
+                *const [u64; 3],
+                u8,
+            ) = std::mem::transmute(base + APPLY_DMG_PART_RVA);
+            apply_part(
+                dmg_comp,
+                ENGINE_PART_HASH,
+                dmg_arg,
+                1,
+                0,
+                null(),
+                &zero_ctx,
+                1,
+            );
+        }
+    }
+
+    /// Calls native `CVehicle::Fix` (`VEHICLE::SET_VEHICLE_FIXED` target) on the main game thread.
+    pub unsafe fn repair_vehicle(base: usize, veh_ptr: u64) -> bool {
+        if base == 0 || !ptr_ok(veh_ptr) || !verified(base).veh_fix {
+            return false;
+        }
+        unsafe {
+            let f: unsafe extern "win64" fn(*mut c_void) = std::mem::transmute(base + VEH_FIX_RVA);
+            f(veh_ptr as *mut c_void);
+        }
+        true
+    }
+
+    /// Re-orients `camFirstPerson`'s embedded `camLookHelper` (`+0x1080`) to the given world
+    /// heading and pitch (radians). Safe to call on the main thread from `camFirstPerson::Finalize`.
+    pub unsafe fn set_fp_look_heading_pitch(
+        base: usize,
+        cam: *mut u8,
+        heading: f32,
+        pitch: f32,
+    ) -> bool {
+        if base == 0
+            || cam.is_null()
+            || !ptr_ok(cam as u64)
+            || !heading.is_finite()
+            || !pitch.is_finite()
+            || !verified(base).fp_heading
+        {
+            return false;
+        }
+        let helper = (cam as u64) + super::CAM_LOOK_HELPER_OFF;
+        if unsafe { read::<u64>(helper) } != Some((base + super::CAM_LOOK_HELPER_VTABLE) as u64) {
+            return false;
+        }
+        unsafe {
+            let f: unsafe extern "win64" fn(*mut c_void, f32, f32) =
+                std::mem::transmute(base + FP_SET_HEADING_PITCH_RVA);
+            f(helper as *mut c_void, heading, pitch);
+            cam.add(FP_HEADING_CACHE_OFF)
+                .cast::<f32>()
+                .write_unaligned(heading);
+        }
+        true
+    }
+
+    /// Applies per-frame driving traffic and parked vehicle density multipliers (0.0..=3.0).
+    /// When set to 1.0, leaves the title's own multipliers untouched and restores any raised cap.
+    pub unsafe fn apply_traffic_density(base: usize, traffic: f32, parked: f32) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if base == 0 || !verified(base).density {
+            return;
+        }
+        let t = traffic.clamp(0.0, 3.0);
+        let p = parked.clamp(0.0, 3.0);
+        unsafe {
+            if (t - 1.0).abs() > 0.005 {
+                ((base + DENSITY_RANDOM_RVA) as *mut f32).write_volatile(t);
+                ((base + DENSITY_ROADS_RVA) as *mut f32).write_volatile(t);
+                if t > 1.0 {
+                    let cap_ptr = (base + DENSITY_VEH_CAP_RVA) as *mut f32;
+                    let cur = cap_ptr.read_volatile();
+                    if !VEH_CAP_RAISED.swap(true, Relaxed) && cur.is_finite() {
+                        ORIG_VEH_CAP.store(cur.to_bits(), Relaxed);
+                    }
+                    if !cur.is_finite() || cur < t {
+                        cap_ptr.write_volatile(t);
+                    }
+                } else if VEH_CAP_RAISED.swap(false, Relaxed) {
+                    let orig = f32::from_bits(ORIG_VEH_CAP.load(Relaxed));
+                    if orig.is_finite() && orig > 0.0 {
+                        ((base + DENSITY_VEH_CAP_RVA) as *mut f32).write_volatile(orig);
+                    }
+                }
+            } else if VEH_CAP_RAISED.swap(false, Relaxed) {
+                let orig = f32::from_bits(ORIG_VEH_CAP.load(Relaxed));
+                if orig.is_finite() && orig > 0.0 {
+                    ((base + DENSITY_VEH_CAP_RVA) as *mut f32).write_volatile(orig);
+                }
+            }
+
+            if (p - 1.0).abs() > 0.005 {
+                ((base + DENSITY_PARKED_RVA) as *mut f32).write_volatile(p);
+                if p > 1.0 {
+                    let cap_ptr = (base + DENSITY_PARKED_CAP_RVA) as *mut f32;
+                    let cur = cap_ptr.read_volatile();
+                    if !PARKED_CAP_RAISED.swap(true, Relaxed) && cur.is_finite() {
+                        ORIG_PARKED_CAP.store(cur.to_bits(), Relaxed);
+                    }
+                    if !cur.is_finite() || cur < p {
+                        cap_ptr.write_volatile(p);
+                    }
+                } else if PARKED_CAP_RAISED.swap(false, Relaxed) {
+                    let orig = f32::from_bits(ORIG_PARKED_CAP.load(Relaxed));
+                    if orig.is_finite() && orig > 0.0 {
+                        ((base + DENSITY_PARKED_CAP_RVA) as *mut f32).write_volatile(orig);
+                    }
+                }
+            } else if PARKED_CAP_RAISED.swap(false, Relaxed) {
+                let orig = f32::from_bits(ORIG_PARKED_CAP.load(Relaxed));
+                if orig.is_finite() && orig > 0.0 {
+                    ((base + DENSITY_PARKED_CAP_RVA) as *mut f32).write_volatile(orig);
+                }
+            }
+        }
     }
 }
 

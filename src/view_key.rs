@@ -1,6 +1,8 @@
-//! Keyboard side of the drivecam View long press: hooks `IGameInputReading::GetKeyState`
-//! (vtable +0x78) so a held `V` can be kept from the game and a short press replayed as a tap.
-//! The title reads the keyboard through GameInput on both Windows (launcher) and Linux (PengVIn).
+//! Cross-platform keyboard hook via `IGameInputReading::GetKeyState` (vtable +0x78).
+//! Runs on both Windows (VODKA/LARP) and Linux (PengVIn) without Win32 polling:
+//! - Live settings overlay toggle (`F7`) and navigation keys when open
+//! - NativeTransmission keyboard shifting (`[`, `]`, `-`, `=`, `0`)
+//! - DriveCam `V` long-press toggle
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
@@ -16,6 +18,18 @@ const READING_GET_KEY_STATE_SLOT: usize = 15;
 
 const VK_V: u8 = b'V';
 const SCAN_V: u32 = 0x2f;
+#[cfg(not(unix))]
+const VK_CONTROL: u8 = 0x11;
+#[cfg(not(unix))]
+const VK_MENU: u8 = 0x12;
+#[cfg(not(unix))]
+const VK_LCONTROL: u8 = 0xA2;
+#[cfg(not(unix))]
+const VK_RCONTROL: u8 = 0xA3;
+#[cfg(not(unix))]
+const VK_LMENU: u8 = 0xA4;
+#[cfg(not(unix))]
+const VK_RMENU: u8 = 0xA5;
 
 /// `GameInputKeyState`.
 #[repr(C)]
@@ -47,12 +61,53 @@ unsafe extern "win64" fn hk_get_key_state(this: *mut c_void, max: u32, out: *mut
     filter_keys(keys, n, Instant::now()) as u32
 }
 
-/// Applies the View long press to one keyboard reading. Returns the new key count.
-fn filter_keys(keys: &mut [KeyState], n: usize, now: Instant) -> usize {
+/// Applies overlay menu, transmission keyboard bindings, and View long press to one keyboard reading.
+#[allow(unused_mut)]
+fn filter_keys(keys: &mut [KeyState], mut n: usize, now: Instant) -> usize {
+    // On Linux/PengVIn, `listeners.input.keys` + `captures` + `session.focus(true)` already
+    // processes overlay & transmission keyboard bindings directly. Here we strip all GameInput
+    // keys while the overlay is open (belt-and-suspenders) and keep `V` long-press active.
+    #[cfg(unix)]
+    {
+        if crate::overlay_menu::is_open() {
+            return 0;
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let mut vks = [0u8; 32];
+        let vk_count = n.min(vks.len());
+        let mut modifier_held = false;
+        for i in 0..vk_count {
+            let vk = keys[i].virtual_key;
+            vks[i] = vk;
+            if matches!(
+                vk,
+                VK_CONTROL | VK_MENU | VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU
+            ) {
+                modifier_held = true;
+            }
+        }
+        let held = &vks[..vk_count];
+
+        let (overlay_open, overlay_strip) =
+            crate::overlay_menu::filter_keyboard(held, modifier_held, now);
+        if overlay_open {
+            // While overlay is open, strip all GameInput keys so WASD/Q/E/arrows never leak.
+            return 0;
+        }
+        n = remove_vks(keys, n, &overlay_strip);
+
+        let gb_strip = crate::manual_gearbox::filter_keyboard(held, modifier_held, now);
+        n = remove_vks(keys, n, &gb_strip);
+    }
+
+    // DriveCam View long press (`V`).
     let down = keys[..n].iter().any(|k| k.virtual_key == VK_V);
     let pass = crate::drivecam::KEY_VIEW.step(down, now);
     if down && !pass {
-        return remove_v(keys, n);
+        return remove_vk(keys, n, VK_V);
     }
     if pass && !down && n < keys.len() {
         keys[n] = KeyState {
@@ -66,10 +121,29 @@ fn filter_keys(keys: &mut [KeyState], n: usize, now: Instant) -> usize {
     n
 }
 
-fn remove_v(keys: &mut [KeyState], n: usize) -> usize {
+fn remove_vk(keys: &mut [KeyState], n: usize, vk: u8) -> usize {
+    if vk == 0 {
+        return n;
+    }
     let mut kept = 0;
     for i in 0..n {
-        if keys[i].virtual_key != VK_V {
+        if keys[i].virtual_key != vk {
+            keys[kept] = keys[i];
+            kept += 1;
+        }
+    }
+    kept
+}
+
+#[cfg(not(unix))]
+fn remove_vks(keys: &mut [KeyState], n: usize, strip: &[u8]) -> usize {
+    if !strip.iter().any(|&v| v != 0) {
+        return n;
+    }
+    let mut kept = 0;
+    for i in 0..n {
+        let vk = keys[i].virtual_key;
+        if vk == 0 || !strip.contains(&vk) {
             keys[kept] = keys[i];
             kept += 1;
         }
@@ -154,7 +228,7 @@ mod tests {
     #[test]
     fn removing_v_keeps_the_other_keys_in_order() {
         let mut keys = [key(b'W'), key(VK_V), key(b'A'), key(0)];
-        assert_eq!(remove_v(&mut keys, 3), 2);
+        assert_eq!(remove_vk(&mut keys, 3, VK_V), 2);
         assert_eq!((keys[0].virtual_key, keys[1].virtual_key), (b'W', b'A'));
     }
 

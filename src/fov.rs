@@ -5,9 +5,11 @@
 //! When a camera row is `default` (0), nothing is written so PengVIn's Pause Menu FOV
 //! or the title's stock FOV passes through untouched.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+
+use pengvin_mod::{Install, RegsEx};
 
 use crate::config::Config;
 
@@ -18,6 +20,12 @@ const MIN_VFOV: f32 = 1.0;
 const MAX_VFOV: f32 = 130.0;
 const HIP_MIN: f32 = 35.0;
 const HIP_MAX: f32 = 95.0;
+/// Reference vertical FOV (`0x69c3f14`) used by the game's LOD/texture-streaming distance scaler
+/// (`0x7fec80`). Capping the FOV seen by that call keeps distant textures & LODs crisp when FOV
+/// is widened to 90°+ while leaving zoomed-in scopes (< 45°) untouched.
+const LOD_STREAM_CAP_VFOV: f32 = 45.0;
+const LOD_CALL_SITE: usize = 0x007f_e8e1;
+const LOD_CALL_TARGET: usize = 0x007f_ec80;
 pub const THIRD_FOOT_STOCK_VFOV: f32 = 49.55;
 pub const MIN_DEG: f32 = 60.0;
 pub const MAX_DEG: f32 = 130.0;
@@ -138,6 +146,11 @@ impl Dwell {
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+static LOD_FIX_ENABLED: AtomicBool = AtomicBool::new(true);
+static TRAFFIC_DENSITY_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static PARKED_DENSITY_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static REPAIR_PENDING: AtomicBool = AtomicBool::new(false);
+static LAST_REPAIR_OK_MS: AtomicU64 = AtomicU64::new(0);
 static TARGET_DEG: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
 static ORIG: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
@@ -152,12 +165,58 @@ static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 pub fn apply_config(cfg: &Config) {
     ENABLED.store(cfg.fov_enabled, Ordering::Release);
+    LOD_FIX_ENABLED.store(cfg.fov_lod_fix, Ordering::Release);
+    TRAFFIC_DENSITY_BITS.store(
+        cfg.traffic_density.clamp(0.0, 3.0).to_bits(),
+        Ordering::Release,
+    );
+    PARKED_DENSITY_BITS.store(
+        cfg.parked_density.clamp(0.0, 3.0).to_bits(),
+        Ordering::Release,
+    );
     TARGET_DEG[Cam::ThirdFoot as usize].store(cfg.third_person_foot.to_bits(), Ordering::Release);
     TARGET_DEG[Cam::ThirdVehicle as usize]
         .store(cfg.third_person_vehicle.to_bits(), Ordering::Release);
     TARGET_DEG[Cam::FirstFoot as usize].store(cfg.first_person_foot.to_bits(), Ordering::Release);
     TARGET_DEG[Cam::FirstVehicle as usize]
         .store(cfg.first_person_vehicle.to_bits(), Ordering::Release);
+}
+
+/// Queues a full repair of the player's current vehicle for execution on the main game thread.
+pub fn queue_repair_vehicle() {
+    REPAIR_PENDING.store(true, Ordering::Release);
+}
+
+/// True for 1.5 s after a queued vehicle repair succeeds (for UI button feedback).
+pub fn repaired_recently() -> bool {
+    let t = LAST_REPAIR_OK_MS.load(Ordering::Relaxed);
+    t != 0 && (START.elapsed().as_millis() as u64 + 1).saturating_sub(t) < 1500
+}
+
+unsafe extern "win64" fn before_lod_fov(regs: *mut RegsEx) {
+    if !LOD_FIX_ENABLED.load(Ordering::Relaxed) || !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let regs = unsafe { &mut *regs };
+    let p = regs.xmm[0].as_mut_ptr().cast::<f32>();
+    let vfov = unsafe { p.read_unaligned() };
+    if vfov.is_finite() && vfov > LOD_STREAM_CAP_VFOV {
+        unsafe { p.write_unaligned(LOD_STREAM_CAP_VFOV) };
+    }
+}
+
+/// Hooks `call 0x7fec80` (`CStreaming` / LOD & texture mip distance scaler) so widening FOV
+/// past stock never makes distant buildings, roads, or vehicles drop to blurry low-res mips.
+pub fn install_lod_fix(base: usize, inst: &mut Install) -> bool {
+    let site = base + LOD_CALL_SITE;
+    let target = base + LOD_CALL_TARGET;
+    let ok = unsafe { inst.call_ex(site, target, Some(before_lod_fov), None, None, false) };
+    crate::log(&if ok {
+        format!("fov: hooked LOD/mip distance scaler at {site:#x} (high-FOV distant blur fix)")
+    } else {
+        format!("fov: LOD/mip scaler hook failed at {site:#x} (different build?)")
+    });
+    ok
 }
 
 fn current_target(cam: Cam) -> f32 {
@@ -199,8 +258,32 @@ const ROUTINES: [Routine; 3] = [
     },
 ];
 
+static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
+
 #[inline(always)]
 unsafe fn after(i: usize, cam: usize) {
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    if base != 0 {
+        crate::manual_gearbox::main_thread_tick(base);
+        unsafe {
+            crate::drivecam::veh_controls::apply_traffic_density(
+                base,
+                f32::from_bits(TRAFFIC_DENSITY_BITS.load(Ordering::Relaxed)),
+                f32::from_bits(PARKED_DENSITY_BITS.load(Ordering::Relaxed)),
+            );
+        }
+        if REPAIR_PENDING.swap(false, Ordering::AcqRel)
+            && let Some(veh) = crate::drivecam::player_veh_info(base)
+            && unsafe { crate::drivecam::veh_controls::repair_vehicle(base, veh.ptr) }
+        {
+            unsafe {
+                crate::drivecam::veh_controls::set_engine_on(base, veh.ptr, true, true, false);
+            }
+            crate::manual_gearbox::clear_stall_after_repair();
+            LAST_REPAIR_OK_MS.store(START.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+            crate::log("vehicle: repaired current vehicle");
+        }
+    }
     if cam < 0x10000 {
         return;
     }
@@ -435,6 +518,7 @@ pub fn install(base: usize) -> usize {
         }
     }
     if done > 0 {
+        TITLE_BASE.store(base, Ordering::Release);
         context::start(base);
         crate::log(&format!(
             "fov: hooked {done}/3 gameplay camera vtable slots (chains PengVIn built-in FOV when set to default)"

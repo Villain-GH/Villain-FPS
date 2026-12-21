@@ -16,6 +16,7 @@ mod drivecam;
 mod exposure;
 mod fov;
 mod manual_gearbox;
+mod overlay_menu;
 mod phone_focus;
 mod shop;
 mod speedometer;
@@ -39,14 +40,148 @@ use pengvin_mod::Install;
 #[cfg(unix)]
 use pengvin_mod::hud::Overlay;
 #[cfg(unix)]
-use pengvin_mod::session::{Listeners, Pad, Session};
+use pengvin_mod::session::{BLOCK_ALL_PAD, BLOCK_KEYBOARD, BLOCK_MOUSE, Listeners, Pad, Session};
 
 #[cfg(unix)]
 use crate::config::IniWatcher;
 
+#[cfg(unix)]
+struct SyncSession(Session);
+#[cfg(unix)]
+unsafe impl Send for SyncSession {}
+#[cfg(unix)]
+unsafe impl Sync for SyncSession {}
+
 pub(crate) static HOST: OnceLock<Host> = OnceLock::new();
 #[cfg(unix)]
+static SESSION: OnceLock<SyncSession> = OnceLock::new();
+#[cfg(unix)]
 static INI: OnceLock<Mutex<IniWatcher>> = OnceLock::new();
+#[cfg(unix)]
+static MOUSE_LMB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(unix)]
+static MOUSE_WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Platform input/cursor bridge for `overlay_menu` (PengVIn ABI 2.5 on Linux, Win32 on Windows).
+pub(crate) mod platform_input {
+    #[cfg(unix)]
+    use super::SyncSession;
+    #[cfg(unix)]
+    use std::sync::atomic::Ordering;
+
+    #[cfg(unix)]
+    pub fn set_overlay_focus(open: bool) {
+        if let Some(SyncSession(s)) = super::SESSION.get() {
+            let _ = s.focus(open);
+            if s.major > 2 || (s.major == 2 && s.minor >= 5) {
+                (s.input_v25.set_cursor_visible)(s.input_v25.ctx, open);
+            }
+            if open {
+                s.input_ext
+                    .block(super::BLOCK_KEYBOARD | super::BLOCK_ALL_PAD | super::BLOCK_MOUSE);
+            }
+        }
+        if !open {
+            super::MOUSE_LMB.store(false, Ordering::Release);
+            super::MOUSE_WHEEL.store(0, Ordering::Release);
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn keep_overlay_blocked() {
+        if let Some(SyncSession(s)) = super::SESSION.get() {
+            s.input_ext
+                .block(super::BLOCK_KEYBOARD | super::BLOCK_ALL_PAD | super::BLOCK_MOUSE);
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn pointer_state(ov_w: f32, ov_h: f32) -> Option<(f32, f32, bool, i32)> {
+        let SyncSession(s) = super::SESSION.get()?;
+        if !(s.major > 2 || (s.major == 2 && s.minor >= 5)) {
+            return None;
+        }
+        let (mut x, mut y, mut w, mut h) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        unsafe { (s.input_v25.pointer_abs)(&mut x, &mut y, &mut w, &mut h) };
+        let px = if w > 1.0 && ov_w > 1.0 {
+            x * (ov_w / w)
+        } else {
+            x
+        };
+        let py = if h > 1.0 && ov_h > 1.0 {
+            y * (ov_h / h)
+        } else {
+            y
+        };
+        let lmb = super::MOUSE_LMB.load(Ordering::Acquire);
+        let wheel = super::MOUSE_WHEEL.swap(0, Ordering::AcqRel);
+        Some((px, py, lmb, wheel))
+    }
+
+    #[cfg(not(unix))]
+    pub fn set_overlay_focus(_open: bool) {}
+
+    #[cfg(not(unix))]
+    pub fn keep_overlay_blocked() {}
+
+    #[cfg(windows)]
+    pub fn pointer_state(ov_w: f32, ov_h: f32) -> Option<(f32, f32, bool, i32)> {
+        use std::ffi::c_void;
+
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[repr(C)]
+        struct Rect {
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetForegroundWindow() -> *mut c_void;
+            fn GetCursorPos(pt: *mut Point) -> i32;
+            fn ScreenToClient(hwnd: *mut c_void, pt: *mut Point) -> i32;
+            fn GetClientRect(hwnd: *mut c_void, rc: *mut Rect) -> i32;
+            fn GetAsyncKeyState(vkey: i32) -> i16;
+        }
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pt = Point { x: 0, y: 0 };
+        let mut rc = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if unsafe {
+            GetCursorPos(&mut pt) == 0
+                || ScreenToClient(hwnd, &mut pt) == 0
+                || GetClientRect(hwnd, &mut rc) == 0
+        } {
+            return None;
+        }
+        let cw = (rc.right - rc.left) as f32;
+        let ch = (rc.bottom - rc.top) as f32;
+        if cw <= 1.0 || ch <= 1.0 {
+            return None;
+        }
+        let px = (pt.x as f32) * (ov_w / cw);
+        let py = (pt.y as f32) * (ov_h / ch);
+        let lmb = unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 };
+        Some((px, py, lmb, 0))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn pointer_state(_ov_w: f32, _ov_h: f32) -> Option<(f32, f32, bool, i32)> {
+        None
+    }
+}
 
 pub(crate) fn log(msg: &str) {
     if let Some(host) = HOST.get() {
@@ -65,10 +200,17 @@ pub(crate) fn read_mem<T: Copy>(addr: usize) -> Option<T> {
 pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     speedometer::apply_config(cfg);
     manual_gearbox::apply_config(cfg, initial);
+    overlay_menu::apply_config(cfg);
     drivecam::set_enabled(cfg.drivecam_enabled);
+    drivecam::set_entry_forward(cfg.vehicle_entry_forward);
     exposure::apply_config(cfg);
     phone_focus::set_enabled(cfg.phone_focus);
     fov::apply_config(cfg);
+    #[cfg(windows)]
+    {
+        win::first_person::set_enabled(cfg.first_person);
+        win::d3d12_overlay::set_hdr_paper_white_nits(cfg.hdr_paper_white_nits);
+    }
 }
 
 /// Title image base, for work done in the once-a-second reload callback.
@@ -96,19 +238,71 @@ extern "C" fn on_gamepad_mut(_slot: u32, connected: bool, pad: &mut Pad) -> u32 
     if !connected {
         return 0;
     }
-    pad.buttons = manual_gearbox::filter_pad(
+    let filtered = manual_gearbox::filter_pad(
         pad.buttons,
         pad.left_trigger,
         pad.right_trigger,
         Instant::now(),
     );
+    pad.buttons = filtered.buttons;
+    pad.left_trigger = filtered.left_trigger;
+    pad.right_trigger = filtered.right_trigger;
     0
+}
+
+#[cfg(unix)]
+unsafe extern "C" fn on_keys(ptr: *const u8, len: usize) {
+    let held = if ptr.is_null() || len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(ptr, len.min(256)) }
+    };
+    let modifier = held
+        .iter()
+        .any(|&vk| matches!(vk, 0x11 | 0x12 | 0xA2 | 0xA3 | 0xA4 | 0xA5));
+    let now = Instant::now();
+    let (open, _) = overlay_menu::filter_keyboard(held, modifier, now);
+    if !open {
+        let _ = manual_gearbox::filter_keyboard(held, modifier, now);
+    }
+}
+
+#[cfg(unix)]
+extern "C" fn on_captures(vk: u8) -> bool {
+    if overlay_menu::captures_key(vk) {
+        return true;
+    }
+    manual_gearbox::captures_key(vk)
+}
+
+#[cfg(unix)]
+extern "C" fn on_mouse(buttons: u8, _dx: i32, _dy: i32, wheel: i32) -> bool {
+    use std::sync::atomic::Ordering;
+    MOUSE_LMB.store((buttons & 1) != 0, Ordering::Release);
+    if overlay_menu::is_open() {
+        if wheel != 0 {
+            MOUSE_WHEEL.fetch_add(wheel, Ordering::AcqRel);
+        }
+        return true;
+    }
+    false
+}
+
+#[cfg(unix)]
+extern "C" fn on_wheel(delta: i32) -> bool {
+    use std::sync::atomic::Ordering;
+    if overlay_menu::is_open() {
+        MOUSE_WHEEL.fetch_add(delta, Ordering::AcqRel);
+        return true;
+    }
+    false
 }
 
 #[cfg(unix)]
 extern "C" fn on_overlay(ov: &Overlay) {
     let Some(host) = HOST.get() else { return };
     speedometer::draw(ov, host.base);
+    overlay_menu::draw(ov, host.base);
 }
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -120,9 +314,9 @@ static PENGVIN_MOD_META: [u8; MOD_META.len()] = bytes_of(MOD_META);
 
 #[cfg(unix)]
 const MOD_META: &str = concat!(
-    r#"{"name":"Villain-FPS","author":"Villain-GH","version":""#,
+    r#"{"name":"Villain-FPV","author":"Villain-GH","version":""#,
     env!("CARGO_PKG_VERSION"), // concat! takes literals only, so not VERSION
-    r#"","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.3), 4-style speedometer with custom color zones, Manual 6 + clutch, 4-camera FOV, and phone focus fix."}"#
+    r#"","repo":"Villain-GH/Villain-FPS","description":"First-person driving camera (fp-drivecam v0.5.3 + per-class seats), 5-layout speedometer with live overlay/color selector, gated manual shifting (NativeTransmission v0.2.1), 4-camera FOV, exposure ramp, and phone focus fix."}"#
 );
 
 #[cfg(unix)]
@@ -152,6 +346,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     listeners: &mut Listeners,
 ) -> bool {
     let _ = HOST.set(session.host);
+    let _ = SESSION.set(SyncSession(*session));
     let ini = if ini_path.is_null() {
         PathBuf::from("villain_fps.ini")
     } else {
@@ -175,19 +370,25 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let exp = exposure::install(base, install);
     let pf = phone_focus::start(base).is_ok();
     let fovs = fov::install(base);
+    let lod = fov::install_lod_fix(base, install);
 
     listeners.input.reload = Some(on_reload);
+    listeners.input.keys = Some(on_keys);
+    listeners.input.captures = Some(on_captures);
+    listeners.input.wheel = Some(on_wheel);
+    listeners.mouse = Some(on_mouse);
     listeners.gamepad_mut = Some(on_gamepad_mut);
     listeners.overlay = Some(on_overlay);
 
     log(&format!(
-        "villain-fps v{VERSION} loaded (ini={}, manual6={}, drivecam={}, exposure={}, phone_focus={}, fov={}/3)",
+        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, exposure={}, phone_focus={}, fov={}/3, lod_fix={})",
         ini.display(),
         mg,
         dc,
         exp,
         pf,
-        fovs
+        fovs,
+        lod
     ));
     true
 }

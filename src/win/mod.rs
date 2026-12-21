@@ -202,8 +202,6 @@ mod runtime {
         let ini_path = mod_dir.join("villain_fps.ini");
         let mut watcher = IniWatcher::new(ini_path.clone());
         crate::apply_all(&watcher.current, true);
-        first_person::set_enabled(watcher.current.first_person);
-        d3d12_overlay::set_hdr_paper_white_nits(watcher.current.hdr_paper_white_nits);
 
         // Hook XInputGetState and DXGI immediately so we catch swapchain creation.
         let host_base = unsafe { ffi::GetModuleHandleW(null()) } as usize;
@@ -218,7 +216,7 @@ mod runtime {
             false
         };
         crate::log(&format!(
-            "villain-fps v{VERSION} (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
+            "villain-fpv v{VERSION} (Windows plugin) init: dir={} pad_hooks={pad_hooks} dxgi={dxgi_ok}",
             mod_dir.display()
         ));
 
@@ -249,8 +247,9 @@ mod runtime {
         let exp = crate::exposure::install(game_base, &mut install);
         let pf = crate::phone_focus::start(game_base).is_ok();
         let fovs = crate::fov::install(game_base);
+        let lod = crate::fov::install_lod_fix(game_base, &mut install);
         crate::log(&format!(
-            "villain-fps v{VERSION} loaded (ini={}, first_person={fp}, manual6={mg}, gameinput_pad={gi_pad}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3)",
+            "villain-fpv v{VERSION} loaded (ini={}, first_person={fp}, transmission={mg}, gameinput_pad={gi_pad}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3, lod_fix={lod})",
             ini_path.display()
         ));
 
@@ -262,10 +261,8 @@ mod runtime {
             unsafe { d3d12_overlay::maintain() };
             if watcher.reload(false) {
                 crate::apply_all(&watcher.current, false);
-                first_person::set_enabled(watcher.current.first_person);
-                d3d12_overlay::set_hdr_paper_white_nits(watcher.current.hdr_paper_white_nits);
                 crate::log(&format!(
-                    "villain-fps: reloaded {}",
+                    "villain-fpv: reloaded {}",
                     watcher.path().display()
                 ));
             }

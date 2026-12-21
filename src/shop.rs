@@ -34,6 +34,14 @@ pub fn clear() {
     }
 }
 
+/// Clears a stuck `IN_SHOP` / `MENU_OPEN` latch when the player is driving at speed in normal
+/// gameplay view (e.g. after leaving a Pay 'n' Spray / mod shop without `_TELEMETRY_SHOP_EXIT`).
+pub fn clear_driving() {
+    if MENU_OPEN.swap(false, Ordering::Relaxed) | IN_SHOP.swap(false, Ordering::Relaxed) {
+        crate::log("shop: cleared (player driving)");
+    }
+}
+
 fn set(flag: &AtomicBool, on: bool, what: &str) {
     if flag.swap(on, Ordering::Relaxed) != on {
         crate::log(&format!("shop: {what} {}", if on { "on" } else { "off" }));

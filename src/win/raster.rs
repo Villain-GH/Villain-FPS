@@ -52,6 +52,9 @@ pub struct SpeedoCanvas {
     last_sig: u64,
     /// Source column per destination column for `canvas_draw`, kept to reuse its allocation.
     cols: Vec<u32>,
+    /// Dirty bounding rects drawn in the last frame so `begin_frame` clears only touched pixels.
+    dirty_rects: Vec<(u32, u32, u32, u32)>,
+    full_clear: bool,
 }
 
 impl Default for SpeedoCanvas {
@@ -76,27 +79,51 @@ impl SpeedoCanvas {
             sig: SIG_START,
             last_sig: 0,
             cols: Vec::new(),
+            dirty_rects: Vec::new(),
+            full_clear: false,
         }
     }
 
-    /// Ensures the sub-region canvas is sized for `(screen_w, screen_h)` and clears it if needed.
+    #[inline]
+    fn mark_dirty(&mut self, x0: u32, y0: u32, x1: u32, y1: u32) {
+        self.dirty = true;
+        if self.full_clear || x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for &(dx0, dy0, dx1, dy1) in &self.dirty_rects {
+            if x0 >= dx0 && y0 >= dy0 && x1 <= dx1 && y1 <= dy1 {
+                return;
+            }
+        }
+        if self.dirty_rects.len() < 32 {
+            self.dirty_rects.push((x0, y0, x1, y1));
+        } else {
+            self.full_clear = true;
+        }
+    }
+
+    /// Ensures the canvas is sized for `(screen_w, screen_h)` and clears previously touched pixels.
     pub fn begin_frame(&mut self, screen_w: u32, screen_h: u32) {
         self.sig = SIG_START;
         if screen_w == 0 || screen_h == 0 {
             self.dirty = false;
             return;
         }
-        let ui_hint = (screen_h as f32 / 1080.0).max(0.5);
-        // Covers both the dial layout (incl. curved NOS/Fuel side arcs) and man6 box
-        // up to large `speedometer_scale` values while staying compact.
-        let want_w = ((480.0 * ui_hint).ceil() as u32)
-            .clamp(256, 960)
-            .min(screen_w);
-        let want_h = ((440.0 * ui_hint).ceil() as u32)
-            .clamp(256, 880)
-            .min(screen_h);
-        let (want_ox, want_oy) =
-            crate::speedometer::canvas_origin(screen_w, screen_h, want_w, want_h);
+        let (want_w, want_h, want_ox, want_oy) = if crate::overlay_menu::is_open() {
+            (screen_w, screen_h, 0, 0)
+        } else {
+            let ui_hint = (screen_h as f32 / 1080.0).max(0.5);
+            // Covers both the dial layout (incl. curved NOS/Fuel side arcs) and man6 box
+            // up to large `speedometer_scale` values while staying compact.
+            let w = ((480.0 * ui_hint).ceil() as u32)
+                .clamp(256, 960)
+                .min(screen_w);
+            let h = ((440.0 * ui_hint).ceil() as u32)
+                .clamp(256, 880)
+                .min(screen_h);
+            let (ox, oy) = crate::speedometer::canvas_origin(screen_w, screen_h, w, h);
+            (w, h, ox, oy)
+        };
 
         let resized = self.buf_w != want_w || self.buf_h != want_h;
         self.origin_x = want_ox;
@@ -109,9 +136,26 @@ impl SpeedoCanvas {
                 .resize((want_w as usize) * (want_h as usize) * 4, 0);
             self.was_dirty = false;
         } else if self.was_dirty {
-            self.pixels.fill(0);
+            if self.full_clear || self.dirty_rects.is_empty() {
+                self.pixels.fill(0);
+            } else {
+                let stride = (self.buf_w as usize) * 4;
+                for &(x0, y0, x1, y1) in &self.dirty_rects {
+                    let row_start = (x0 as usize) * 4;
+                    let row_end = (x1.min(self.buf_w) as usize) * 4;
+                    if row_start >= row_end {
+                        continue;
+                    }
+                    for py in y0..y1.min(self.buf_h) {
+                        let base = (py as usize) * stride;
+                        self.pixels[base + row_start..base + row_end].fill(0);
+                    }
+                }
+            }
             self.was_dirty = false;
         }
+        self.dirty_rects.clear();
+        self.full_clear = false;
         self.dirty = false;
         self.sign(&[self.origin_x, self.origin_y, self.buf_w, self.buf_h]);
     }
@@ -182,6 +226,7 @@ impl SpeedoCanvas {
         // we inspect `self.dirty` or return `&self.pixels`.
         let ov = unsafe { self.as_overlay(screen_w, screen_h) };
         crate::speedometer::draw(&ov, game_base);
+        crate::overlay_menu::draw(&ov, game_base);
         self.finish_frame()
     }
 
@@ -295,7 +340,7 @@ impl SpeedoCanvas {
         let sa = a.clamp(0.0, 1.0);
         let half_t = stroke.map(|t| (t * 0.5).max(0.25));
 
-        self.dirty = true;
+        self.mark_dirty(x0, y0, x1, y1);
         for py in y0..y1 {
             let dy = (py as f32 + 0.5 - cy).abs() - by;
             let dy_pos = dy.max(0.0);
@@ -348,7 +393,7 @@ impl SpeedoCanvas {
         let sb = b.clamp(0.0, 1.0);
         let sa = a.clamp(0.0, 1.0);
 
-        self.dirty = true;
+        self.mark_dirty(x0, y0, x1, y1);
         for py in y0..y1 {
             let dy = py as f32 + 0.5 - lcy;
             for px in x0..x1 {
@@ -405,7 +450,7 @@ impl SpeedoCanvas {
         let sb = b.clamp(0.0, 1.0);
         let sa = a.clamp(0.0, 1.0);
 
-        self.dirty = true;
+        self.mark_dirty(px0, py0, px1, py1);
         for py in py0..py1 {
             let qy = py as f32 + 0.5 - ay;
             for px in px0..px1 {
@@ -474,7 +519,7 @@ impl SpeedoCanvas {
                     let Some((px0, py0, px1, py1)) = self.clamp_bounds(rx0, ry0, rx1, ry1) else {
                         continue;
                     };
-                    self.dirty = true;
+                    self.mark_dirty(px0, py0, px1, py1);
                     for py in py0..py1 {
                         let cov_y =
                             ((py as f32 + 1.0).min(ry1) - (py as f32).max(ry0)).clamp(0.0, 1.0);
@@ -786,7 +831,7 @@ unsafe extern "C" fn cb_canvas_draw(
             blend_u8(d, sr, sg, sb, sa);
         }
     }
-    c.dirty = true;
+    c.mark_dirty(x0, y0, x1, y1);
     1
 }
 
