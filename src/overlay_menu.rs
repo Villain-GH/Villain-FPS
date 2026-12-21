@@ -1,4 +1,4 @@
-//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.3.0.
+//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.3.1.
 //!
 //! Draws through `pengvin_mod::hud::Overlay`, so it renders identically on Linux (PengVIn)
 //! and Windows (DX12 `d3d12_overlay` HDR-aware compositor) with zero extra swapchains,
