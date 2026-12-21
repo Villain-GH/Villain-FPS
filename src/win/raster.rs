@@ -43,6 +43,9 @@ pub struct SpeedoCanvas {
     pixels: Vec<u8>,
     dirty: bool,
     was_dirty: bool,
+    /// Bounding box `(x0, y0, x1, y1)` of every pixel written this frame; the only part of
+    /// `pixels` the next frame has to clear.
+    painted: Option<(u32, u32, u32, u32)>,
     next_canvas_id: u32,
     next_version: u64,
     canvases: HashMap<u32, SubCanvas>,
@@ -70,6 +73,7 @@ impl SpeedoCanvas {
             pixels: Vec::new(),
             dirty: false,
             was_dirty: false,
+            painted: None,
             next_canvas_id: 1,
             next_version: 1,
             canvases: HashMap::new(),
@@ -109,11 +113,33 @@ impl SpeedoCanvas {
                 .resize((want_w as usize) * (want_h as usize) * 4, 0);
             self.was_dirty = false;
         } else if self.was_dirty {
-            self.pixels.fill(0);
+            self.clear_painted();
             self.was_dirty = false;
         }
+        self.painted = None;
         self.dirty = false;
         self.sign(&[self.origin_x, self.origin_y, self.buf_w, self.buf_h]);
+    }
+
+    /// Zeroes the area the last frame painted, so only that much of the canvas needs clearing.
+    fn clear_painted(&mut self) {
+        let Some((x0, y0, x1, y1)) = self.painted.take() else {
+            return;
+        };
+        let stride = self.buf_w as usize * 4;
+        let (from, to) = (x0 as usize * 4, x1 as usize * 4);
+        for y in y0 as usize..y1 as usize {
+            self.pixels[y * stride + from..y * stride + to].fill(0);
+        }
+    }
+
+    /// Grows the area the next `clear_painted` has to zero to cover `(x0..x1, y0..y1)`.
+    #[inline]
+    fn touch(&mut self, x0: u32, y0: u32, x1: u32, y1: u32) {
+        self.painted = Some(match self.painted {
+            Some((px0, py0, px1, py1)) => (px0.min(x0), py0.min(y0), px1.max(x1), py1.max(y1)),
+            None => (x0, y0, x1, y1),
+        });
     }
 
     /// Folds `words` into this frame's signature.
@@ -296,6 +322,7 @@ impl SpeedoCanvas {
         let half_t = stroke.map(|t| (t * 0.5).max(0.25));
 
         self.dirty = true;
+        self.touch(x0, y0, x1, y1);
         for py in y0..y1 {
             let dy = (py as f32 + 0.5 - cy).abs() - by;
             let dy_pos = dy.max(0.0);
@@ -349,6 +376,7 @@ impl SpeedoCanvas {
         let sa = a.clamp(0.0, 1.0);
 
         self.dirty = true;
+        self.touch(x0, y0, x1, y1);
         for py in y0..y1 {
             let dy = py as f32 + 0.5 - lcy;
             for px in x0..x1 {
@@ -406,6 +434,7 @@ impl SpeedoCanvas {
         let sa = a.clamp(0.0, 1.0);
 
         self.dirty = true;
+        self.touch(px0, py0, px1, py1);
         for py in py0..py1 {
             let qy = py as f32 + 0.5 - ay;
             for px in px0..px1 {
@@ -475,6 +504,7 @@ impl SpeedoCanvas {
                         continue;
                     };
                     self.dirty = true;
+                    self.touch(px0, py0, px1, py1);
                     for py in py0..py1 {
                         let cov_y =
                             ((py as f32 + 1.0).min(ry1) - (py as f32).max(ry0)).clamp(0.0, 1.0);
@@ -735,14 +765,11 @@ unsafe extern "C" fn cb_canvas_draw(
         return 0;
     }
     let c = unsafe { &mut *(ctx as *mut SpeedoCanvas) };
-    let Some(sub) = c.canvases.get(&id) else {
+    let Some((sw, sh, version)) = c.canvases.get(&id).map(|s| (s.w, s.h, s.version)) else {
         return 0;
     };
-    let version = sub.version;
     c.sign_f(6, &[x, y, w, h, r, g, b, a]);
     c.sign(&[id, version as u32, (version >> 32) as u32]);
-    let sub = &c.canvases[&id];
-    let (sw, sh) = (sub.w, sub.h);
     let ox = x - c.origin_x as f32;
     let oy = y - c.origin_y as f32;
     let x0 = ox.floor().max(0.0) as u32;
@@ -752,6 +779,7 @@ unsafe extern "C" fn cb_canvas_draw(
     if x0 >= x1 || y0 >= y1 {
         return 1;
     }
+    c.touch(x0, y0, x1, y1);
     // Tint and opacity as 0..=256 multipliers.
     let fixed = |v: f32| (v.clamp(0.0, 1.0) * 256.0 + 0.5) as u32;
     let (tr, tg, tb, ta) = (fixed(r), fixed(g), fixed(b), fixed(a));
@@ -762,7 +790,7 @@ unsafe extern "C" fn cb_canvas_draw(
             .clamp(0.0, (sw - 1) as f32) as u32;
         sx * 4
     }));
-    let src = &sub.rgba;
+    let src = &c.canvases[&id].rgba;
     let dst = &mut c.pixels;
     let dst_w = c.buf_w as usize;
     for py in y0..y1 {
@@ -1240,6 +1268,110 @@ mod tests {
             (d[0] as i32 - 134).abs() <= 1 && (d[2] as i32 - 66).abs() <= 1,
             "{d:?}"
         );
+    }
+
+    #[test]
+    fn clearing_only_the_painted_area_leaves_a_clean_canvas() {
+        // A reused canvas must hold exactly the pixels a fresh canvas would: each frame clears
+        // only the box the previous frame painted, not the whole buffer.
+        let sub: Vec<u8> = (0..(4 * 4 * 4)).map(|i| (i * 37 % 256) as u8).collect();
+        let make = |c: &mut SpeedoCanvas| {
+            c.begin_frame(1920, 1080);
+            let ov = unsafe { c.as_overlay(1920, 1080) };
+            let id = unsafe { (ov.canvas_create)(ov.ctx, 4, 4) };
+            unsafe { (ov.canvas_update)(ov.ctx, id, sub.as_ptr(), sub.len(), 16) };
+            id
+        };
+        let paint = |c: &mut SpeedoCanvas, id: u32, variant: u32| {
+            c.begin_frame(1920, 1080);
+            let (ox, oy) = (c.origin_x as f32, c.origin_y as f32);
+            let ov = unsafe { c.as_overlay(1920, 1080) };
+            unsafe {
+                match variant {
+                    0 => {
+                        (ov.rect)(
+                            ov.ctx,
+                            ox + 100.0,
+                            oy + 100.0,
+                            180.0,
+                            90.0,
+                            0.2,
+                            0.4,
+                            0.6,
+                            0.8,
+                            8.0,
+                        );
+                        (ov.circle)(
+                            ov.ctx,
+                            ox + 220.0,
+                            oy + 200.0,
+                            60.0,
+                            0.9,
+                            0.3,
+                            0.2,
+                            0.9,
+                            2.5,
+                        );
+                        (ov.canvas_draw)(
+                            ov.ctx,
+                            id,
+                            ox + 40.0,
+                            oy + 300.0,
+                            30.0,
+                            20.0,
+                            1.0,
+                            1.0,
+                            0.5,
+                            0.9,
+                        );
+                    }
+                    1 => {
+                        (ov.line)(
+                            ov.ctx,
+                            ox + 10.0,
+                            oy + 10.0,
+                            ox + 300.0,
+                            oy + 120.0,
+                            1.0,
+                            0.5,
+                            0.2,
+                            1.0,
+                            3.0,
+                        );
+                        (ov.text)(
+                            ov.ctx,
+                            ox + 60.0,
+                            oy + 440.0,
+                            Utf8::new("175"),
+                            1.0,
+                            1.0,
+                            1.0,
+                            1.0,
+                            1.0,
+                            0,
+                        );
+                    }
+                    _ => {
+                        (ov.circle)(ov.ctx, ox + 440.0, oy + 20.0, 12.0, 0.2, 0.9, 0.2, 0.9, 0.0);
+                    }
+                }
+            }
+            c.finish_frame().expect("frame should be dirty");
+        };
+
+        let mut reused = SpeedoCanvas::new();
+        let reused_id = make(&mut reused);
+        for (n, variant) in [0u32, 1, 2, 0, 1, 1, 2].into_iter().enumerate() {
+            paint(&mut reused, reused_id, variant);
+
+            let mut fresh = SpeedoCanvas::new();
+            let fresh_id = make(&mut fresh);
+            paint(&mut fresh, fresh_id, variant);
+            assert_eq!(
+                reused.pixels, fresh.pixels,
+                "frame {n} (variant {variant}) differs from a freshly cleared canvas"
+            );
+        }
     }
 
     #[test]

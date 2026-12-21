@@ -257,7 +257,14 @@ const COPY_PLACED_FOOTPRINT: u32 = 1;
 const PITCH_ALIGN: u64 = 256;
 const PLACEMENT_ALIGN: u64 = 512;
 
-const RING_LEN: usize = 3;
+/// Command allocator / RTV slots the overlay draws round-robin. Each present appends its
+/// overlay commands to the game's queue behind a whole game frame of GPU work, so with frame
+/// generation (which presents several frames per game frame on that same queue) many of our
+/// submissions are in flight at once: up to the generation multiplier or more. A small ring
+/// runs dry on those presents, the frame goes out without the overlay and the speedometer
+/// flickers at high multipliers, so size the ring for the worst case rather than for one
+/// submission per frame.
+const RING_LEN: usize = 32;
 const MAX_STRIKES: u32 = 3;
 
 static HDR_PAPER_WHITE_BITS: AtomicU32 = AtomicU32::new(250.0f32.to_bits());
@@ -981,7 +988,7 @@ impl Gpu {
                 |o| vcall!(dev, DEV_CREATE_FENCE, (u64, u32, *const Guid, *mut *mut c_void) -> HRESULT; 0, 0, &IID_FENCE, o),
             )?
         };
-        let mut allocs = [Com::null(), Com::null(), Com::null()];
+        let mut allocs: [Com; RING_LEN] = std::array::from_fn(|_| Com::null());
         for a in &mut allocs {
             *a = unsafe {
                 create_com(
@@ -1657,7 +1664,7 @@ impl OverlayState {
         let bb_h = rd.height;
         let bb_fmt = rd.format;
 
-        // Rasterize speedometer; if nothing drawn (e.g. on foot), skip GPU work completely.
+        let rtv_fmt = rtv_format_for(bb_fmt).ok_or(RenderError::UnsupportedFormat(bb_fmt))?;
         let Self {
             gpu: gpu_slot,
             shaders,
@@ -1665,23 +1672,6 @@ impl OverlayState {
             upload_pending,
             ..
         } = self;
-        let Some(Frame {
-            x: dst_x,
-            y: dst_y,
-            w: tex_w,
-            h: tex_h,
-            rgba,
-            changed,
-        }) = canvas.draw(bb_w, bb_h, game_base)
-        else {
-            return Ok(());
-        };
-        *upload_pending |= changed;
-        if tex_w == 0 || tex_h == 0 || rgba.len() < (tex_w as usize) * (tex_h as usize) * 4 {
-            return Ok(());
-        }
-
-        let rtv_fmt = rtv_format_for(bb_fmt).ok_or(RenderError::UnsupportedFormat(bb_fmt))?;
         let sh = unsafe { shaders.ensure()? };
 
         let device = unsafe {
@@ -1701,6 +1691,32 @@ impl OverlayState {
             drop(device);
         }
 
+        // Claim a ring slot before rasterizing: frame generation presents several frames per
+        // game frame, so our earlier submissions can still be in flight. A present that cannot
+        // be submitted should not pay for the CPU rasterization either.
+        let completed = unsafe { gpu_slot.as_ref().unwrap().completed() };
+        let Some(slot) = gpu_slot.as_ref().unwrap().ring.acquire(completed) else {
+            PRESENT_SKIPS.fetch_add(1, Relaxed);
+            return Ok(());
+        };
+
+        // Rasterize speedometer; if nothing drawn (e.g. on foot), skip GPU work completely.
+        let Some(Frame {
+            x: dst_x,
+            y: dst_y,
+            w: tex_w,
+            h: tex_h,
+            rgba,
+            changed,
+        }) = canvas.draw(bb_w, bb_h, game_base)
+        else {
+            return Ok(());
+        };
+        *upload_pending |= changed;
+        if tex_w == 0 || tex_h == 0 || rgba.len() < (tex_w as usize) * (tex_h as usize) * 4 {
+            return Ok(());
+        }
+
         let gpu = gpu_slot.as_mut().unwrap();
         let stale = gpu
             .tex
@@ -1716,11 +1732,6 @@ impl OverlayState {
             }
         }
         let gpu = gpu_slot.as_mut().unwrap();
-
-        let completed = unsafe { gpu.completed() };
-        let Some(slot) = gpu.ring.acquire(completed) else {
-            return Ok(());
-        };
 
         unsafe {
             gpu.ensure_pipe(sh, rtv_fmt)?;
@@ -1826,6 +1837,8 @@ const PRIMARY_SWITCH_PRESENTS: u32 = 30;
 /// passes through us).
 static PRESENT_HITS: AtomicU64 = AtomicU64::new(0);
 static LAST_PRESENT_HITS: AtomicU64 = AtomicU64::new(0);
+/// Presents that went out without the overlay because every ring slot was still in flight.
+static PRESENT_SKIPS: AtomicU64 = AtomicU64::new(0);
 static MAINTAIN_TICKS: AtomicU32 = AtomicU32::new(0);
 const MAX_REHOOKS: u32 = 3;
 static LOGGED_UNREGISTERED: AtomicBool = AtomicBool::new(false);
@@ -2484,7 +2497,37 @@ unsafe extern "system" fn hk_resize1(
     let _held = catch_unwind(AssertUnwindSafe(|| unsafe { resize_enter(this) })).unwrap_or(None);
     let hr = unsafe { f(this, count, w, h, fmt, flags, node_mask, queues) };
     IN_RESIZE.set(0);
+    if hr >= 0 && !queues.is_null() {
+        let q = unsafe { *queues };
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+            refresh_queue(this as usize, q);
+        }));
+    }
     hr
+}
+
+/// `ResizeBuffers1` can hand a swapchain a different present queue; overlay commands must go to
+/// the queue the frames are presented on or they no longer run before the flip.
+unsafe fn refresh_queue(sc: usize, queue: *mut c_void) {
+    if queue.is_null() {
+        return;
+    }
+    let Some(old) = queue_of_swapchain(sc) else {
+        return;
+    };
+    if old == queue as usize {
+        return;
+    }
+    let q = unsafe { qi(queue, &IID_D3D12_COMMAND_QUEUE) };
+    if q.is_null() {
+        return;
+    }
+    unsafe { release_raw(q) };
+    register_swapchain(sc, queue as usize);
+    crate::log(&format!(
+        "villain-fps: overlay: swapchain {sc:#x} switched present queue {old:#x} -> {:#x}",
+        queue as usize
+    ));
 }
 
 // ---- Hook maintenance (other overlays sharing the DXGI vtables) ----
@@ -2564,6 +2607,12 @@ pub unsafe fn maintain() {
         return;
     }
     let ticks = MAINTAIN_TICKS.fetch_add(1, Relaxed) + 1;
+    let skips = PRESENT_SKIPS.swap(0, Relaxed);
+    if skips != 0 {
+        crate::log(&format!(
+            "villain-fps: overlay: {skips} presents went out without the overlay since the last check (all frame ring slots still in flight)"
+        ));
+    }
     if ticks == 20 && PRIMARY_SC.load(Acquire) == 0 && !LOGGED_NO_SWAPCHAIN.swap(true, Relaxed) {
         crate::log(
             "villain-fps: overlay: no swapchain seen 20 s after install (game or another mod created it outside our factory hooks)",
@@ -2677,4 +2726,66 @@ pub unsafe fn install(host_base: usize, game_base: usize) -> bool {
         iat2.is_some()
     ));
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// Simulates `presents` presents on one queue where each submission's fence value only
+    /// completes `lag` presents later (GPU a `lag`-deep behind the present thread), returning
+    /// how many presents got a ring slot.
+    fn run(presents: u64, lag: u64) -> u64 {
+        let mut ring = FrameRing::new();
+        let mut value = 0u64;
+        let mut completed = 0u64;
+        let mut in_flight: VecDeque<(u64, u64)> = VecDeque::new();
+        let mut committed = 0u64;
+        for now in 0..presents {
+            while let Some(&(due, v)) = in_flight.front() {
+                if due <= now {
+                    completed = v;
+                    in_flight.pop_front();
+                } else {
+                    break;
+                }
+            }
+            if let Some(slot) = ring.acquire(completed) {
+                value += 1;
+                ring.commit(slot, value);
+                in_flight.push_back((now + lag, value));
+                committed += 1;
+            }
+        }
+        committed
+    }
+
+    #[test]
+    fn frame_ring_holds_a_frame_generation_backlog() {
+        // Frame generation presents several frames per game frame while our overlay commands
+        // for that game frame are still queued behind it.
+        for lag in [1, 6, 12] {
+            assert_eq!(
+                run(600, lag),
+                600,
+                "ring ran dry with {lag} presents in flight"
+            );
+        }
+    }
+
+    #[test]
+    fn frame_ring_reports_full_and_recovers_when_a_fence_completes() {
+        let mut ring = FrameRing::new();
+        for slot in 0..RING_LEN {
+            assert_eq!(ring.acquire(0), Some(slot));
+            ring.commit(slot, slot as u64 + 1);
+        }
+        assert_eq!(ring.acquire(0), None, "every slot still in flight");
+        assert_eq!(
+            ring.acquire(1),
+            Some(0),
+            "the oldest slot is reusable once its fence value completes"
+        );
+    }
 }
