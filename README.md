@@ -58,8 +58,6 @@
   <img src="docs/fov-slider.gif" alt="Live in-game F6 overlay sweeping 1P Vehicle FOV from 60 to 130 degrees" width="100%">
 </p>
 
-![First-person driving with the speedometer dial](docs/first-person.jpg)
-
 ## What you can do
 
 ### Live In-Game Settings & Colour Overlay (`F6` / `Hold D-Pad Down + RB`)
