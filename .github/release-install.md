@@ -15,21 +15,9 @@ Running VODKA / LARP under Proton? Use the Windows `villain_fpv.dll`.
 
 **Updating:** drop the new `villain_fpv.dll` / `villain_fpv.so` into `mods/` — Villain-FPV automatically removes any old `villain_fps.dll` / `villain_fps.so` install and migrates `villain_fps.ini` (and PengVIn `state.toml`) to `villain_fpv`.
 
-## Quick Controls
+## Controls
 
 ![Villain-FPV Controls Reference](https://raw.githubusercontent.com/Villain-GH/Villain-FPV/v<version>/docs/controls.png)
-
-| Action | Gamepad (default) | Keyboard (default) |
-| --- | --- | --- |
-| Open Live Settings Overlay | Hold `D-Pad Down` + `RB` | `F6` |
-| Cycle Speedometer HUD | Hold `D-Pad Down` + `B` (in car) | `0` (in car) |
-| Toggle Manual / Automatic | `B` + `X` together (in car) | `=` |
-| Shift Up / Down (`1st <-> R`) | `B` / `X` | `[` / `]` |
-| Park (`P`) (while stopped) | Hold `X` (~1.2s) | Hold `]` (~1.2s) |
-| Clutch (hold, manual) | `LB` | `-` |
-| First Person / DriveCam Toggle | `View` / Hold `View` (0.5s) | `V` / Hold `V` (0.5s) |
-| Repair Vehicle / Flip Sunvisor | Hold `D-Pad Down` + bound button | Bound key (off by default) |
-| Mirror Aim Mode (`MIRRORS` tab) | `Left Stick` aim · `Right Stick` look · `Y` L/R · `LB`/`RB` cycle · `X` reset · `A`/`B` done | `WASD`/Arrows aim · Mouse look · `R` L/R · `Q`/`E` cycle · `Backspace` reset · `Enter`/`Esc` done |
 
 ### How to Change Hotkeys
 - **In-game (recommended):** Open the overlay (`F6` or `Hold D-Pad Down + RB`), go to the **HUD** tab, select **Overlay Hotkey** (keyboard or gamepad), click or press `Enter` / `A`, then press the new key or button (`Esc` / `B` unbinds to `off`). **Repair Hotkey** is in **VEHICLE** and **Sunvisor Hotkey** is in **MIRRORS**.
