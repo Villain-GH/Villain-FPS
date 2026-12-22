@@ -83,7 +83,7 @@
 
 ### Proper Gated Manual Shifting (NativeTransmission v0.2.1 core)
 - **Dedicated pedals & true Reverse (`P` / `R` / `1–N`):** `RT` accelerates in both forward and reverse gears; `LT` brakes in all gears without accidentally shifting into reverse.
-- **Park (`P`) mode:** hold shift-down (`~1.2s` while stopped) to enter `P` (rev freely with native handbrake held), plus auto-park on entering a turned-off car or exiting in manual. Shift up for `1st` or down for `R`.
+- **Park (`P`) Mode — Free-Revving & Parking Brake:** In Manual mode, hold Shift Down (`X` / `]`, ~1.2s) while stopped to put the car in **Park (`P`)** (and entering a turned-off car starts in `P` automatically). Park disconnects the drivetrain and locks the handbrake so the car stays planted on hills and lets you **rev the engine freely in place without moving**. Tap **Shift Up** (`B` / `[`) to drop into `1st`, or **Shift Down** (`X` / `]`) for Reverse (`R`).
 - **Ratio-based idle creep & clutch coast:** smooth creep in 1st, 2nd (weaker) and Reverse when off brakes and clutch; holding clutch off gas/brake releases standstill auto-brake so cars roll freely on slopes.
 - **Upshift throttle cut & armed auto-clutch:** crisp rev drops on upshifts (`120 ms`), and `LB` automatically returns to the game for drive-by aiming/shooting when armed.
 - **Engine wear & opt-in stalling:** realistic wear from sustained redlining (`>2.5s`), bad downshifts and moving `1st -> R` slams (clamped at 10% health so the engine smokes without exploding), plus opt-in lugging stalls in 2nd+ gear.
@@ -129,7 +129,7 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 | Cycle Speedometer HUD | Hold `D-Pad Down` + `B` (in car) | `0` (in car) |
 | Toggle Manual / Automatic | `B` + `X` together (in car) | `=` |
 | Shift Up / Down (`1st <-> R`) | `B` / `X` | `[` / `]` |
-| Park (`P`) (while stopped) | Hold `X` (~1.2s) | Hold `]` (~1.2s) |
+| Park (`P`) — handbrake + free rev (while stopped) | Hold `X` (~1.2s) · `B` for `1st` / `X` for `R` | Hold `]` (~1.2s) · `[` for `1st` / `]` for `R` |
 | Clutch (hold, manual) | `LB` | `-` |
 | Accelerate (fwd & reverse) | `RT` | -- |
 | Brake (all gears) | `LT` | -- |
