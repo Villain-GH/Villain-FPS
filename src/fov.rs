@@ -280,6 +280,7 @@ unsafe fn after(i: usize, cam: usize) {
                 crate::drivecam::veh_controls::set_engine_on(base, veh.ptr, true, true, false);
             }
             crate::manual_gearbox::clear_stall_after_repair();
+            crate::mirrors::mark_dirty();
             LAST_REPAIR_OK_MS.store(START.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
             crate::log("vehicle: repaired current vehicle");
         }

@@ -1,4 +1,4 @@
-//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.3.1.
+//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.0.
 //!
 //! Draws through `pengvin_mod::hud::Overlay`, so it renders identically on Linux (PengVIn)
 //! and Windows (DX12 `d3d12_overlay` HDR-aware compositor) with zero extra swapchains,
@@ -49,17 +49,19 @@ const PAD_COMBO_CHOICES: [u32; 11] = [
 enum BindTarget {
     MenuKey,
     RepairKey,
+    VisorKey,
     MenuPad,
     RepairPad,
+    VisorPad,
 }
 
 impl BindTarget {
     fn is_kb(self) -> bool {
-        matches!(self, Self::MenuKey | Self::RepairKey)
+        matches!(self, Self::MenuKey | Self::RepairKey | Self::VisorKey)
     }
 
     fn is_pad(self) -> bool {
-        matches!(self, Self::MenuPad | Self::RepairPad)
+        matches!(self, Self::MenuPad | Self::RepairPad | Self::VisorPad)
     }
 }
 
@@ -100,8 +102,89 @@ const REPEAT_DELAY: Duration = Duration::from_millis(320);
 const REPEAT_RATE: Duration = Duration::from_millis(65);
 const VISIBLE_ROWS: usize = 11;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AimMirror {
+    Left,
+    Right,
+    Rear,
+}
+
+impl AimMirror {
+    fn bone_kind(self) -> crate::mirrors::BoneKind {
+        match self {
+            Self::Left => crate::mirrors::BoneKind::MirrorL,
+            Self::Right => crate::mirrors::BoneKind::MirrorR,
+            Self::Rear => crate::mirrors::BoneKind::MirrorC,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Left => "LEFT MIRROR",
+            Self::Right => "RIGHT MIRROR",
+            Self::Rear => "REARVIEW MIRROR",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Rear,
+            Self::Rear => Self::Left,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::Left => Self::Rear,
+            Self::Right => Self::Left,
+            Self::Rear => Self::Right,
+        }
+    }
+
+    fn flip_side(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Rear => Self::Left,
+        }
+    }
+
+    fn angles(self, adj: crate::mirrors::MirrorAdjust) -> (f32, f32) {
+        match self {
+            Self::Left => (adj.left_yaw_deg, adj.left_pitch_deg),
+            Self::Right => (adj.right_yaw_deg, adj.right_pitch_deg),
+            Self::Rear => (adj.rear_yaw_deg, adj.rear_pitch_deg),
+        }
+    }
+}
+
+fn is_aim_vk(vk: u8) -> bool {
+    matches!(
+        vk,
+        b'W' | b'A'
+            | b'S'
+            | b'D'
+            | b'Q'
+            | b'E'
+            | b'R'
+            | VK_UP
+            | VK_DOWN
+            | VK_LEFT
+            | VK_RIGHT
+            | VK_RETURN
+            | VK_SPACE
+            | VK_TAB
+            | VK_BACK
+            | VK_DELETE
+            | VK_ESCAPE
+    )
+}
+
 static OPEN: AtomicBool = AtomicBool::new(false);
+static AIMING_MIRROR: AtomicBool = AtomicBool::new(false);
 static MENU_VK: AtomicU32 = AtomicU32::new(crate::config::key::F6 as u32);
+static VISOR_VK: AtomicU32 = AtomicU32::new(0);
 static STATE: Mutex<MenuState> = Mutex::new(MenuState::new());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,14 +194,16 @@ enum Tab {
     Shifting = 2,
     CamFov = 3,
     Seats = 4,
+    Mirrors = 5,
 }
 
-const TABS: [Tab; 5] = [
+const TABS: [Tab; 6] = [
     Tab::Hud,
     Tab::Colors,
     Tab::Shifting,
     Tab::CamFov,
     Tab::Seats,
+    Tab::Mirrors,
 ];
 
 impl Tab {
@@ -129,6 +214,7 @@ impl Tab {
             Self::Shifting => "SHIFTING",
             Self::CamFov => "CAM/FOV",
             Self::Seats => "VEHICLE",
+            Self::Mirrors => "MIRRORS",
         }
     }
 
@@ -361,10 +447,21 @@ struct MenuState {
     pad_keys: [RepeatKey; 8],
     kb_keys: [RepeatKey; 8],
     kb_toggle_held: bool,
+    kb_visor_held: bool,
     kb_esc_swallow: bool,
     binding: Option<BindTarget>,
     bind_wait_release: bool,
     bind_swallow_vk: u8,
+    // Interactive live power-mirror aim mode (Left Stick / WASD)
+    aim_mirror: Option<AimMirror>,
+    aim_wait_release: bool,
+    aim_swallow_vk: u8,
+    aim_last_pad: Option<Instant>,
+    aim_last_kb: Option<Instant>,
+    aim_dirty: bool,
+    aim_pad_x_held: bool,
+    aim_pad_y_held: bool,
+    aim_kb_r_held: bool,
     // Mouse tracking
     mouse_lmb_was_down: bool,
     dragging_row: Option<(Tab, usize)>,
@@ -382,10 +479,20 @@ impl MenuState {
             pad_keys: [RepeatKey::new(); 8],
             kb_keys: [RepeatKey::new(); 8],
             kb_toggle_held: false,
+            kb_visor_held: false,
             kb_esc_swallow: false,
             binding: None,
             bind_wait_release: false,
             bind_swallow_vk: 0,
+            aim_mirror: None,
+            aim_wait_release: false,
+            aim_swallow_vk: 0,
+            aim_last_pad: None,
+            aim_last_kb: None,
+            aim_dirty: false,
+            aim_pad_x_held: false,
+            aim_pad_y_held: false,
+            aim_kb_r_held: false,
             mouse_lmb_was_down: false,
             dragging_row: None,
         }
@@ -401,6 +508,15 @@ impl MenuState {
         self.binding = None;
         self.bind_wait_release = false;
         self.bind_swallow_vk = 0;
+        self.aim_mirror = None;
+        self.aim_wait_release = false;
+        self.aim_swallow_vk = 0;
+        self.aim_last_pad = None;
+        self.aim_last_kb = None;
+        self.aim_dirty = false;
+        self.aim_pad_x_held = false;
+        self.aim_pad_y_held = false;
+        self.aim_kb_r_held = false;
         self.mouse_lmb_was_down = false;
         self.dragging_row = None;
     }
@@ -418,6 +534,7 @@ impl MenuState {
             Tab::Shifting => 13,
             Tab::CamFov => 18,
             Tab::Seats => 19,
+            Tab::Mirrors => 9,
         }
     }
 
@@ -449,10 +566,15 @@ impl MenuState {
 
 pub fn apply_config(cfg: &Config) {
     MENU_VK.store(u32::from(cfg.menu_key), Relaxed);
+    VISOR_VK.store(u32::from(cfg.visor_key), Relaxed);
 }
 
 pub fn is_open() -> bool {
     OPEN.load(Relaxed)
+}
+
+pub fn is_aiming_mirror() -> bool {
+    OPEN.load(Relaxed) && AIMING_MIRROR.load(Relaxed)
 }
 
 /// True when PengVIn's `on_captures` should consume `vk` so it never reaches the game.
@@ -461,8 +583,11 @@ pub fn captures_key(vk: u8) -> bool {
     if vk == 0 {
         return false;
     }
-    if vk == MENU_VK.load(Relaxed) as u8 {
+    if vk == MENU_VK.load(Relaxed) as u8 || vk == VISOR_VK.load(Relaxed) as u8 {
         return true;
+    }
+    if is_aiming_mirror() {
+        return is_aim_vk(vk);
     }
     if is_open() {
         return true;
@@ -491,17 +616,22 @@ pub fn toggle() {
 
 pub fn close_if_open() {
     if OPEN.swap(false, Relaxed) {
+        AIMING_MIRROR.store(false, Relaxed);
         crate::platform_input::set_overlay_focus(false);
-        let should_save = {
+        let (should_save, should_save_mirrors) = {
             let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            let m = st.aim_dirty;
             st.reset_inputs();
             let d = st.dirty;
             st.dirty = false;
             st.last_edit = None;
-            d
+            (d, m)
         };
         if should_save {
             config::save_now();
+        }
+        if should_save_mirrors {
+            crate::mirrors::save_now();
         }
         crate::log("overlay: closed Villain-FPV settings menu");
     }
@@ -569,11 +699,25 @@ fn step_nav(
     false
 }
 
-/// Filters gamepad buttons while the settings overlay is open. Navigation buttons are consumed;
-/// `MENU` (Start) passes through so pausing immediately opens the game Pause Menu and closes ours.
-pub fn filter_pad(buttons: u32, now: Instant) -> u32 {
+fn pick_active_mirror(start: AimMirror, dir: i32) -> Option<AimMirror> {
+    let live = crate::mirrors::live_status()?;
+    let mut cur = start;
+    for _ in 0..3 {
+        if live.bones[cur.bone_kind() as usize] == crate::mirrors::BoneStatus::Active {
+            return Some(cur);
+        }
+        cur = if dir >= 0 { cur.next() } else { cur.prev() };
+    }
+    None
+}
+
+/// Filters gamepad buttons & left stick while the settings overlay is open. Navigation buttons
+/// are consumed; `MENU` (Start) passes through so pausing immediately opens the game Pause Menu.
+/// In Mirror Aim Mode, Left Stick smoothly aims the selected mirror (zeroed to the game) while
+/// Right Stick passes straight through so you can look at the mirror.
+pub fn filter_pad(buttons: u32, left_x: f32, left_y: f32, now: Instant) -> (u32, f32, f32) {
     if !is_open() {
-        return buttons;
+        return (buttons, left_x, left_y);
     }
     const CAPTURED: u32 = pad::UP
         | pad::DOWN
@@ -589,20 +733,105 @@ pub fn filter_pad(buttons: u32, now: Instant) -> u32 {
         | pad::RS
         | pad::VIEW;
 
+    let mut aim_mode_change: Option<bool> = None;
+    let mut save_mirrors = false;
+
     let close = {
         let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(target) = st.binding {
+        if let Some(target) = st.aim_mirror {
+            if st.aim_wait_release {
+                if buttons & (pad::A | pad::B | pad::X) == 0 {
+                    st.aim_wait_release = false;
+                }
+                st.aim_last_pad = Some(now);
+                return (buttons & !CAPTURED, 0.0, 0.0);
+            }
+            let dt = st
+                .aim_last_pad
+                .map(|p| {
+                    now.saturating_duration_since(p)
+                        .as_secs_f32()
+                        .clamp(0.0, 0.05)
+                })
+                .unwrap_or(0.016);
+            st.aim_last_pad = Some(now);
+
+            // Exit Aim Mode on A or B.
+            let exit_a = st.pad_keys[4].step(buttons & pad::A != 0, now, false);
+            let exit_b = st.pad_keys[5].step(buttons & pad::B != 0, now, false);
+            if exit_a || exit_b {
+                st.aim_mirror = None;
+                st.aim_last_pad = None;
+                st.aim_last_kb = None;
+                save_mirrors = st.aim_dirty;
+                st.aim_dirty = false;
+                AIMING_MIRROR.store(false, Relaxed);
+                aim_mode_change = Some(false);
+                false
+            } else {
+                // Switch active mirror on LB / RB (cycle all 3) or Y (quick Left <-> Right swap).
+                let prev_m = st.pad_keys[6].step(buttons & pad::LB != 0, now, false);
+                let next_m = st.pad_keys[7].step(buttons & pad::RB != 0, now, false);
+                let y_down = buttons & pad::Y != 0;
+                let flip_side = y_down && !st.aim_pad_y_held;
+                st.aim_pad_y_held = y_down;
+                let mut cur = target;
+                if flip_side && let Some(m) = pick_active_mirror(cur.flip_side(), 1) {
+                    cur = m;
+                    st.aim_mirror = Some(cur);
+                } else if prev_m && let Some(m) = pick_active_mirror(cur.prev(), -1) {
+                    cur = m;
+                    st.aim_mirror = Some(cur);
+                } else if next_m && let Some(m) = pick_active_mirror(cur.next(), 1) {
+                    cur = m;
+                    st.aim_mirror = Some(cur);
+                }
+
+                // Reset single mirror on X.
+                let x_down = buttons & pad::X != 0;
+                if x_down && !st.aim_pad_x_held {
+                    crate::mirrors::reset_single_mirror(cur.bone_kind());
+                    st.aim_dirty = false;
+                }
+                st.aim_pad_x_held = x_down;
+
+                // Left Stick analog aiming (radial deadzone 0.14 + cubic fine-control curve,
+                // vertical inverted so stick UP tilts reflection UP).
+                let mag = (left_x * left_x + left_y * left_y).sqrt();
+                if mag > 0.14 {
+                    let norm = ((mag - 0.14) / 0.86).clamp(0.0, 1.0);
+                    let speed = 18.0 * (0.12 * norm + 0.88 * norm * norm * norm);
+                    let dyaw = (left_x / mag) * speed * dt;
+                    let dpitch = -(left_y / mag) * speed * dt;
+                    crate::mirrors::nudge_mirror(cur.bone_kind(), dyaw, dpitch);
+                    st.aim_dirty = true;
+                }
+
+                // D-Pad 0.5-degree precision nudges (vertical inverted to match stick).
+                let up = st.pad_keys[0].step(buttons & pad::UP != 0, now, true);
+                let down = st.pad_keys[1].step(buttons & pad::DOWN != 0, now, true);
+                let left = st.pad_keys[2].step(buttons & pad::LEFT != 0, now, true);
+                let right = st.pad_keys[3].step(buttons & pad::RIGHT != 0, now, true);
+                let dyaw = 0.5 * f32::from(i8::from(right) - i8::from(left));
+                let dpitch = 0.5 * f32::from(i8::from(down) - i8::from(up));
+                if dyaw != 0.0 || dpitch != 0.0 {
+                    crate::mirrors::nudge_mirror(cur.bone_kind(), dyaw, dpitch);
+                    st.aim_dirty = true;
+                }
+                false
+            }
+        } else if let Some(target) = st.binding {
             if target.is_pad() {
                 if st.bind_wait_release {
                     if buttons & CAPTURED == 0 {
                         st.bind_wait_release = false;
                     }
-                    return buttons & !CAPTURED;
+                    return (buttons & !CAPTURED, left_x, left_y);
                 }
                 if buttons & pad::B != 0 {
                     st.binding = None;
                     st.pad_keys[5].held = true;
-                    return buttons & !CAPTURED;
+                    return (buttons & !CAPTURED, left_x, left_y);
                 }
                 let hands_off = config::snapshot().manual_hands_off;
                 for &cand in &PAD_COMBO_CHOICES[1..] {
@@ -614,6 +843,9 @@ pub fn filter_pad(buttons: u32, now: Instant) -> u32 {
                             BindTarget::RepairPad => {
                                 config::update_live(|c| c.repair_button = cand, true);
                             }
+                            BindTarget::VisorPad => {
+                                config::update_live(|c| c.visor_button = cand, true);
+                            }
                             _ => {}
                         }
                         st.binding = None;
@@ -621,35 +853,50 @@ pub fn filter_pad(buttons: u32, now: Instant) -> u32 {
                         for k in &mut st.pad_keys {
                             k.reset();
                         }
-                        return buttons & !CAPTURED;
+                        return (buttons & !CAPTURED, left_x, left_y);
                     }
                 }
-                return buttons & !CAPTURED;
+                return (buttons & !CAPTURED, left_x, left_y);
             }
             // Keyboard bind in progress: B on gamepad cancels cleanly.
             if st.pad_keys[5].step(buttons & pad::B != 0, now, false) {
                 st.binding = None;
                 st.bind_wait_release = false;
             }
-            return buttons & !CAPTURED;
+            return (buttons & !CAPTURED, left_x, left_y);
+        } else {
+            let was_aiming = st.aim_mirror.is_some();
+            let up = st.pad_keys[0].step(buttons & pad::UP != 0, now, true);
+            let down = st.pad_keys[1].step(buttons & pad::DOWN != 0, now, true);
+            let left = st.pad_keys[2].step(buttons & pad::LEFT != 0, now, true);
+            let right = st.pad_keys[3].step(buttons & pad::RIGHT != 0, now, true);
+            let confirm = st.pad_keys[4].step(buttons & pad::A != 0, now, false);
+            let back = st.pad_keys[5].step(buttons & pad::B != 0, now, false);
+            let prev_tab = st.pad_keys[6].step(buttons & pad::LB != 0, now, false);
+            let next_tab = st.pad_keys[7].step(buttons & pad::RB != 0, now, false);
+            let should_close = step_nav(
+                &mut st, up, down, left, right, confirm, back, prev_tab, next_tab, now,
+            );
+            if !was_aiming && st.aim_mirror.is_some() {
+                aim_mode_change = Some(true);
+            }
+            should_close
         }
-
-        let up = st.pad_keys[0].step(buttons & pad::UP != 0, now, true);
-        let down = st.pad_keys[1].step(buttons & pad::DOWN != 0, now, true);
-        let left = st.pad_keys[2].step(buttons & pad::LEFT != 0, now, true);
-        let right = st.pad_keys[3].step(buttons & pad::RIGHT != 0, now, true);
-        let confirm = st.pad_keys[4].step(buttons & pad::A != 0, now, false);
-        let back = st.pad_keys[5].step(buttons & pad::B != 0, now, false);
-        let prev_tab = st.pad_keys[6].step(buttons & pad::LB != 0, now, false);
-        let next_tab = st.pad_keys[7].step(buttons & pad::RB != 0, now, false);
-        step_nav(
-            &mut st, up, down, left, right, confirm, back, prev_tab, next_tab, now,
-        )
     };
+    if save_mirrors {
+        crate::mirrors::save_now();
+    }
+    if let Some(aiming) = aim_mode_change {
+        crate::platform_input::set_aim_mode(aiming);
+    }
     if close {
         close_if_open();
     }
-    buttons & !CAPTURED
+    if is_aiming_mirror() {
+        (buttons & !CAPTURED, 0.0, 0.0)
+    } else {
+        (buttons & !CAPTURED, left_x, left_y)
+    }
 }
 
 /// Filters keyboard state for overlay toggle (`menu_key`), interactive hotkey binding, and
@@ -707,11 +954,17 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                     BindTarget::RepairKey => {
                         config::update_live(|c| c.repair_key = 0, true);
                     }
+                    BindTarget::VisorKey => {
+                        config::update_live(|c| c.visor_key = 0, true);
+                    }
                     BindTarget::MenuPad => {
                         config::update_live(|c| c.menu_button = 0, true);
                     }
                     BindTarget::RepairPad => {
                         config::update_live(|c| c.repair_button = 0, true);
+                    }
+                    BindTarget::VisorPad => {
+                        config::update_live(|c| c.visor_button = 0, true);
                     }
                 }
                 st.binding = None;
@@ -731,6 +984,9 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                     }
                     BindTarget::RepairKey => {
                         config::update_live(|c| c.repair_key = vk, true);
+                    }
+                    BindTarget::VisorKey => {
+                        config::update_live(|c| c.visor_key = vk, true);
                     }
                     _ => {}
                 }
@@ -760,6 +1016,21 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
         toggle();
     }
 
+    let visor_vk = VISOR_VK.load(Relaxed) as u8;
+    let visor_down = has(visor_vk);
+    let visor_edge = {
+        let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let edge = visor_down && !st.kb_visor_held;
+        st.kb_visor_held = visor_down;
+        edge
+    };
+    if visor_down {
+        push(visor_vk);
+    }
+    if visor_edge && !is_open() && crate::drivecam::unpaused() && !crate::shop::open() {
+        crate::mirrors::toggle_seat_visor();
+    }
+
     if !is_open() {
         let swallow_esc = STATE
             .lock()
@@ -772,32 +1043,135 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
     }
 
     for &vk in &[
-        b'W', b'A', b'S', b'D', b'Q', b'E', VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_SPACE,
-        VK_TAB, VK_BACK, VK_ESCAPE,
+        b'W', b'A', b'S', b'D', b'Q', b'E', b'R', VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN,
+        VK_SPACE, VK_TAB, VK_BACK, VK_DELETE, VK_ESCAPE,
     ] {
         if held_vks.contains(&vk) {
             push(vk);
         }
     }
 
+    let mut aim_mode_change: Option<bool> = None;
+    let mut save_mirrors = false;
+
     let close = {
         let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        let up = st.kb_keys[0].step(has(b'W') || has(VK_UP), now, true);
-        let down = st.kb_keys[1].step(has(b'S') || has(VK_DOWN), now, true);
-        let left = st.kb_keys[2].step(has(b'A') || has(VK_LEFT), now, true);
-        let right = st.kb_keys[3].step(has(b'D') || has(VK_RIGHT), now, true);
-        let confirm = st.kb_keys[4].step(has(VK_RETURN) || has(VK_SPACE), now, false);
-        let back = st.kb_keys[5].step(has(VK_BACK) || esc_down, now, false);
-        let prev_tab = st.kb_keys[6].step(has(b'Q'), now, false);
-        let next_tab = st.kb_keys[7].step(has(b'E') || has(VK_TAB), now, false);
-        let should_close = step_nav(
-            &mut st, up, down, left, right, confirm, back, prev_tab, next_tab, now,
-        );
-        if should_close && esc_down {
-            st.kb_esc_swallow = true;
+        if st.aim_swallow_vk != 0 {
+            if held_vks.contains(&st.aim_swallow_vk) {
+                return (true, strip);
+            }
+            st.aim_swallow_vk = 0;
         }
-        should_close
+        if let Some(target) = st.aim_mirror {
+            if st.aim_wait_release {
+                if !held_vks
+                    .iter()
+                    .any(|&vk| matches!(vk, VK_RETURN | VK_SPACE | VK_ESCAPE))
+                {
+                    st.aim_wait_release = false;
+                }
+                st.aim_last_kb = Some(now);
+                false
+            } else {
+                let dt = st
+                    .aim_last_kb
+                    .map(|p| {
+                        now.saturating_duration_since(p)
+                            .as_secs_f32()
+                            .clamp(0.0, 0.05)
+                    })
+                    .unwrap_or(0.016);
+                st.aim_last_kb = Some(now);
+
+                let exit_key = if has(VK_RETURN) {
+                    Some(VK_RETURN)
+                } else if has(VK_SPACE) {
+                    Some(VK_SPACE)
+                } else if esc_down {
+                    Some(VK_ESCAPE)
+                } else {
+                    None
+                };
+                if let Some(ek) = exit_key {
+                    st.aim_mirror = None;
+                    st.aim_last_kb = None;
+                    st.aim_last_pad = None;
+                    st.aim_swallow_vk = ek;
+                    st.kb_keys[4].held = true;
+                    st.kb_keys[5].held = true;
+                    save_mirrors = st.aim_dirty;
+                    st.aim_dirty = false;
+                    AIMING_MIRROR.store(false, Relaxed);
+                    aim_mode_change = Some(false);
+                } else {
+                    let mut cur = target;
+                    let r_down = has(b'R');
+                    let flip_side = r_down && !st.aim_kb_r_held;
+                    st.aim_kb_r_held = r_down;
+                    let prev_m = st.kb_keys[6].step(has(b'Q'), now, false);
+                    let next_m = st.kb_keys[7].step(has(b'E') || has(VK_TAB), now, false);
+                    if flip_side && let Some(m) = pick_active_mirror(cur.flip_side(), 1) {
+                        cur = m;
+                        st.aim_mirror = Some(cur);
+                    } else if prev_m && let Some(m) = pick_active_mirror(cur.prev(), -1) {
+                        cur = m;
+                        st.aim_mirror = Some(cur);
+                    } else if next_m && let Some(m) = pick_active_mirror(cur.next(), 1) {
+                        cur = m;
+                        st.aim_mirror = Some(cur);
+                    }
+
+                    if st.kb_keys[5].step(has(VK_BACK) || has(VK_DELETE), now, false) {
+                        crate::mirrors::reset_single_mirror(cur.bone_kind());
+                        st.aim_dirty = false;
+                    }
+
+                    let vx = f32::from(
+                        i8::from(has(b'D') || has(VK_RIGHT)) - i8::from(has(b'A') || has(VK_LEFT)),
+                    );
+                    let vy = f32::from(
+                        i8::from(has(b'S') || has(VK_DOWN)) - i8::from(has(b'W') || has(VK_UP)),
+                    );
+                    if vx != 0.0 || vy != 0.0 {
+                        const KB_AIM_DEG_PER_SEC: f32 = 16.0;
+                        crate::mirrors::nudge_mirror(
+                            cur.bone_kind(),
+                            vx * KB_AIM_DEG_PER_SEC * dt,
+                            vy * KB_AIM_DEG_PER_SEC * dt,
+                        );
+                        st.aim_dirty = true;
+                    }
+                }
+                false
+            }
+        } else {
+            let was_aiming = st.aim_mirror.is_some();
+            let up = st.kb_keys[0].step(has(b'W') || has(VK_UP), now, true);
+            let down = st.kb_keys[1].step(has(b'S') || has(VK_DOWN), now, true);
+            let left = st.kb_keys[2].step(has(b'A') || has(VK_LEFT), now, true);
+            let right = st.kb_keys[3].step(has(b'D') || has(VK_RIGHT), now, true);
+            let confirm = st.kb_keys[4].step(has(VK_RETURN) || has(VK_SPACE), now, false);
+            let back = st.kb_keys[5].step(has(VK_BACK) || esc_down, now, false);
+            let prev_tab = st.kb_keys[6].step(has(b'Q'), now, false);
+            let next_tab = st.kb_keys[7].step(has(b'E') || has(VK_TAB), now, false);
+            let should_close = step_nav(
+                &mut st, up, down, left, right, confirm, back, prev_tab, next_tab, now,
+            );
+            if !was_aiming && st.aim_mirror.is_some() {
+                aim_mode_change = Some(true);
+            }
+            if should_close && esc_down {
+                st.kb_esc_swallow = true;
+            }
+            should_close
+        }
     };
+    if save_mirrors {
+        crate::mirrors::save_now();
+    }
+    if let Some(aiming) = aim_mode_change {
+        crate::platform_input::set_aim_mode(aiming);
+    }
     if close {
         close_if_open();
     }
@@ -1064,6 +1438,15 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
                     },
                     &[(key, format!("{v:.3}"))],
                 );
+            } else {
+                handled = false;
+            }
+        }
+
+        Tab::Mirrors => {
+            if crate::mirrors::live_status().is_some() && row == 2 {
+                let v = (((-135.0 + f * 270.0) / 5.0).round() * 5.0).clamp(-135.0, 135.0);
+                crate::mirrors::update_current(|m| m.visor_angle_deg = v);
             } else {
                 handled = false;
             }
@@ -1622,6 +2005,66 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 );
             }
         }
+
+        Tab::Mirrors => match st.selected {
+            0 => {
+                if confirm || dir != 0 {
+                    crate::mirrors::toggle_driver_visor();
+                }
+            }
+            1 => {
+                if confirm || dir != 0 {
+                    crate::mirrors::toggle_passenger_visor();
+                }
+            }
+            2 if dir != 0 => {
+                crate::mirrors::update_current(|m| {
+                    m.visor_angle_deg = (m.visor_angle_deg + dir as f32 * 5.0).clamp(-135.0, 135.0);
+                });
+            }
+            3 => {
+                if confirm {
+                    st.binding = Some(BindTarget::VisorKey);
+                    st.bind_wait_release = true;
+                }
+            }
+            4 => {
+                if confirm && dir == 0 {
+                    st.binding = Some(BindTarget::VisorPad);
+                    st.bind_wait_release = true;
+                } else if dir != 0 || confirm {
+                    config::update_live(
+                        |c| c.visor_button = cycle_pad_combo(c.visor_button, step_dir),
+                        false,
+                    );
+                    cfg_dirty = true;
+                }
+            }
+            5..=7 if confirm => {
+                let target = match st.selected {
+                    5 => AimMirror::Left,
+                    6 => AimMirror::Right,
+                    _ => AimMirror::Rear,
+                };
+                if let Some(live) = crate::mirrors::live_status()
+                    && live.bones[target.bone_kind() as usize] == crate::mirrors::BoneStatus::Active
+                {
+                    st.aim_mirror = Some(target);
+                    st.aim_wait_release = true;
+                    st.aim_last_pad = Some(now);
+                    st.aim_last_kb = Some(now);
+                    st.aim_dirty = false;
+                    st.aim_pad_x_held = false;
+                    st.aim_pad_y_held = false;
+                    st.aim_kb_r_held = false;
+                    AIMING_MIRROR.store(true, Relaxed);
+                }
+            }
+            8 if confirm => {
+                crate::mirrors::reset_current();
+            }
+            _ => {}
+        },
     }
 
     if cfg_dirty {
@@ -2345,6 +2788,145 @@ fn build_rows(
                 highlight: false,
             });
         }
+
+        Tab::Mirrors => {
+            use crate::mirrors::{BoneKind, BoneStatus, SeatRole};
+            let live = crate::mirrors::live_status();
+            let seat_role = live.map(|l| l.seat_role);
+            let bone_tag = |kind: BoneKind| -> &'static str {
+                match live.map(|l| l.bones[kind as usize]) {
+                    Some(BoneStatus::Active) => "",
+                    Some(BoneStatus::Static) => " [STATIC]",
+                    Some(BoneStatus::Missing) => " [N/A]",
+                    None => "",
+                }
+            };
+            let visor_val = |down: bool, kind: BoneKind| -> String {
+                match live.map(|l| l.bones[kind as usize]) {
+                    Some(BoneStatus::Active) => {
+                        if down {
+                            "< DOWN >".into()
+                        } else {
+                            "< UP >".into()
+                        }
+                    }
+                    Some(BoneStatus::Static) => "STATIC".into(),
+                    Some(BoneStatus::Missing) => "N/A".into(),
+                    None => "(Enter Vehicle)".into(),
+                }
+            };
+            let adj = live.map(|l| l.adjust).unwrap_or_default();
+            let in_veh = live.is_some();
+            let drv_star = if seat_role == Some(SeatRole::Driver) {
+                " *"
+            } else {
+                ""
+            };
+            let pax_star = if seat_role == Some(SeatRole::FrontPassenger) {
+                " *"
+            } else {
+                ""
+            };
+            rows.push(RowRender {
+                label: format!("Driver Sunvisor{drv_star}{}", bone_tag(BoneKind::VisorL)),
+                value: visor_val(live.is_some_and(|l| l.visor_l_down), BoneKind::VisorL),
+                swatch: None,
+                bar: None,
+                highlight: live.is_some_and(|l| l.visor_l_down)
+                    || seat_role == Some(SeatRole::Driver),
+            });
+            rows.push(RowRender {
+                label: format!("Passenger Sunvisor{pax_star}{}", bone_tag(BoneKind::VisorR)),
+                value: visor_val(live.is_some_and(|l| l.visor_r_down), BoneKind::VisorR),
+                swatch: None,
+                bar: None,
+                highlight: live.is_some_and(|l| l.visor_r_down)
+                    || seat_role == Some(SeatRole::FrontPassenger),
+            });
+            rows.push(RowRender {
+                label: "Sunvisor Flip Angle".into(),
+                value: if in_veh {
+                    format!("{:+.0} deg", adj.visor_angle_deg)
+                } else {
+                    "(Enter Vehicle)".into()
+                },
+                swatch: None,
+                bar: in_veh.then_some((
+                    (adj.visor_angle_deg + 135.0) / 270.0,
+                    [1.0, 0.78, 0.28, 0.98],
+                )),
+                highlight: false,
+            });
+            rows.push(RowRender {
+                label: "Sunvisor Hotkey (KB)".into(),
+                value: if st.binding == Some(BindTarget::VisorKey) {
+                    "Press key... (Esc = OFF)".into()
+                } else {
+                    format!(
+                        "[ {} ]",
+                        config::key::name(cfg.visor_key).to_ascii_uppercase()
+                    )
+                },
+                swatch: None,
+                bar: None,
+                highlight: st.binding == Some(BindTarget::VisorKey),
+            });
+            rows.push(RowRender {
+                label: "Sunvisor Pad Combo".into(),
+                value: if st.binding == Some(BindTarget::VisorPad) {
+                    "Press button... (B/Esc)".into()
+                } else if cfg.visor_button == 0 {
+                    "< OFF >".into()
+                } else {
+                    format!(
+                        "< {}+{} >",
+                        config::button_name(cfg.manual_hands_off),
+                        config::button_name(cfg.visor_button)
+                    )
+                },
+                swatch: None,
+                bar: None,
+                highlight: st.binding == Some(BindTarget::VisorPad),
+            });
+            let aim_rows = [
+                ("Adjust Left Mirror", AimMirror::Left),
+                ("Adjust Right Mirror", AimMirror::Right),
+                ("Adjust Rearview Mirror", AimMirror::Rear),
+            ];
+            for (lbl, target) in aim_rows {
+                let kind = target.bone_kind();
+                let active = live.is_some_and(|l| l.bones[kind as usize] == BoneStatus::Active);
+                let (yaw, pitch) = target.angles(adj);
+                rows.push(RowRender {
+                    label: format!("{lbl}{}", bone_tag(kind)),
+                    value: if active {
+                        format!("Y:{yaw:+.0} P:{pitch:+.0} [Aim]")
+                    } else if in_veh {
+                        bone_tag(kind).trim().into()
+                    } else {
+                        "(Enter Vehicle)".into()
+                    },
+                    swatch: None,
+                    bar: None,
+                    highlight: active && (yaw.abs() > 1e-2 || pitch.abs() > 1e-2),
+                });
+            }
+            rows.push(RowRender {
+                label: if let Some(l) = live {
+                    format!("Reset Mirrors (0x{:08X})", l.model_hash)
+                } else {
+                    "Reset Mirrors & Visors".into()
+                },
+                value: if live.is_some_and(|l| l.has_saved || l.visor_l_down || l.visor_r_down) {
+                    "[Click / Enter]".into()
+                } else {
+                    "Default".into()
+                },
+                swatch: None,
+                bar: None,
+                highlight: false,
+            });
+        }
     }
     rows
 }
@@ -2360,6 +2942,34 @@ pub fn draw(ov: &Overlay, _base: usize) {
     }
     // Refresh auto-lapsing input block on PengVIn so no keys/mouse/pad leak to the game.
     crate::platform_input::keep_overlay_blocked();
+
+    // Live Mirror Aim Mode: collapse full panel into a compact bottom-center HUD pill so the
+    // mirrors stay 100% unobstructed while aiming with Left Stick / WASD and looking around.
+    if is_aiming_mirror() {
+        let aim_opt = STATE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .aim_mirror;
+        if let Some(target) = aim_opt {
+            if let Some(live) = crate::mirrors::live_status() {
+                draw_aim_hud(ov, target, live.adjust);
+                return;
+            }
+            // Exited vehicle while aiming: leave Aim Mode cleanly.
+            let should_save = {
+                let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+                st.aim_mirror = None;
+                let d = st.aim_dirty;
+                st.aim_dirty = false;
+                AIMING_MIRROR.store(false, Relaxed);
+                d
+            };
+            if should_save {
+                crate::mirrors::save_now();
+            }
+            crate::platform_input::set_aim_mode(false);
+        }
+    }
 
     // Debounced auto-save to villain_fpv.ini 400ms after last edit.
     let save_due = {
@@ -2392,6 +3002,7 @@ pub fn draw(ov: &Overlay, _base: usize) {
     let pad = 16.0 * s;
 
     let mut request_close = false;
+    let mut entered_aim = false;
     let mut hover_swatch: Option<usize> = None;
 
     // First pass: handle mouse clicks, drags, hovers, and wheel using exact panel geometry.
@@ -2513,10 +3124,15 @@ pub fn draw(ov: &Overlay, _base: usize) {
                             } else {
                                 1
                             };
+                            let was_aiming = st.aim_mirror.is_some();
                             adjust_selected(&mut st, dir, true, now);
                             if st.binding.is_some() {
                                 // Clicked with mouse (not Enter/Space), so no keyboard key needs release.
                                 st.bind_wait_release = false;
+                            }
+                            if !was_aiming && st.aim_mirror.is_some() {
+                                st.aim_wait_release = false;
+                                entered_aim = true;
                             }
                         }
                     }
@@ -2558,6 +3174,10 @@ pub fn draw(ov: &Overlay, _base: usize) {
         }
     }
 
+    if entered_aim {
+        crate::platform_input::set_aim_mode(true);
+        return;
+    }
     if request_close {
         close_if_open();
         return;
@@ -2917,6 +3537,8 @@ pub fn draw(ov: &Overlay, _base: usize) {
     );
     let hint1 = if tab == Tab::Colors {
         "Click Swatch/Slider  |  WASD: Nav  |  Enter/Click: RGB  |  Q/E: Tabs"
+    } else if tab == Tab::Mirrors {
+        "Enter / A / Click Mirror: Live Aim (L-Stick/WASD + R-Stick/Mouse Look)"
     } else {
         "Mouse: Click & Drag  |  WASD: Move/Adjust  |  Q/E or LB/RB: Tabs"
     };
@@ -2930,13 +3552,23 @@ pub fn draw(ov: &Overlay, _base: usize) {
         0,
     );
     let menu_key_label = config::key::name(cfg.menu_key).to_ascii_uppercase();
+    let hint2 = if tab == Tab::Mirrors {
+        "Note: Proper crisp mirror reflections require a launcher with full-res reflections."
+            .to_owned()
+    } else {
+        format!("Esc / B / {menu_key_label} / [X]: Close  |  Bind: Press Key (Esc = OFF)")
+    };
     draw_text(
         ov,
         x + pad,
         fy + 20.0 * s,
-        &format!("Esc / B / {menu_key_label} / [X]: Close  |  Bind: Press Key (Esc = OFF)"),
-        0.74 * s,
-        [0.60, 0.70, 0.82, 0.90],
+        &hint2,
+        0.72 * s,
+        if tab == Tab::Mirrors {
+            [1.0, 0.80, 0.36, 0.95]
+        } else {
+            [0.60, 0.70, 0.82, 0.90]
+        },
         0,
     );
 
@@ -2954,6 +3586,109 @@ pub fn draw(ov: &Overlay, _base: usize) {
         );
         draw_rect(ov, mx - 3.5, my - 3.5, 7.0, 7.0, [1.0, 1.0, 1.0, 0.98], 3.5);
     }
+}
+
+fn draw_aim_hud(ov: &Overlay, target: AimMirror, adj: crate::mirrors::MirrorAdjust) {
+    let s = (ov.height / 1080.0).clamp(0.65, 2.0);
+    let w = (660.0 * s).min(ov.width - 32.0 * s);
+    let h = 86.0 * s;
+    let x = (ov.width - w) * 0.5;
+    let y = ov.height - h - 26.0 * s;
+    let pad = 16.0 * s;
+
+    draw_rect(ov, x, y, w, h, [0.06, 0.08, 0.12, 0.86], 10.0 * s);
+    draw_outline(ov, x, y, w, h, [0.32, 0.78, 1.0, 0.85], 10.0 * s, 1.5 * s);
+
+    let (yaw, pitch) = target.angles(adj);
+
+    // Compact 2D mirror aim crosshair pad on the right side of the pill.
+    let box_w = 58.0 * s;
+    let box_h = 42.0 * s;
+    let bx = x + w - pad - box_w;
+    let by = y + (h - box_h) * 0.5;
+    draw_rect(ov, bx, by, box_w, box_h, [0.11, 0.15, 0.22, 0.95], 5.0 * s);
+    draw_outline(
+        ov,
+        bx,
+        by,
+        box_w,
+        box_h,
+        [0.35, 0.45, 0.58, 0.75],
+        5.0 * s,
+        1.0 * s,
+    );
+    draw_rect(
+        ov,
+        bx + 3.0 * s,
+        by + box_h * 0.5,
+        box_w - 6.0 * s,
+        1.0 * s,
+        [0.35, 0.45, 0.58, 0.45],
+        0.0,
+    );
+    draw_rect(
+        ov,
+        bx + box_w * 0.5,
+        by + 3.0 * s,
+        1.0 * s,
+        box_h - 6.0 * s,
+        [0.35, 0.45, 0.58, 0.45],
+        0.0,
+    );
+    let nx = ((yaw + 35.0) / 70.0).clamp(0.0, 1.0);
+    let ny = ((pitch + 25.0) / 50.0).clamp(0.0, 1.0);
+    let dot_r = 4.0 * s;
+    let dx = bx + 4.0 * s + nx * (box_w - 8.0 * s) - dot_r;
+    let dy = by + 4.0 * s + ny * (box_h - 8.0 * s) - dot_r;
+    draw_rect(
+        ov,
+        dx,
+        dy,
+        dot_r * 2.0,
+        dot_r * 2.0,
+        [0.35, 0.90, 1.0, 1.0],
+        dot_r,
+    );
+
+    // Top row: active mirror + live Yaw / Pitch angles.
+    draw_text(
+        ov,
+        x + pad,
+        y + 12.0 * s,
+        &format!("AIMING {}", target.label()),
+        0.96 * s,
+        [0.35, 0.88, 1.0, 1.0],
+        0,
+    );
+    draw_text(
+        ov,
+        bx - 16.0 * s,
+        y + 12.0 * s,
+        &format!("Yaw {yaw:+5.1} deg   Pitch {pitch:+5.1} deg"),
+        0.92 * s,
+        [1.0, 0.88, 0.45, 1.0],
+        2,
+    );
+
+    // Bottom row: concise live controls.
+    draw_text(
+        ov,
+        x + pad,
+        y + 42.0 * s,
+        "L-Stick / WASD: Aim   |   R-Stick / Mouse: Look   |   Y / R: Left<->Right",
+        0.74 * s,
+        [0.82, 0.88, 0.96, 0.95],
+        0,
+    );
+    draw_text(
+        ov,
+        x + pad,
+        y + 58.0 * s,
+        "LB/RB or Q/E: Cycle All   |   X / Backspace: Reset   |   A/B/Enter: Save",
+        0.70 * s,
+        [0.64, 0.74, 0.86, 0.92],
+        0,
+    );
 }
 
 #[cfg(test)]

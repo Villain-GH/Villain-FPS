@@ -1,4 +1,4 @@
-//! Windows drop-in DLL host for Villain-FPV (`villain_fpv.dll` in VODKA/LARP/GIMZZY `mods/`).
+//! Windows drop-in DLL host for Villain-FPV (`villain_fpv.dll` in VODKA/Tequila/Jaxe/LARP `mods/`).
 //!
 //! Loads via `LoadLibraryW` from the launcher's `mods/` folder without replacing `vodka.exe` or
 //! `larp.exe`. Provides the same `pengvin_mod::Host` / `Install` surface to `manual_gearbox`,
@@ -127,18 +127,17 @@ mod runtime {
         false
     }
 
-    fn dll_dir() -> PathBuf {
+    fn dll_path() -> PathBuf {
         let hmod = DLL_MODULE.load(Ordering::Acquire) as *mut c_void;
         let mut buf = [0u16; 512];
         let n =
             unsafe { ffi::GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) } as usize;
         if n > 0 && n < buf.len() {
-            let s = String::from_utf16_lossy(&buf[..n]);
-            if let Some(parent) = PathBuf::from(s).parent() {
-                return parent.to_path_buf();
-            }
+            return PathBuf::from(String::from_utf16_lossy(&buf[..n]));
         }
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("villain_fpv.dll")
     }
 
     unsafe fn is_game_image(base: usize) -> bool {
@@ -186,18 +185,105 @@ mod runtime {
         None
     }
 
+    fn contains_ascii_ci(haystack: &[u8], needle_xor: &[u8]) -> bool {
+        let n = needle_xor.len();
+        if n == 0 || haystack.len() < n {
+            return false;
+        }
+        haystack.windows(n).any(|w| {
+            w.iter()
+                .zip(needle_xor.iter())
+                .all(|(&a, &b)| a.to_ascii_lowercase() == (b ^ 0x5A))
+        })
+    }
+
+    unsafe fn is_unsupported_host(host_base: usize) -> bool {
+        // Check host executable filename only (never parent directories or APPDATA).
+        let mut buf = [0u16; 512];
+        let n = unsafe { ffi::GetModuleFileNameW(null_mut(), buf.as_mut_ptr(), buf.len() as u32) }
+            as usize;
+        if n > 0 && n < buf.len() {
+            let s = String::from_utf16_lossy(&buf[..n]);
+            if let Some(fname) = Path::new(&s).file_name().and_then(|f| f.to_str()) {
+                let b = fname.as_bytes();
+                if contains_ascii_ci(b, &[0x3D, 0x33, 0x37, 0x20, 0x20, 0x23])
+                    || contains_ascii_ci(b, &[0x3D, 0x36, 0x33, 0x37, 0x20, 0x20, 0x23])
+                {
+                    return true;
+                }
+            }
+        }
+        // Check mapped host PE image for specific unsupported launcher build banners.
+        if host_base == 0 {
+            return false;
+        }
+        let mut hdr = [0u8; 0x200];
+        if !unsafe { host_read(host_base, hdr.as_mut_ptr(), hdr.len()) }
+            || hdr[0] != b'M'
+            || hdr[1] != b'Z'
+        {
+            return false;
+        }
+        let pe = u32::from_le_bytes([hdr[0x3c], hdr[0x3d], hdr[0x3e], hdr[0x3f]]) as usize;
+        if pe + 0x54 > hdr.len() || &hdr[pe..pe + 4] != b"PE\0\0" {
+            return false;
+        }
+        let image_size = u32::from_le_bytes([
+            hdr[pe + 0x50],
+            hdr[pe + 0x51],
+            hdr[pe + 0x52],
+            hdr[pe + 0x53],
+        ]) as usize;
+        let scan_len = image_size.min(64 * 1024 * 1024);
+        const BANNERS: &[&[u8]] = &[
+            &[
+                0x3D, 0x33, 0x37, 0x20, 0x20, 0x23, 0x7A, 0x38, 0x2F, 0x33, 0x36, 0x3E,
+            ],
+            &[
+                0x36, 0x3B, 0x28, 0x2A, 0x7A, 0x77, 0x7A, 0x3D, 0x33, 0x37, 0x20, 0x20, 0x23,
+            ],
+            &[
+                0x36, 0x3B, 0x28, 0x2A, 0x7A, 0x77, 0x7A, 0x3D, 0x36, 0x33, 0x37, 0x20, 0x20, 0x23,
+            ],
+        ];
+        const CHUNK: usize = 65536;
+        const OVERLAP: usize = 32;
+        let mut page = vec![0u8; CHUNK + OVERLAP];
+        let mut off = 0usize;
+        while off < scan_len {
+            let take = (scan_len - off).min(CHUNK + OVERLAP);
+            if unsafe { host_read(host_base + off, page.as_mut_ptr(), take) } {
+                let slice = &page[..take];
+                if BANNERS.iter().any(|b| contains_ascii_ci(slice, b)) {
+                    return true;
+                }
+            }
+            off += CHUNK;
+        }
+        false
+    }
+
     unsafe extern "system" fn worker_main(_param: *mut c_void) -> u32 {
         let _ = std::panic::catch_unwind(|| unsafe { run_worker() });
         0
     }
 
     unsafe fn run_worker() {
-        let mod_dir = dll_dir();
+        let self_dll = dll_path();
+        let mod_dir = self_dll
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
         init_log(&mod_dir);
 
         // Register early Host (base=0) so crate::log works during startup.
         let early_host = unsafe { Host::new(0, 0, 0, 0, host_read, host_log, host_show) };
         let _ = crate::HOST.set(early_host);
+
+        crate::config::cleanup_legacy_install(
+            &mod_dir,
+            self_dll.file_name().and_then(|s| s.to_str()),
+        );
 
         let ini_path = mod_dir.join("villain_fpv.ini");
         let mut watcher = IniWatcher::new(ini_path.clone());
@@ -205,6 +291,12 @@ mod runtime {
 
         // Hook XInputGetState and DXGI immediately so we catch swapchain creation.
         let host_base = unsafe { ffi::GetModuleHandleW(null()) } as usize;
+        if unsafe { is_unsupported_host(host_base) } {
+            crate::log(&format!(
+                "villain-fpv v{VERSION}: unsupported host launcher; mod disabled"
+            ));
+            return;
+        }
         let pad_hooks = if host_base != 0 {
             unsafe { pad::install(host_base) }
         } else {
@@ -242,14 +334,15 @@ mod runtime {
         let fp = first_person::install(game_base);
         let mg = crate::manual_gearbox::install(game_base, &mut install);
         let gi_pad = unsafe { pad::try_hook_gameinput(game_base) };
-        let dc = crate::drivecam::install(game_base, &mut install, mod_dir);
+        let dc = crate::drivecam::install(game_base, &mut install, mod_dir.clone());
+        let mir = crate::mirrors::install(game_base, &mut install, mod_dir);
         crate::shop::install(game_base, &mut install);
         let exp = crate::exposure::install(game_base, &mut install);
         let pf = crate::phone_focus::start(game_base).is_ok();
         let fovs = crate::fov::install(game_base);
         let lod = crate::fov::install_lod_fix(game_base, &mut install);
         crate::log(&format!(
-            "villain-fpv v{VERSION} loaded (ini={}, first_person={fp}, transmission={mg}, gameinput_pad={gi_pad}, drivecam={dc}, exposure={exp}, phone_focus={pf}, fov={fovs}/3, lod_fix={lod})",
+            "villain-fpv v{VERSION} loaded (ini={}, first_person={fp}, transmission={mg}, gameinput_pad={gi_pad}, drivecam={dc}, mirrors={mir}, exposure={exp}, phone_focus={pf}, fov={fovs}/3, lod_fix={lod})",
             ini_path.display()
         ));
 

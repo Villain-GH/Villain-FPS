@@ -174,7 +174,7 @@ pub fn unpaused() -> bool {
 }
 
 pub use self::config::DriveCamConfig;
-pub use self::game::{PlayerVehInfo, VehicleClass, veh_controls};
+pub use self::game::{PlayerVehInfo, VehicleClass, veh_controls, vehicle_model_hash};
 
 pub fn config_snapshot() -> DriveCamConfig {
     RUNTIME

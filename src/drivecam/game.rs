@@ -669,7 +669,7 @@ unsafe fn vehicle_type(veh: u64) -> Option<u32> {
 }
 
 /// Reads the 32-bit model hash from `veh -> model_info (+0x20) -> +0x60` (verified from `GET_ENTITY_MODEL`).
-unsafe fn vehicle_model_hash(veh: u64) -> Option<u32> {
+pub unsafe fn vehicle_model_hash(veh: u64) -> Option<u32> {
     unsafe {
         let model_info = read::<u64>(veh + 0x20)?;
         if !ptr_ok(model_info) {

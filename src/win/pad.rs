@@ -112,9 +112,28 @@ type ReadingSeqFn = unsafe extern "system" fn(*mut c_void) -> u64;
 type ReadingGetGamepadStateFn =
     unsafe extern "system" fn(*mut c_void, *mut GameInputGamepadState) -> bool;
 
+#[derive(Clone, Copy)]
+struct LastReading {
+    reading: usize,
+    seq: u64,
+    buttons: u32,
+    lt: f32,
+    rt: f32,
+    lx: f32,
+    ly: f32,
+}
+
 static GAMEINPUT_HOOKED: AtomicBool = AtomicBool::new(false);
 static ORIG_GET_GAMEPAD_STATE: AtomicUsize = AtomicUsize::new(0);
-static LAST_READING: Mutex<(usize, u64, u32, f32, f32)> = Mutex::new((0, 0, 0, 0.0, 0.0));
+static LAST_READING: Mutex<LastReading> = Mutex::new(LastReading {
+    reading: 0,
+    seq: 0,
+    buttons: 0,
+    lt: 0.0,
+    rt: 0.0,
+    lx: 0.0,
+    ly: 0.0,
+});
 
 unsafe extern "system" fn hk_get_gamepad_state(
     this: *mut c_void,
@@ -136,28 +155,36 @@ unsafe extern "system" fn hk_get_gamepad_state(
     };
     let key = (this as usize, seq);
     if let Ok(mut cache) = LAST_READING.lock() {
-        if key.1 != 0 && cache.0 == key.0 && cache.1 == key.1 {
-            st.buttons = cache.2;
-            st.left_trigger = cache.3;
-            st.right_trigger = cache.4;
+        if key.1 != 0 && cache.reading == key.0 && cache.seq == key.1 {
+            st.buttons = cache.buttons;
+            st.left_trigger = cache.lt;
+            st.right_trigger = cache.rt;
+            st.left_x = cache.lx;
+            st.left_y = cache.ly;
             return true;
         }
         let filtered = crate::manual_gearbox::filter_pad(
             st.buttons,
             st.left_trigger,
             st.right_trigger,
+            st.left_x,
+            st.left_y,
             Instant::now(),
         );
         st.buttons = filtered.buttons;
         st.left_trigger = filtered.left_trigger;
         st.right_trigger = filtered.right_trigger;
-        *cache = (
-            key.0,
-            key.1,
-            filtered.buttons,
-            filtered.left_trigger,
-            filtered.right_trigger,
-        );
+        st.left_x = filtered.left_x;
+        st.left_y = filtered.left_y;
+        *cache = LastReading {
+            reading: key.0,
+            seq: key.1,
+            buttons: filtered.buttons,
+            lt: filtered.left_trigger,
+            rt: filtered.right_trigger,
+            lx: filtered.left_x,
+            ly: filtered.left_y,
+        };
     }
     true
 }
@@ -273,10 +300,14 @@ unsafe fn handle_get_state(slot: usize, user_index: u32, state: *mut XInputState
         let gi = xinput_to_gi(gp.w_buttons);
         let lt = f32::from(gp.b_left_trigger) / 255.0;
         let rt = f32::from(gp.b_right_trigger) / 255.0;
-        let filtered = crate::manual_gearbox::filter_pad(gi, lt, rt, Instant::now());
+        let lx = (f32::from(gp.s_thumb_lx) / 32767.0).clamp(-1.0, 1.0);
+        let ly = (f32::from(gp.s_thumb_ly) / 32767.0).clamp(-1.0, 1.0);
+        let filtered = crate::manual_gearbox::filter_pad(gi, lt, rt, lx, ly, Instant::now());
         gp.w_buttons = gi_to_xinput(filtered.buttons, gp.w_buttons);
         gp.b_left_trigger = (filtered.left_trigger.clamp(0.0, 1.0) * 255.0).round() as u8;
         gp.b_right_trigger = (filtered.right_trigger.clamp(0.0, 1.0) * 255.0).round() as u8;
+        gp.s_thumb_lx = (filtered.left_x.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        gp.s_thumb_ly = (filtered.left_y.clamp(-1.0, 1.0) * 32767.0).round() as i16;
     }
     res
 }

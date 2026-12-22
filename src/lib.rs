@@ -16,6 +16,7 @@ mod drivecam;
 mod exposure;
 mod fov;
 mod manual_gearbox;
+mod mirrors;
 mod overlay_menu;
 mod phone_focus;
 mod shop;
@@ -79,6 +80,8 @@ pub(crate) mod platform_input {
             if open {
                 s.input_ext
                     .block(super::BLOCK_KEYBOARD | super::BLOCK_ALL_PAD | super::BLOCK_MOUSE);
+            } else {
+                s.input_ext.block(0);
             }
         }
         if !open {
@@ -88,7 +91,29 @@ pub(crate) mod platform_input {
     }
 
     #[cfg(unix)]
+    pub fn set_aim_mode(aiming: bool) {
+        if let Some(SyncSession(s)) = super::SESSION.get() {
+            if aiming {
+                let _ = s.focus(false);
+                s.input_ext.block(0);
+                if s.major > 2 || (s.major == 2 && s.minor >= 5) {
+                    (s.input_v25.set_cursor_visible)(s.input_v25.ctx, false);
+                }
+            } else if crate::overlay_menu::is_open() {
+                set_overlay_focus(true);
+            }
+        }
+        if aiming {
+            super::MOUSE_LMB.store(false, Ordering::Release);
+            super::MOUSE_WHEEL.store(0, Ordering::Release);
+        }
+    }
+
+    #[cfg(unix)]
     pub fn keep_overlay_blocked() {
+        if crate::overlay_menu::is_aiming_mirror() {
+            return;
+        }
         if let Some(SyncSession(s)) = super::SESSION.get() {
             s.input_ext
                 .block(super::BLOCK_KEYBOARD | super::BLOCK_ALL_PAD | super::BLOCK_MOUSE);
@@ -120,6 +145,9 @@ pub(crate) mod platform_input {
 
     #[cfg(not(unix))]
     pub fn set_overlay_focus(_open: bool) {}
+
+    #[cfg(not(unix))]
+    pub fn set_aim_mode(_aiming: bool) {}
 
     #[cfg(not(unix))]
     pub fn keep_overlay_blocked() {}
@@ -242,11 +270,15 @@ extern "C" fn on_gamepad_mut(_slot: u32, connected: bool, pad: &mut Pad) -> u32 
         pad.buttons,
         pad.left_trigger,
         pad.right_trigger,
+        pad.left_x,
+        pad.left_y,
         Instant::now(),
     );
     pad.buttons = filtered.buttons;
     pad.left_trigger = filtered.left_trigger;
     pad.right_trigger = filtered.right_trigger;
+    pad.left_x = filtered.left_x;
+    pad.left_y = filtered.left_y;
     0
 }
 
@@ -278,6 +310,10 @@ extern "C" fn on_captures(vk: u8) -> bool {
 #[cfg(unix)]
 extern "C" fn on_mouse(buttons: u8, _dx: i32, _dy: i32, wheel: i32) -> bool {
     use std::sync::atomic::Ordering;
+    if overlay_menu::is_aiming_mirror() {
+        MOUSE_LMB.store(false, Ordering::Release);
+        return false;
+    }
     MOUSE_LMB.store((buttons & 1) != 0, Ordering::Release);
     if overlay_menu::is_open() {
         if wheel != 0 {
@@ -291,7 +327,7 @@ extern "C" fn on_mouse(buttons: u8, _dx: i32, _dy: i32, wheel: i32) -> bool {
 #[cfg(unix)]
 extern "C" fn on_wheel(delta: i32) -> bool {
     use std::sync::atomic::Ordering;
-    if overlay_menu::is_open() {
+    if overlay_menu::is_open() && !overlay_menu::is_aiming_mirror() {
         MOUSE_WHEEL.fetch_add(delta, Ordering::AcqRel);
         return true;
     }
@@ -316,7 +352,7 @@ static PENGVIN_MOD_META: [u8; MOD_META.len()] = bytes_of(MOD_META);
 const MOD_META: &str = concat!(
     r#"{"name":"Villain-FPV","author":"Villain-GH","version":""#,
     env!("CARGO_PKG_VERSION"), // concat! takes literals only, so not VERSION
-    r#"","repo":"Villain-GH/Villain-FPV","description":"First-person driving camera (fp-drivecam v0.5.3 + per-class seats), 5-layout speedometer with live overlay/color selector, gated manual shifting (NativeTransmission v0.2.1), 4-camera FOV, exposure ramp, and phone focus fix."}"#
+    r#"","repo":"Villain-GH/Villain-FPV","description":"First-person driving camera (fp-drivecam v0.5.3 + per-vehicle seats), adjustable vehicle mirrors & flip-down sunvisors, 5-layout speedometer with live overlay/color selector, gated manual shifting (NativeTransmission v0.2.1), 4-camera FOV, exposure ramp, and phone focus fix."}"#
 );
 
 #[cfg(unix)]
@@ -357,6 +393,11 @@ pub unsafe extern "C" fn pengvin_mod_v2(
         .parent()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    let self_so = ini
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| format!("{s}.so"));
+    config::cleanup_legacy_install(&mod_dir, self_so.as_deref());
 
     let watcher = IniWatcher::new(ini.clone());
     apply_all(&watcher.current, true);
@@ -365,7 +406,8 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let base = session.host.base;
     TITLE_BASE.store(base, std::sync::atomic::Ordering::Relaxed);
     let mg = manual_gearbox::install(base, install);
-    let dc = drivecam::install(base, install, mod_dir);
+    let dc = drivecam::install(base, install, mod_dir.clone());
+    let mir = mirrors::install(base, install, mod_dir);
     shop::install(base, install);
     let exp = exposure::install(base, install);
     let pf = phone_focus::start(base).is_ok();
@@ -381,10 +423,11 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     listeners.overlay = Some(on_overlay);
 
     log(&format!(
-        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, exposure={}, phone_focus={}, fov={}/3, lod_fix={})",
+        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, mirrors={}, exposure={}, phone_focus={}, fov={}/3, lod_fix={})",
         ini.display(),
         mg,
         dc,
+        mir,
         exp,
         pf,
         fovs,

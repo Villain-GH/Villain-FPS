@@ -319,11 +319,13 @@ pub struct Config {
     pub manual_engine_damage_scale: f32,
     pub manual_stall_engine: bool,
 
-    // In-game settings overlay menu & quick repair hotkeys
+    // In-game settings overlay menu, quick repair, and sunvisor hotkeys
     pub menu_key: u8,
     pub menu_button: u32,
     pub repair_key: u8,
     pub repair_button: u32,
+    pub visor_key: u8,
+    pub visor_button: u32,
 
     pub first_person: bool,
     pub phone_focus: bool,
@@ -383,6 +385,8 @@ impl Default for Config {
             menu_button: pad::RB,
             repair_key: 0,
             repair_button: 0,
+            visor_key: 0,
+            visor_button: 0,
 
             first_person: true,
             phone_focus: true,
@@ -407,7 +411,7 @@ impl Default for Config {
 impl Config {
     pub fn default_ini() -> &'static str {
         concat!(
-            "# Villain-FPV v1.3.1 configuration (edits reload live every second, or press F6 / D-Pad Down+RB in-game)\n",
+            "# Villain-FPV v1.4.0 configuration (edits reload live every second, or press F6 / D-Pad Down+RB in-game)\n",
             "# Bundle: Speedometer (dial / forza / nfs / man6 / gear + live overlay & color selector),\n",
             "#         Gated Manual Shifting (ported from 0xAuro/NativeTransmission v0.2.1),\n",
             "#         fp-drivecam v0.5.3 (Stygia) + per-vehicle seat offsets, exposure ramp, and 4-camera FOV.\n",
@@ -449,6 +453,10 @@ impl Config {
             "# repair_button: gamepad button pressed while holding manual_hands_off (e.g. Y -> Down+Y, or off)\n",
             "repair_key = off\n",
             "repair_button = off\n",
+            "# visor_key: keyboard hotkey to flip the driver sunvisor down/up in a vehicle (same key names as menu_key, or off)\n",
+            "# visor_button: gamepad button pressed while holding manual_hands_off (e.g. X -> Down+X, or off)\n",
+            "visor_key = off\n",
+            "visor_button = off\n",
             "\n",
             "# --- NativeTransmission Gearbox (ported from 0xAuro/NativeTransmission v0.2.1) ---\n",
             "# Tap manual_up / manual_down to shift (1st <-> R); hold manual_down ~1.2s while stopped for Park (P).\n",
@@ -480,7 +488,7 @@ impl Config {
             "manual_engine_damage_scale = 1.0\n",
             "manual_stall_engine = false\n",
             "\n",
-            "# --- First Person (View's 4th step, Windows VODKA/LARP/GIMZZY) ---\n",
+            "# --- First Person (View's 4th step, Windows VODKA/Tequila/Jaxe/LARP) ---\n",
             "first_person = true\n",
             "# phone_focus: keep the world sharp during first-person phone calls (true | false)\n",
             "phone_focus = true\n",
@@ -624,6 +632,16 @@ impl Config {
                 "repair_button" => {
                     if let Some(b) = parse_pad_or_off(val) {
                         cfg.repair_button = b;
+                    }
+                }
+                "visor_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.visor_key = vk;
+                    }
+                }
+                "visor_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.visor_button = b;
                     }
                 }
                 "manual_enabled" => {
@@ -882,6 +900,8 @@ impl Config {
             ("menu_button", button_name(cfg.menu_button).to_owned()),
             ("repair_key", key::name(cfg.repair_key)),
             ("repair_button", button_name(cfg.repair_button).to_owned()),
+            ("visor_key", key::name(cfg.visor_key)),
+            ("visor_button", button_name(cfg.visor_button).to_owned()),
             ("manual_enabled", cfg.manual_enabled.to_string()),
             ("manual_start_on", cfg.manual_start_on.to_string()),
             ("manual_input", cfg.manual_input.as_ini().to_owned()),
@@ -967,7 +987,7 @@ impl Config {
             if out_lines.last().is_some_and(|l| !l.trim().is_empty()) {
                 out_lines.push(String::new());
             }
-            out_lines.push("# --- Added by Villain-FPV v1.3.1 ---".to_owned());
+            out_lines.push("# --- Added by Villain-FPV v1.4.0 ---".to_owned());
             out_lines.extend(missing);
         }
 
@@ -1116,6 +1136,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         menu_button: pad::RB,
         repair_key: 0,
         repair_button: 0,
+        visor_key: 0,
+        visor_button: 0,
         first_person: true,
         phone_focus: true,
         fov_lod_fix: true,
@@ -1198,6 +1220,12 @@ impl IniWatcher {
                 let _ = fs::write(&path, Config::default_ini());
             }
         }
+        if let Some(dir) = path.parent() {
+            let legacy_ini = dir.join("villain_fps.ini");
+            if legacy_ini != path && path.exists() && legacy_ini.exists() {
+                let _ = fs::remove_file(&legacy_ini);
+            }
+        }
         let mut w = Self {
             path: path.clone(),
             stamp: None,
@@ -1248,6 +1276,109 @@ impl IniWatcher {
     }
 }
 
+/// Removes any leftover legacy `villain_fps` / `villain-fps` binaries, folders, logs, and
+/// PengVIn `state.toml` entries beside `villain_fpv` so old versions never double-load.
+/// Never deletes `self_filename` if the user manually renamed our binary.
+pub fn cleanup_legacy_install(mod_dir: &Path, self_filename: Option<&str>) {
+    let self_lo = self_filename.map(|s| s.to_ascii_lowercase());
+    let is_self = |name: &str| {
+        self_lo
+            .as_deref()
+            .is_some_and(|s| s == name.to_ascii_lowercase())
+    };
+
+    const LEGACY_FILES: &[&str] = &[
+        "villain_fps.so",
+        "libvillain_fps.so",
+        "villain-fps.so",
+        "libvillain-fps.so",
+        "villain_fps.dll",
+        "villain-fps.dll",
+        "villain_fps.dll.old",
+        "villain-fps.dll.old",
+        "villain_fps.log",
+    ];
+
+    for &name in LEGACY_FILES {
+        if is_self(name) {
+            continue;
+        }
+        let path = mod_dir.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => crate::log(&format!("villain-fpv: removed legacy {name}")),
+            Err(_) if !name.ends_with(".old") => {
+                // On Windows a loaded DLL cannot be unlinked in place, but NTFS allows renaming it
+                // so the launcher skips it next launch and we delete the `.old` file then.
+                let disabled = mod_dir.join(format!("{name}.old"));
+                if fs::rename(&path, &disabled).is_ok() {
+                    crate::log(&format!(
+                        "villain-fpv: disabled active legacy {name} -> {name}.old (will delete next launch)"
+                    ));
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    for dir_name in ["villain-fps", "villain_fps"] {
+        let dir = mod_dir.join(dir_name);
+        if !dir.is_dir() {
+            continue;
+        }
+        let has_legacy_bin = [
+            "villain_fps.so",
+            "libvillain_fps.so",
+            "villain-fps.so",
+            "libvillain-fps.so",
+            "villain_fps.dll",
+            "villain-fps.dll",
+        ]
+        .iter()
+        .any(|f| dir.join(f).is_file());
+        if has_legacy_bin && fs::remove_dir_all(&dir).is_ok() {
+            crate::log(&format!("villain-fpv: removed legacy folder {dir_name}/"));
+        }
+    }
+
+    let state_path = mod_dir.join(".pengvin").join("state.toml");
+    if let Ok(text) = fs::read_to_string(&state_path) {
+        let mut saw_legacy_enabled = false;
+        let mut saw_fpv = false;
+        let mut changed = false;
+        let mut out_lines: Vec<String> = Vec::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let kl = k.trim().to_ascii_lowercase();
+                if matches!(kl.as_str(), "villain_fps" | "villain-fps") {
+                    if v.trim().eq_ignore_ascii_case("true") {
+                        saw_legacy_enabled = true;
+                    }
+                    changed = true;
+                    continue;
+                }
+                if matches!(kl.as_str(), "villain_fpv" | "villain-fpv") {
+                    saw_fpv = true;
+                }
+            }
+            out_lines.push(line.to_owned());
+        }
+        if changed {
+            if saw_legacy_enabled && !saw_fpv {
+                out_lines.push("villain_fpv = true".to_owned());
+            }
+            let mut out = out_lines.join("\n");
+            out.push('\n');
+            if fs::write(&state_path, out).is_ok() {
+                crate::log("villain-fpv: migrated PengVIn state.toml entry from villain_fps");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1286,5 +1417,43 @@ mod tests {
         assert_eq!(parsed.dial_colors.low, Some([0x11, 0x22, 0x33]));
         assert!(!parsed.manual_idle_creep);
         assert_eq!(parsed.manual_over_rev_limit, 0.0);
+    }
+
+    #[test]
+    fn cleanup_legacy_install_removes_old_files_folders_and_state() {
+        let dir =
+            std::env::temp_dir().join(format!("villain_fpv_legacy_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".pengvin")).unwrap();
+        fs::create_dir_all(dir.join("villain-fps")).unwrap();
+        fs::write(dir.join("villain_fps.so"), b"old").unwrap();
+        fs::write(dir.join("villain_fps.dll"), b"old").unwrap();
+        fs::write(dir.join("villain_fps.dll.old"), b"old").unwrap();
+        fs::write(dir.join("villain_fpv.so"), b"new").unwrap();
+        fs::write(dir.join("villain-fps/libvillain_fps.so"), b"old").unwrap();
+        fs::write(
+            dir.join(".pengvin/state.toml"),
+            "[enabled]\nvillain-wear = true\nvillain_fps = true\n",
+        )
+        .unwrap();
+
+        cleanup_legacy_install(&dir, Some("villain_fpv.so"));
+
+        assert!(!dir.join("villain_fps.so").exists());
+        assert!(!dir.join("villain_fps.dll").exists());
+        assert!(!dir.join("villain_fps.dll.old").exists());
+        assert!(!dir.join("villain-fps").exists());
+        assert!(dir.join("villain_fpv.so").exists());
+        let st = fs::read_to_string(dir.join(".pengvin/state.toml")).unwrap();
+        assert!(st.contains("villain-wear = true"));
+        assert!(st.contains("villain_fpv = true"));
+        assert!(!st.contains("villain_fps"));
+
+        // Self-protection: never delete self if renamed to villain_fps.so.
+        fs::write(dir.join("villain_fps.so"), b"self").unwrap();
+        cleanup_legacy_install(&dir, Some("villain_fps.so"));
+        assert!(dir.join("villain_fps.so").exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

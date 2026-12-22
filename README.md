@@ -34,7 +34,7 @@
 
 **Villain-FPV** adds a first-person view on foot and in vehicles, a 5-layout speedometer with a live in-game settings & colour selector overlay, proper gated manual shifting (ported from `0xAuro/NativeTransmission`), the `fp-drivecam` head and per-vehicle seat dynamics, first-person exposure compensation, and a separate field of view for each of the four gameplay cameras. Everything can be tuned live in-game (`F6` or `Hold D-Pad Down + RB`) or in plain `.ini` files that reload live while you play. It runs natively on both systems:
 
-- **Windows:** one drop-in plugin, **`villain_fpv.dll`**, for VODKA, Tequila, LARP, GIMZZY and Jaxe. It loads from the launcher's `mods\` folder; no `.exe` is replaced.
+- **Windows:** one drop-in plugin, **`villain_fpv.dll`**, for VODKA, Tequila, LARP and Jaxe. It loads from the launcher's `mods\` folder; no `.exe` is replaced.
 - **Linux:** a native PengVIn mod, **`villain_fpv.so`**, dropped into the PengVIn `mods/` folder.
 
 **Download** the **[latest release](https://github.com/Villain-GH/Villain-FPV/releases/latest)**.
@@ -50,6 +50,11 @@
 ## See it in action
 
 <p align="center">
+  <img src="docs/mirrors-aim-mode.gif" alt="Live power-mirror aiming with Left Stick / WASD while looking around with Right Stick / Mouse" width="49%">
+  <img src="docs/sunvisor.gif" alt="Smooth flip-down driver and passenger sunvisors" width="49%">
+</p>
+
+<p align="center">
   <img src="docs/fov-slider.gif" alt="Live in-game F6 overlay sweeping 1P Vehicle FOV from 60 to 130 degrees" width="100%">
 </p>
 
@@ -58,12 +63,19 @@
 ## What you can do
 
 ### Live In-Game Settings & Colour Overlay (`F6` / `Hold D-Pad Down + RB`)
-- **No text editing required.** Tune every Villain-FPV option live with instant preview and automatic `.ini` saving across 5 tabs:
+- **No text editing required.** Tune every Villain-FPV option live with instant preview and automatic `.ini` saving across 6 tabs:
   - **HUD:** layout, units (`mph`/`kmh`/`off`), scale, opacity, X/Y position, demo preview on foot, Windows HDR paper-white nits, and press-to-bind **Overlay Hotkey** (`menu_key` / `menu_button`).
   - **COLORS:** visual swatch picker (20 vivid presets + expandable fine R/G/B sliders) for all 7 speedometer zones (`low`, `mid`, `redline`, `needle`, `gear`, `nos`, `fuel`).
   - **SHIFTING:** manual/auto toggle, input mode, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, engine wear & scale, and opt-in engine stall.
   - **CAM / FOV:** first person, phone focus fix, **Distant LOD Fix (High FOV)** (keeps far-off textures & LODs sharp at 90°+), **Vehicle Entry Forward Fix** (stops 1P looking behind you when entering a vehicle), 1P Base Exposure & Speed Exposure Value (EV), DriveCam toggles, and all 4 camera FOVs.
   - **VEHICLE:** one-click **Repair Current Vehicle** + press-to-bind **Repair Hotkey** (`repair_key` / `repair_button`), live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`), per-vehicle saved camera height/forward offsets, and per-class seat offsets (`car`, `bike`, `quad`, `boat`, `aircraft`).
+  - **MIRRORS:** live power-mirror aiming for Left, Right, and Rearview mirrors (saved per vehicle in `mirrors.ini`) plus animated Driver & Passenger flip-down sunvisors with press-to-bind **Sunvisor Hotkey** (`visor_key` / `visor_button`, off by default).
+
+### Adjustable Vehicle Mirrors & Flip-Down Sunvisors
+- **Live Power-Mirror Aiming:** Pick **Adjust Left / Right / Rearview Mirror** in the `MIRRORS` tab to collapse the menu into a compact bottom HUD bar and aim the mirror smoothly with **Left Stick** or **WASD / Arrows**, while **Right Stick** and **Mouse Look** stay completely free so you can look straight at the mirror as you adjust it. Switch mirrors on the fly with `LB`/`RB` or `Q`/`E`, reset with `X`/`Backspace`, and save with `Enter`/`A`/`B`.
+- **Per-Vehicle Memory (`mirrors.ini`):** Every vehicle model remembers its own Left, Right, and Rearview mirror angles and re-applies them automatically whenever you get back in.
+- **Driver & Passenger Sunvisors:** Smoothly flip down the driver (`sunvisor_l`) or passenger (`sunvisor_r`) sunvisor from the `MIRRORS` tab or with your custom **Sunvisor Hotkey** (`visor_key` / `visor_button`, unbound by default) — the hotkey automatically detects whether you are in the driver or front passenger seat and flips your own visor.
+- > **Important — Full-Resolution Reflections Required:** Rotating a mirror steers its real-time ray-traced reflection directly, **but proper, crisp mirror reflections require a launcher that supports full-resolution reflections** (such as PengVIn with full-resolution Ultra reflections enabled). On stock/half-resolution reflection setups, mirror reflections will still angle with the mirror but will remain low-resolution/blurry.
 - **Safe with game menus, HDR and Framegen.** Renders through the same HDR-aware compositor as the speedometer (no extra window/ImGui hook), auto-closes whenever Pause, Map, Mod Shop, Cutscene or Photo Studio opens, and only clears dirty pixels.
 
 ### Speedometer & Cycle HUD
@@ -90,7 +102,7 @@
 
 ## Quick install
 
-### Windows (VODKA / Tequila / LARP / GIMZZY / Jaxe)
+### Windows (VODKA / Tequila / LARP / Jaxe)
 1. Extract the zip and copy **`villain_fpv.dll`** into your launcher's **`mods\`** folder (beside `vodka.exe`, `tequila.exe` or `larp.exe`, or **Mods -> Open folder** in the VODKA launcher). Do **not** replace your launcher's `.exe`.
 2. **Turn off your launcher's own first-person setting** (VODKA: **Settings -> Effects & Camera -> First-person view**, or `F7` in game). Left on, it forces first person and you can't switch back through the Camera Menu.
 3. Start the game. On the first run `villain_fpv.ini`, `fp-drivecam.ini` and `villain_fpv.log` appear in `mods\`.
@@ -102,7 +114,7 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 2. Extract the archive and copy **`villain_fpv.so`** into your PengVIn **`mods/`** folder (`<pengvin>/mods/`, or the path set in `title.mods` in `config.toml`).
 3. Start the title. PengVIn loads the mod, and `villain_fpv.ini` and `fp-drivecam.ini` appear beside it on the first run.
 
-**Updating:** replace the `.dll` / `.so` (delete any old `villain_fps.dll` / `villain_fps.so` from earlier releases). Existing `villain_fps.ini` files are migrated automatically to `villain_fpv.ini`, and `B` up / `X` down shift defaults stay intact.
+**Updating:** drop the new `villain_fpv.dll` / `villain_fpv.so` into `mods/` — Villain-FPV automatically cleans up any leftover `villain_fps.dll` / `villain_fps.so`, migrates `villain_fps.ini` to `villain_fpv.ini` (and PengVIn's `state.toml` entry), and keeps your `B` up / `X` down shift defaults intact.
 
 ## Controls
 
@@ -114,6 +126,8 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 | --- | --- | --- |
 | Open Live Settings Overlay | Hold `D-Pad Down` + `RB` | `F6` (customizable) |
 | Repair Current Vehicle | Hold `D-Pad Down` + `repair_button` (off) | `repair_key` (press-to-bind in overlay / INI) |
+| Flip Sunvisor (Your Seat) | Hold `D-Pad Down` + `visor_button` (off) | `visor_key` (press-to-bind in overlay / INI) |
+| Aim Selected Mirror (`MIRRORS` tab) | `Left Stick` aim · `Right Stick` look · `Y` Left<->Right · `LB`/`RB` cycle · `X` reset · `A`/`B` done | `WASD`/Arrows aim · Mouse look · `R` Left<->Right · `Q`/`E` cycle · `Backspace` reset · `Enter`/`Esc` done |
 | Cycle Speedometer HUD | Hold `D-Pad Down` + `B` (in car) | `0` (in car) |
 | Toggle Manual / Automatic | `B` + `X` together (in car) | `=` |
 | Shift Up / Down (`1st <-> R`) | `B` / `X` | `[` / `]` |
@@ -124,13 +138,14 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 | First Person | `View` / Camera Menu | `V` |
 | DriveCam On / Off (1P in car) | Hold `View` (0.5s) | Hold `V` (0.5s) |
 
-All bindings can be customised live in the overlay (click/Enter/A -> press key, `Esc` unbinds to `off`; LMB disallowed) or in `villain_fpv.ini` (`manual_up`, `manual_down`, `manual_clutch`, `manual_hands_off`, `manual_hud_cycle`, `manual_key_*`, `menu_key`, `menu_button`, `repair_key`, `repair_button`).
+All bindings can be customised live in the overlay (click/Enter/A -> press key, `Esc` unbinds to `off`; LMB disallowed) or in `villain_fpv.ini` (`manual_up`, `manual_down`, `manual_clutch`, `manual_hands_off`, `manual_hud_cycle`, `manual_key_*`, `menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`).
 
 ## Settings
-Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or edit the two `.ini` files directly (reloaded live every second):
+Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or edit the `.ini` files directly (reloaded live every second):
 
-- **`villain_fpv.ini`:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay keys (`menu_key`, `menu_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
+- **`villain_fpv.ini`:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay/repair/sunvisor keys (`menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
 - **`fp-drivecam.ini`:** every drivecam setting, including the per-class eye offsets (`car_eye_up_m`, `car_eye_fwd_m` and the bike, quad, boat and aircraft pairs).
+- **`mirrors.ini`:** per-vehicle saved Left, Right, and Rearview mirror yaw/pitch angles and sunvisor flip angle (created automatically when you adjust a vehicle's mirrors).
 
 On PengVIn the four FOV rows start at `default`, so PengVIn's own Pause Menu FOV sliders keep working until you set a number.
 

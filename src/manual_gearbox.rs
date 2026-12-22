@@ -110,6 +110,8 @@ pub struct PadOut {
     pub buttons: u32,
     pub left_trigger: f32,
     pub right_trigger: f32,
+    pub left_x: f32,
+    pub left_y: f32,
 }
 
 /// Snapshot published to the speedometer overlay.
@@ -136,6 +138,8 @@ static KEY_HUD_CYCLE: AtomicU32 = AtomicU32::new(pad::B);
 static KEY_MENU_BTN: AtomicU32 = AtomicU32::new(pad::RB);
 static KEY_REPAIR_BTN: AtomicU32 = AtomicU32::new(0);
 static LAST_PAD_REPAIR: AtomicBool = AtomicBool::new(false);
+static KEY_VISOR_BTN: AtomicU32 = AtomicU32::new(0);
+static LAST_PAD_VISOR: AtomicBool = AtomicBool::new(false);
 
 static KB_UP: AtomicU32 = AtomicU32::new(crate::config::key::LBRACKET as u32);
 static KB_DOWN: AtomicU32 = AtomicU32::new(crate::config::key::RBRACKET as u32);
@@ -252,6 +256,7 @@ pub fn apply_config(cfg: &Config, initial: bool) {
     KEY_HUD_CYCLE.store(cfg.manual_hud_cycle, Relaxed);
     KEY_MENU_BTN.store(cfg.menu_button, Relaxed);
     KEY_REPAIR_BTN.store(cfg.repair_button, Relaxed);
+    KEY_VISOR_BTN.store(cfg.visor_button, Relaxed);
 
     KB_UP.store(u32::from(cfg.manual_key_up), Relaxed);
     KB_DOWN.store(u32::from(cfg.manual_key_down), Relaxed);
@@ -762,20 +767,30 @@ fn step(
     }
 }
 
-pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Instant) -> PadOut {
+pub fn filter_pad(
+    buttons: u32,
+    left_trigger: f32,
+    right_trigger: f32,
+    left_x: f32,
+    left_y: f32,
+    now: Instant,
+) -> PadOut {
     let menu = crate::shop::open() || !crate::drivecam::unpaused();
     if menu {
         crate::overlay_menu::close_if_open();
     }
 
-    // If our settings overlay is open, let it handle navigation buttons without leaking them
-    // to the game (MENU/Start still passes through so pausing auto-closes our overlay).
+    // If our settings overlay is open, let it handle navigation buttons / mirror aim without
+    // leaking them to the game (MENU/Start still passes through; Right Stick stays free).
     if crate::overlay_menu::is_open() {
-        let filtered = crate::overlay_menu::filter_pad(buttons, now);
+        let (filtered_buttons, out_lx, out_ly) =
+            crate::overlay_menu::filter_pad(buttons, left_x, left_y, now);
         return PadOut {
-            buttons: filtered,
+            buttons: filtered_buttons,
             left_trigger,
             right_trigger,
+            left_x: out_lx,
+            left_y: out_ly,
         };
     }
 
@@ -834,6 +849,18 @@ pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Inst
         out_buttons &= !repair_btn_mask;
         if !prev_repair {
             crate::fov::queue_repair_vehicle();
+        }
+    }
+
+    // Hold manual_hands_off + visor_button -> flip current seat's sunvisor (swallows button).
+    let visor_btn_mask = KEY_VISOR_BTN.load(Relaxed);
+    let visor_down =
+        !menu && in_car && hands_off && visor_btn_mask != 0 && (buttons & visor_btn_mask != 0);
+    let prev_visor = LAST_PAD_VISOR.swap(visor_down, Relaxed);
+    if visor_down {
+        out_buttons &= !visor_btn_mask;
+        if !prev_visor {
+            crate::mirrors::toggle_seat_visor();
         }
     }
 
@@ -921,6 +948,8 @@ pub fn filter_pad(buttons: u32, left_trigger: f32, right_trigger: f32, now: Inst
         buttons: out_buttons,
         left_trigger: out_lt,
         right_trigger: out_rt,
+        left_x,
+        left_y,
     }
 }
 
@@ -1891,6 +1920,13 @@ pub fn main_thread_tick(base: usize) {
     PROBE_SEEN_MS.store(now, Relaxed);
 
     let veh_opt = crate::drivecam::player_veh_info(base);
+    if let Some(ref any_veh) = veh_opt {
+        if let Some(mh) = unsafe { crate::drivecam::vehicle_model_hash(any_veh.ptr) } {
+            unsafe { crate::mirrors::tick_vehicle(base, any_veh.ptr, mh) };
+        }
+    } else {
+        crate::mirrors::clear_vehicle();
+    }
     let land_veh = veh_opt.filter(|v| v.is_land_geared);
     let in_land = land_veh.is_some();
     IN_LAND_VEH.store(i8::from(in_land), Relaxed);
