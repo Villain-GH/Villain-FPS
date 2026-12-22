@@ -138,6 +138,10 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 
 All bindings can be customised live in the overlay (click/Enter/A -> press key, `Esc` unbinds to `off`; LMB disallowed) or in `villain_fpv.ini` (`manual_up`, `manual_down`, `manual_clutch`, `manual_hands_off`, `manual_hud_cycle`, `manual_key_*`, `menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`).
 
+### Changing Hotkeys
+- **In-game:** Open the overlay (`F6` or `Hold D-Pad Down + RB`) -> **HUD** tab -> select **Overlay Hotkey** (keyboard or gamepad) -> click or press `Enter` / `A` -> press your new key or button (`Esc` / `B` clears to `off`). **Repair Hotkey** is under **VEHICLE** and **Sunvisor Hotkey** is under **MIRRORS**.
+- **In `villain_fpv.ini`:** Edit `menu_key = F7` (or `F8`, `HOME`, `INSERT`, `off`, etc.), `menu_button`, `repair_key` / `repair_button`, `visor_key` / `visor_button`, or `manual_*` / `manual_key_*` — changes reload live every second.
+
 ## Settings
 Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or edit the `.ini` files directly (reloaded live every second):
 

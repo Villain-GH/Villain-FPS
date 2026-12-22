@@ -26,12 +26,20 @@ const RVA_SEAT_COMP: usize = 0x4eb_3780;
 const RVA_LOCAL_PLAYER: usize = 0x0ab5_6e38;
 const RVA_SUBMIT_BONE_POSE: usize = 0x4e2_a370;
 const RVA_GET_BONE_IDX: usize = 0x7_46e0;
+const RVA_ROLL_WINDOW: usize = 0x5aa_c780;
+const RVA_WINDOW_COMP: usize = 0x4f1_bf10;
+const RVA_WINDOW_PART_ANIM_IDX: usize = 0x31_e9d0;
+const RVA_WINDOW_ANIM_OBJ: usize = 0x117_56d0;
 
 const PROLOGUE_GET_SKELETON: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce];
 const PROLOGUE_ECS_LOOKUP: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 0x15];
 const PROLOGUE_SEAT_COMP: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 0x15];
 const PROLOGUE_SUBMIT_BONE_POSE: [u8; 8] = [0x48, 0x83, 0xec, 0x58, 0x8a, 0x84, 0x24, 0x80];
 const PROLOGUE_GET_BONE_IDX: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+const PROLOGUE_ROLL_WINDOW: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48];
+const PROLOGUE_WINDOW_COMP: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
+const PROLOGUE_WINDOW_PART_ANIM_IDX: [u8; 8] = [0x83, 0xc1, 0xad, 0x31, 0xc0, 0x83, 0xf9, 0x03];
+const PROLOGUE_WINDOW_ANIM_OBJ: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0xe8, 0x36, 0x00];
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
@@ -56,7 +64,8 @@ const SKEL_OFF_ACTIVE_SLOTS: usize = 0x1d8;
 const TRANSFORM_STRIDE: usize = 48; // QuatV (16) + Vec3V pos (16) + Vec3V scale (16)
 const MAX_BONES: i32 = 2048;
 
-pub const DEFAULT_VISOR_ANGLE_DEG: f32 = -85.0;
+pub const DEFAULT_VISOR_ANGLE_DEG: f32 = -105.0;
+pub const MAX_VISOR_ANGLE_DEG: f32 = 180.0;
 const VISOR_ANIM_SECS: f32 = 0.22;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +155,8 @@ struct BoneSlot {
     bone_idx: i32,
     slot: i16,
     base_q: [f32; 4],
+    base_obj_q: [f32; 4],
+    parent_obj_q: [f32; 4],
     base_pos: [f32; 3],
     base_scale: [f32; 4],
     reset_frames: u8,
@@ -158,6 +169,8 @@ impl Default for BoneSlot {
             bone_idx: -1,
             slot: -1,
             base_q: [0.0, 0.0, 0.0, 1.0],
+            base_obj_q: [0.0, 0.0, 0.0, 1.0],
+            parent_obj_q: [0.0, 0.0, 0.0, 1.0],
             base_pos: [0.0, 0.0, 0.0],
             base_scale: [1.0, 1.0, 1.0, 1.0],
             reset_frames: 0,
@@ -166,9 +179,15 @@ impl Default for BoneSlot {
     }
 }
 
+type StockPose = ([f32; 4], [f32; 3], [f32; 4]);
+
 struct MirrorState {
     ini_path: Option<PathBuf>,
     saved: BTreeMap<u32, MirrorAdjust>,
+    /// Cached untouched stock `(base_q, base_pos, base_scale)` per `(model_hash, bone_idx)`
+    /// captured before any pose is submitted, so re-entering a previously modified vehicle never
+    /// double-rotates or corrupts Reset.
+    stock_bones: BTreeMap<(u32, i32), StockPose>,
     veh_ptr: u64,
     model_hash: u32,
     seat_role: SeatRole,
@@ -179,6 +198,8 @@ struct MirrorState {
     visor_r_down: bool,
     visor_l_t: f32,
     visor_r_t: f32,
+    windows_down_for_aim: bool,
+    windows_rolled_by_aim: [bool; 2],
     last_tick: Option<Instant>,
     logged_first_apply: bool,
 }
@@ -188,6 +209,7 @@ impl MirrorState {
         Self {
             ini_path: None,
             saved: BTreeMap::new(),
+            stock_bones: BTreeMap::new(),
             veh_ptr: 0,
             model_hash: 0,
             seat_role: SeatRole::Driver,
@@ -197,6 +219,8 @@ impl MirrorState {
                 bone_idx: -1,
                 slot: -1,
                 base_q: [0.0, 0.0, 0.0, 1.0],
+                base_obj_q: [0.0, 0.0, 0.0, 1.0],
+                parent_obj_q: [0.0, 0.0, 0.0, 1.0],
                 base_pos: [0.0, 0.0, 0.0],
                 base_scale: [1.0, 1.0, 1.0, 1.0],
                 reset_frames: 0,
@@ -206,6 +230,8 @@ impl MirrorState {
             visor_r_down: false,
             visor_l_t: 0.0,
             visor_r_t: 0.0,
+            windows_down_for_aim: false,
+            windows_rolled_by_aim: [false; 2],
             last_tick: None,
             logged_first_apply: false,
         }
@@ -284,17 +310,17 @@ fn parse_ini(text: &str) -> BTreeMap<u32, MirrorAdjust> {
             .collect();
         if nums.len() >= 6 {
             let adj = MirrorAdjust {
-                left_yaw_deg: nums[0].clamp(-45.0, 45.0),
-                left_pitch_deg: nums[1].clamp(-30.0, 30.0),
-                right_yaw_deg: nums[2].clamp(-45.0, 45.0),
-                right_pitch_deg: nums[3].clamp(-30.0, 30.0),
-                rear_yaw_deg: nums[4].clamp(-45.0, 45.0),
-                rear_pitch_deg: nums[5].clamp(-30.0, 30.0),
+                left_yaw_deg: nums[0].clamp(-35.0, 35.0),
+                left_pitch_deg: nums[1].clamp(-25.0, 25.0),
+                right_yaw_deg: nums[2].clamp(-35.0, 35.0),
+                right_pitch_deg: nums[3].clamp(-25.0, 25.0),
+                rear_yaw_deg: nums[4].clamp(-35.0, 35.0),
+                rear_pitch_deg: nums[5].clamp(-25.0, 25.0),
                 visor_angle_deg: nums
                     .get(6)
                     .copied()
                     .unwrap_or(DEFAULT_VISOR_ANGLE_DEG)
-                    .clamp(-135.0, 135.0),
+                    .clamp(-MAX_VISOR_ANGLE_DEG, MAX_VISOR_ANGLE_DEG),
             };
             map.insert(hash, adj);
         }
@@ -304,8 +330,16 @@ fn parse_ini(text: &str) -> BTreeMap<u32, MirrorAdjust> {
 
 static READY: AtomicBool = AtomicBool::new(false);
 static SEAT_COMP_OK: AtomicBool = AtomicBool::new(false);
+static ROLL_WINDOW_OK: AtomicBool = AtomicBool::new(false);
+static WINDOW_STATE_OK: AtomicBool = AtomicBool::new(false);
+static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static STATE: Mutex<MirrorState> = Mutex::new(MirrorState::new());
+
+/// Lock-free check for whether the player is currently tracked inside a vehicle.
+pub fn in_vehicle() -> bool {
+    IN_VEHICLE.load(Ordering::Relaxed)
+}
 
 /// Validates the retail `1.0.2.1` `crSkeleton` / `SubmitBonePose` prologues and loads `mirrors.ini`.
 pub fn install(base: usize, _inst: &mut Install, mod_dir: PathBuf) -> bool {
@@ -329,9 +363,19 @@ pub fn install(base: usize, _inst: &mut Install, mod_dir: PathBuf) -> bool {
         BASE.store(base, Ordering::Release);
         let seat_ok = crate::read_mem::<[u8; 8]>(base + RVA_SEAT_COMP) == Some(PROLOGUE_SEAT_COMP);
         SEAT_COMP_OK.store(seat_ok, Ordering::Release);
+        let roll_ok =
+            crate::read_mem::<[u8; 8]>(base + RVA_ROLL_WINDOW) == Some(PROLOGUE_ROLL_WINDOW);
+        ROLL_WINDOW_OK.store(roll_ok, Ordering::Release);
+        let win_state_ok = crate::read_mem::<[u8; 8]>(base + RVA_WINDOW_COMP)
+            == Some(PROLOGUE_WINDOW_COMP)
+            && crate::read_mem::<[u8; 8]>(base + RVA_WINDOW_PART_ANIM_IDX)
+                == Some(PROLOGUE_WINDOW_PART_ANIM_IDX)
+            && crate::read_mem::<[u8; 8]>(base + RVA_WINDOW_ANIM_OBJ)
+                == Some(PROLOGUE_WINDOW_ANIM_OBJ);
+        WINDOW_STATE_OK.store(win_state_ok, Ordering::Release);
         READY.store(true, Ordering::Release);
         crate::log(&format!(
-            "mirrors: crSkeleton mirror/sunvisor control ready (seat_detect={seat_ok})"
+            "mirrors: crSkeleton mirror/sunvisor control ready (seat_detect={seat_ok} roll_window={roll_ok} win_state={win_state_ok})"
         ));
     } else {
         crate::log("mirrors: crSkeleton prologue mismatch (disabled)");
@@ -518,6 +562,7 @@ pub fn live_status() -> Option<LiveStatus> {
 }
 
 pub fn clear_vehicle() {
+    IN_VEHICLE.store(false, Ordering::Release);
     let Ok(mut st) = STATE.try_lock() else { return };
     if st.veh_ptr != 0 {
         st.veh_ptr = 0;
@@ -530,6 +575,8 @@ pub fn clear_vehicle() {
         st.visor_r_down = false;
         st.visor_l_t = 0.0;
         st.visor_r_t = 0.0;
+        st.windows_down_for_aim = false;
+        st.windows_rolled_by_aim = [false; 2];
         st.last_tick = None;
         st.logged_first_apply = false;
     }
@@ -596,6 +643,7 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
 
     // Refresh bone lookup whenever vehicle or skeleton pointer changes.
     if st.veh_ptr != veh_ptr || st.skel_ptr != skel {
+        IN_VEHICLE.store(true, Ordering::Release);
         st.veh_ptr = veh_ptr;
         st.model_hash = model_hash;
         st.skel_ptr = skel;
@@ -605,6 +653,8 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
         st.visor_r_down = false;
         st.visor_l_t = 0.0;
         st.visor_r_t = 0.0;
+        st.windows_down_for_aim = false;
+        st.windows_rolled_by_aim = [false; 2];
         st.logged_first_apply = false;
 
         let get_bone_idx: extern "win64" fn(usize, u32, *mut i32) -> u8 =
@@ -621,6 +671,8 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
                     bone_idx: idx,
                     slot,
                     base_q: [0.0, 0.0, 0.0, 1.0],
+                    base_obj_q: [0.0, 0.0, 0.0, 1.0],
+                    parent_obj_q: [0.0, 0.0, 0.0, 1.0],
                     base_pos: [0.0, 0.0, 0.0],
                     base_scale: [1.0, 1.0, 1.0, 1.0],
                     reset_frames: 0,
@@ -628,14 +680,40 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
                 };
                 if slot >= 0 && (slot as i32) < active_slots {
                     let local_ptr = buf + (slot as usize) * TRANSFORM_STRIDE;
-                    if let Some(q) = crate::read_mem::<[f32; 4]>(local_ptr) {
-                        bs.base_q = quat_normalize(q);
+                    let live_q = crate::read_mem::<[f32; 4]>(local_ptr);
+                    let live_pos = crate::read_mem::<[f32; 3]>(local_ptr + 0x10);
+                    let live_scale = crate::read_mem::<[f32; 4]>(local_ptr + 0x20);
+                    if let (Some(q), Some(p), Some(sc)) = (live_q, live_pos, live_scale) {
+                        let (base_q, base_pos, base_scale) =
+                            resolve_stock_pose(&mut st.stock_bones, model_hash, idx, q, p, sc);
+                        bs.base_q = base_q;
+                        bs.base_pos = base_pos;
+                        bs.base_scale = base_scale;
+                    } else {
+                        if let Some(q) = live_q {
+                            bs.base_q = quat_normalize(q);
+                        }
+                        if let Some(p) = live_pos {
+                            bs.base_pos = p;
+                        }
+                        if let Some(sc) = live_scale {
+                            bs.base_scale = sc;
+                        }
                     }
-                    if let Some(p) = crate::read_mem::<[f32; 3]>(local_ptr + 0x10) {
-                        bs.base_pos = p;
-                    }
-                    if let Some(sc) = crate::read_mem::<[f32; 4]>(local_ptr + 0x20) {
-                        bs.base_scale = sc;
+                    // Array 1 (vehicle object-space TransformV[N+1], root at +0x00, slot 0 at +0x30).
+                    let obj_ptr = buf
+                        + (active_slots as usize) * TRANSFORM_STRIDE
+                        + 0x30
+                        + (slot as usize) * TRANSFORM_STRIDE;
+                    if let (Some(cur_lq), Some(oq)) = (live_q, crate::read_mem::<[f32; 4]>(obj_ptr))
+                    {
+                        let (parent_q, base_obj_q) =
+                            live_parent_and_base_obj(cur_lq, oq, bs.base_q);
+                        bs.parent_obj_q = parent_q;
+                        bs.base_obj_q = base_obj_q;
+                    } else {
+                        bs.base_obj_q = bs.base_q;
+                        bs.parent_obj_q = [0.0, 0.0, 0.0, 1.0];
                     }
                 }
                 st.bones[kind as usize] = bs;
@@ -652,6 +730,35 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
     let seat_role = unsafe { detect_seat_role(title_base, veh_ptr) };
     st.seat_role = seat_role;
 
+    // Roll front windows down while aiming mirrors (eliminates window tint/glare) and only roll
+    // back up the windows that Aim Mode actually rolled down (preserving already-open windows).
+    let want_windows_down = crate::overlay_menu::is_aiming_mirror();
+    if want_windows_down != st.windows_down_for_aim {
+        st.windows_down_for_aim = want_windows_down;
+        if ROLL_WINDOW_OK.load(Ordering::Relaxed) {
+            let roll: extern "win64" fn(usize, u8, i32, u8) =
+                unsafe { std::mem::transmute(title_base + RVA_ROLL_WINDOW) };
+            if want_windows_down {
+                for idx in 0..2i32 {
+                    let already_down = unsafe { is_window_already_down(title_base, veh_ptr, idx) };
+                    if !already_down {
+                        roll(veh_ptr as usize, 0, idx, 0);
+                        st.windows_rolled_by_aim[idx as usize] = true;
+                    } else {
+                        st.windows_rolled_by_aim[idx as usize] = false;
+                    }
+                }
+            } else {
+                for idx in 0..2i32 {
+                    if st.windows_rolled_by_aim[idx as usize] {
+                        roll(veh_ptr as usize, 1, idx, 0);
+                        st.windows_rolled_by_aim[idx as usize] = false;
+                    }
+                }
+            }
+        }
+    }
+
     // Advance smooth sunvisor flip animation.
     let step = dt / VISOR_ANIM_SECS;
     st.visor_l_t = if st.visor_l_down {
@@ -666,6 +773,43 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
     };
 
     unsafe { apply_bones(&mut st, skel, frag_inst, title_base) };
+}
+
+/// Returns `true` if front window `window_idx` (`0` = FL, `1` = FR) is already rolled down
+/// (or the vehicle has no window component, e.g. a motorcycle/boat), so Aim Mode leaves it alone.
+unsafe fn is_window_already_down(title_base: usize, veh_ptr: u64, window_idx: i32) -> bool {
+    if !WINDOW_STATE_OK.load(Ordering::Relaxed) || !(0..=1).contains(&window_idx) {
+        return false;
+    }
+    let Some(veh_handle) = crate::read_mem::<u32>((veh_ptr as usize) + 0x9c) else {
+        return true;
+    };
+    let lookup_win: extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(title_base + RVA_WINDOW_COMP) };
+    let win_comp = lookup_win(veh_handle);
+    if win_comp < 0x10000 {
+        return true;
+    }
+    let part_id = 83 + window_idx; // 0x53 = Front Left, 0x54 = Front Right
+    let uses_anim = crate::read_mem::<u8>(win_comp + 0x52a - (part_id as usize)).unwrap_or(0) != 0;
+    if uses_anim {
+        let part_to_anim: extern "win64" fn(i32) -> i32 =
+            unsafe { std::mem::transmute(title_base + RVA_WINDOW_PART_ANIM_IDX) };
+        let anim_idx = part_to_anim(part_id);
+        let get_anim_obj: extern "win64" fn(u32, i32) -> usize =
+            unsafe { std::mem::transmute(title_base + RVA_WINDOW_ANIM_OBJ) };
+        let anim_obj = get_anim_obj(veh_handle, anim_idx);
+        if anim_obj < 0x10000 {
+            return true;
+        }
+        let target = crate::read_mem::<f32>(anim_obj + 0xf4).unwrap_or(0.0);
+        let current = crate::read_mem::<f32>(anim_obj + 0xfc).unwrap_or(0.0);
+        target > 0.05 || current > 0.05
+    } else {
+        let down_flag =
+            crate::read_mem::<u8>(win_comp + 0x4c0 + (0x5e - (part_id as usize))).unwrap_or(0);
+        down_flag != 0
+    }
 }
 
 unsafe fn detect_seat_role(title_base: usize, veh_ptr: u64) -> SeatRole {
@@ -775,11 +919,34 @@ unsafe fn apply_bones(st: &mut MirrorState, skel: usize, frag_inst: usize, title
         }
 
         let q_new = if nonzero {
-            let q_delta = quat_mul(
-                quat_axis_angle([0.0, 0.0, 1.0], yaw_deg.to_radians()),
-                quat_axis_angle([1.0, 0.0, 0.0], pitch_deg.to_radians()),
-            );
-            quat_normalize(quat_mul(bs.base_q, q_delta))
+            if i < 3 {
+                // Mirrors: derive the parent bone's live object-space orientation each tick from
+                // Array 0 (current local quat) and Array 1 (current object-space quat) so opening
+                // and closing `door_dside_f` never corrupts pitch into roll.
+                let local_ptr = buf + (bs.slot as usize) * TRANSFORM_STRIDE;
+                let obj_ptr = buf
+                    + (active_slots as usize) * TRANSFORM_STRIDE
+                    + 0x30
+                    + (bs.slot as usize) * TRANSFORM_STRIDE;
+                let (cur_parent_obj_q, cur_base_obj_q) = if let (Some(cur_lq), Some(cur_oq)) = (
+                    crate::read_mem::<[f32; 4]>(local_ptr),
+                    crate::read_mem::<[f32; 4]>(obj_ptr),
+                ) {
+                    live_parent_and_base_obj(cur_lq, cur_oq, bs.base_q)
+                } else {
+                    (bs.parent_obj_q, bs.base_obj_q)
+                };
+                mirror_local_quat(
+                    cur_parent_obj_q,
+                    cur_base_obj_q,
+                    yaw_deg.to_radians(),
+                    pitch_deg.to_radians(),
+                )
+            } else {
+                // Sunvisors: hinge around their bone-local X axis along the roof header.
+                let q_delta = quat_axis_angle([1.0, 0.0, 0.0], pitch_deg.to_radians());
+                quat_normalize(quat_mul(bs.base_q, q_delta))
+            }
         } else {
             bs.base_q
         };
@@ -840,6 +1007,49 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+fn quat_conj(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+fn resolve_stock_pose(
+    cache: &mut BTreeMap<(u32, i32), StockPose>,
+    model_hash: u32,
+    bone_idx: i32,
+    live_q: [f32; 4],
+    live_pos: [f32; 3],
+    live_scale: [f32; 4],
+) -> StockPose {
+    *cache
+        .entry((model_hash, bone_idx))
+        .or_insert_with(|| (quat_normalize(live_q), live_pos, live_scale))
+}
+
+fn live_parent_and_base_obj(
+    cur_local_q: [f32; 4],
+    cur_obj_q: [f32; 4],
+    stock_base_q: [f32; 4],
+) -> ([f32; 4], [f32; 4]) {
+    let lq = quat_normalize(cur_local_q);
+    let oq = quat_normalize(cur_obj_q);
+    let parent_obj_q = quat_normalize(quat_mul(oq, quat_conj(lq)));
+    let base_obj_q = quat_normalize(quat_mul(parent_obj_q, stock_base_q));
+    (parent_obj_q, base_obj_q)
+}
+
+fn mirror_local_quat(
+    parent_obj_q: [f32; 4],
+    base_obj_q: [f32; 4],
+    yaw_rad: f32,
+    pitch_rad: f32,
+) -> [f32; 4] {
+    let q_veh_delta = quat_mul(
+        quat_axis_angle([0.0, 0.0, 1.0], yaw_rad),
+        quat_axis_angle([1.0, 0.0, 0.0], pitch_rad),
+    );
+    let q_obj_new = quat_mul(q_veh_delta, base_obj_q);
+    quat_normalize(quat_mul(quat_conj(parent_obj_q), q_obj_new))
+}
+
 fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
     let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
     if len > 1e-6 && len.is_finite() {
@@ -865,16 +1075,135 @@ mod tests {
     }
 
     #[test]
+    fn vehicle_space_mirror_eliminates_bone_pivot_roll() {
+        // Simulate a mirror bone mounted on a 35-deg tilted A-pillar/door with a rolled local pivot.
+        let parent_obj = quat_normalize(quat_mul(
+            quat_axis_angle([0.0, 1.0, 0.0], 35.0f32.to_radians()),
+            quat_axis_angle([1.0, 0.0, 0.0], -15.0f32.to_radians()),
+        ));
+        let base_local = quat_axis_angle([0.0, 0.0, 1.0], 22.0f32.to_radians());
+        let base_obj = quat_normalize(quat_mul(parent_obj, base_local));
+
+        let yaw = 18.0f32.to_radians();
+        let pitch = -9.0f32.to_radians();
+        let local_new = mirror_local_quat(parent_obj, base_obj, yaw, pitch);
+        let obj_new = quat_normalize(quat_mul(parent_obj, local_new));
+
+        let expected_delta = quat_mul(
+            quat_axis_angle([0.0, 0.0, 1.0], yaw),
+            quat_axis_angle([1.0, 0.0, 0.0], pitch),
+        );
+        let expected_obj = quat_normalize(quat_mul(expected_delta, base_obj));
+        let dot = (0..4)
+            .map(|k| obj_new[k] * expected_obj[k])
+            .sum::<f32>()
+            .abs();
+        assert!(
+            dot > 0.999_99,
+            "expected exact vehicle-space yaw+pitch, dot={dot}"
+        );
+
+        // Zero angles return exact original local quaternion.
+        let zero_local = mirror_local_quat(parent_obj, base_obj, 0.0, 0.0);
+        let dot0 = (0..4)
+            .map(|k| zero_local[k] * base_local[k])
+            .sum::<f32>()
+            .abs();
+        assert!(
+            dot0 > 0.999_99,
+            "zero angles should recover base_local, dot={dot0}"
+        );
+    }
+
+    #[test]
     fn mirrors_ini_roundtrips_and_clamps() {
-        let text = "# comment\n0xDEADBEEF = 12.5, -4.0, -15.0, 2.5, 3.0, -1.5, -90.0\n";
+        let text = "# comment\n0xDEADBEEF = 12.5, -4.0, -55.0, 42.5, 3.0, -1.5, -90.0\n";
         let parsed = parse_ini(text);
         let adj = parsed.get(&0xDEAD_BEEF).copied().unwrap();
         assert_eq!(adj.left_yaw_deg, 12.5);
         assert_eq!(adj.left_pitch_deg, -4.0);
-        assert_eq!(adj.right_yaw_deg, -15.0);
-        assert_eq!(adj.right_pitch_deg, 2.5);
+        assert_eq!(adj.right_yaw_deg, -35.0);
+        assert_eq!(adj.right_pitch_deg, 25.0);
         assert_eq!(adj.rear_yaw_deg, 3.0);
         assert_eq!(adj.rear_pitch_deg, -1.5);
         assert_eq!(adj.visor_angle_deg, -90.0);
+    }
+
+    #[test]
+    fn reentry_reuses_cached_stock_pose_instead_of_doubling() {
+        let mut stock_cache = BTreeMap::new();
+        let stock_q = quat_axis_angle([0.0, 0.0, 1.0], 10.0f32.to_radians());
+        let stock_pos = [0.5, 0.2, 0.8];
+        let stock_scale = [1.0, 1.0, 1.0, 1.0];
+
+        // First entry: captures untouched stock pose.
+        let (base1, _, _) = resolve_stock_pose(
+            &mut stock_cache,
+            0x1234_5678,
+            42,
+            stock_q,
+            stock_pos,
+            stock_scale,
+        );
+        let parent_q = [0.0, 0.0, 0.0, 1.0];
+        let base_obj = quat_normalize(quat_mul(parent_q, base1));
+        let rotated_q = mirror_local_quat(parent_q, base_obj, 15.0f32.to_radians(), 0.0);
+
+        // Exit and re-enter same vehicle while Array 0 still holds rotated_q.
+        let (base2, _, _) = resolve_stock_pose(
+            &mut stock_cache,
+            0x1234_5678,
+            42,
+            rotated_q,
+            [9.0, 9.0, 9.0],
+            [2.0; 4],
+        );
+        let dot = (0..4).map(|k| base1[k] * base2[k]).sum::<f32>().abs();
+        assert!(dot > 0.999_99, "re-entry must keep stock base_q, dot={dot}");
+
+        // Applying +15 deg again yields identical rotated_q, NOT +30 deg.
+        let (live_parent, live_base_obj) = live_parent_and_base_obj(rotated_q, rotated_q, base2);
+        let reapplied = mirror_local_quat(live_parent, live_base_obj, 15.0f32.to_radians(), 0.0);
+        let dot_rot = (0..4)
+            .map(|k| rotated_q[k] * reapplied[k])
+            .sum::<f32>()
+            .abs();
+        assert!(
+            dot_rot > 0.999_99,
+            "re-entry must not double mirror angle, dot={dot_rot}"
+        );
+    }
+
+    #[test]
+    fn live_parent_tracks_closing_door_without_roll_tilt() {
+        let stock_local = quat_axis_angle([0.0, 0.0, 1.0], 12.0f32.to_radians());
+        let door_open = quat_axis_angle([0.0, 0.0, 1.0], 60.0f32.to_radians());
+        let door_closed = quat_axis_angle([0.0, 1.0, 0.0], 10.0f32.to_radians());
+
+        let yaw = 14.0f32.to_radians();
+        let pitch = -12.0f32.to_radians();
+
+        // Tick 1: entered while door is swung 60 deg open.
+        let obj_open = quat_normalize(quat_mul(door_open, stock_local));
+        let (p_open, b_open) = live_parent_and_base_obj(stock_local, obj_open, stock_local);
+        let local_while_open = mirror_local_quat(p_open, b_open, yaw, pitch);
+
+        // Tick 2: door finishes closing; Array 0 holds local_while_open, Array 1 reflects door_closed * local_while_open.
+        let cur_obj_closed = quat_normalize(quat_mul(door_closed, local_while_open));
+        let (p_closed, b_closed) =
+            live_parent_and_base_obj(local_while_open, cur_obj_closed, stock_local);
+        let local_after_close = mirror_local_quat(p_closed, b_closed, yaw, pitch);
+
+        // Compare against fresh closed-door computation: must match exactly (zero roll corruption).
+        let expected_base_obj = quat_normalize(quat_mul(door_closed, stock_local));
+        let expected_local = mirror_local_quat(door_closed, expected_base_obj, yaw, pitch);
+        let dot = (0..4)
+            .map(|k| local_after_close[k] * expected_local[k])
+            .sum::<f32>()
+            .abs();
+        assert!(
+            dot > 0.999_99,
+            "closing door must restore true vehicle-space yaw+pitch, dot={dot}"
+        );
     }
 }

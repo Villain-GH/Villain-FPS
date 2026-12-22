@@ -144,10 +144,24 @@ pub(crate) mod platform_input {
     }
 
     #[cfg(not(unix))]
-    pub fn set_overlay_focus(_open: bool) {}
+    pub fn set_overlay_focus(open: bool) {
+        #[cfg(windows)]
+        if !open {
+            crate::win::pad::clear_mouse_wheel();
+        }
+        #[cfg(not(windows))]
+        let _ = open;
+    }
 
     #[cfg(not(unix))]
-    pub fn set_aim_mode(_aiming: bool) {}
+    pub fn set_aim_mode(aiming: bool) {
+        #[cfg(windows)]
+        if aiming {
+            crate::win::pad::clear_mouse_wheel();
+        }
+        #[cfg(not(windows))]
+        let _ = aiming;
+    }
 
     #[cfg(not(unix))]
     pub fn keep_overlay_blocked() {}
@@ -171,13 +185,23 @@ pub(crate) mod platform_input {
         #[link(name = "user32")]
         unsafe extern "system" {
             fn GetForegroundWindow() -> *mut c_void;
+            fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
             fn GetCursorPos(pt: *mut Point) -> i32;
             fn ScreenToClient(hwnd: *mut c_void, pt: *mut Point) -> i32;
             fn GetClientRect(hwnd: *mut c_void, rc: *mut Rect) -> i32;
             fn GetAsyncKeyState(vkey: i32) -> i16;
         }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcessId() -> u32;
+        }
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.is_null() {
+            return None;
+        }
+        let mut fg_pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut fg_pid) };
+        if fg_pid != unsafe { GetCurrentProcessId() } {
             return None;
         }
         let mut pt = Point { x: 0, y: 0 };
@@ -202,7 +226,8 @@ pub(crate) mod platform_input {
         let px = (pt.x as f32) * (ov_w / cw);
         let py = (pt.y as f32) * (ov_h / ch);
         let lmb = unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 };
-        Some((px, py, lmb, 0))
+        let wheel = crate::win::pad::take_mouse_wheel();
+        Some((px, py, lmb, wheel))
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -223,6 +248,25 @@ pub(crate) fn read_mem<T: Copy>(addr: usize) -> Option<T> {
     let slice =
         unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), size_of::<T>()) };
     host.read(addr, slice).then(|| unsafe { out.assume_init() })
+}
+
+pub(crate) fn write_mem<T: Copy>(addr: usize, val: T) -> bool {
+    if addr < 0x10000 {
+        return false;
+    }
+    #[cfg(unix)]
+    if let Some(SyncSession(s)) = SESSION.get()
+        && (s.major > 2 || (s.major == 2 && s.minor >= 5))
+    {
+        let bytes =
+            unsafe { std::slice::from_raw_parts((&val as *const T).cast::<u8>(), size_of::<T>()) };
+        return unsafe { (s.host_ext.write)(addr, bytes.as_ptr(), bytes.len()) };
+    }
+    if read_mem::<T>(addr).is_none() {
+        return false;
+    }
+    unsafe { (addr as *mut T).write_volatile(val) };
+    true
 }
 
 pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
@@ -272,6 +316,8 @@ extern "C" fn on_gamepad_mut(_slot: u32, connected: bool, pad: &mut Pad) -> u32 
         pad.right_trigger,
         pad.left_x,
         pad.left_y,
+        pad.right_x,
+        pad.right_y,
         Instant::now(),
     );
     pad.buttons = filtered.buttons;
@@ -279,6 +325,8 @@ extern "C" fn on_gamepad_mut(_slot: u32, connected: bool, pad: &mut Pad) -> u32 
     pad.right_trigger = filtered.right_trigger;
     pad.left_x = filtered.left_x;
     pad.left_y = filtered.left_y;
+    pad.right_x = filtered.right_x;
+    pad.right_y = filtered.right_y;
     0
 }
 
@@ -367,6 +415,39 @@ const fn bytes_of<const N: usize>(s: &str) -> [u8; N] {
     out
 }
 
+#[cfg(unix)]
+fn detect_self_so_filename() -> Option<String> {
+    use std::ffi::{c_int, c_void};
+    use std::path::Path;
+
+    #[repr(C)]
+    struct DlInfo {
+        dli_fname: *const c_char,
+        dli_fbase: *mut c_void,
+        dli_sname: *const c_char,
+        dli_saddr: *mut c_void,
+    }
+    unsafe extern "C" {
+        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+    }
+
+    let mut info = DlInfo {
+        dli_fname: std::ptr::null(),
+        dli_fbase: std::ptr::null_mut(),
+        dli_sname: std::ptr::null(),
+        dli_saddr: std::ptr::null_mut(),
+    };
+    let ok = unsafe { dladdr(pengvin_mod_v2 as *const () as *const c_void, &mut info) };
+    if ok == 0 || info.dli_fname.is_null() {
+        return None;
+    }
+    let path_str = unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy();
+    Path::new(path_str.as_ref())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_owned)
+}
+
 /// PengVIn mod entry point.
 ///
 /// # Safety
@@ -393,10 +474,11 @@ pub unsafe extern "C" fn pengvin_mod_v2(
         .parent()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let self_so = ini
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .map(|s| format!("{s}.so"));
+    let self_so = detect_self_so_filename().or_else(|| {
+        ini.file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| format!("{s}.so"))
+    });
     config::cleanup_legacy_install(&mod_dir, self_so.as_deref());
 
     let watcher = IniWatcher::new(ini.clone());

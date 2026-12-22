@@ -13,9 +13,13 @@ use std::ffi::{CStr, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::time::{Duration, Instant};
 
 use crate::win::ffi::{
     CloseHandle, GetModuleHandleW, GetProcAddress, LoadLibraryW, Sleep, make_rw, restore_protect,
+};
+use crate::win::fg_overlay::{
+    FrameRing, PresentTarget, RING_LEN, StillDrawingGuard, SwapChainRegistry,
 };
 use crate::win::iat::hook_iat;
 use crate::win::raster::{Frame, SpeedoCanvas};
@@ -23,6 +27,7 @@ use crate::win::raster::{Frame, SpeedoCanvas};
 // ---- Additional kernel32 bindings not in crate::win::ffi ----
 
 const GET_MODULE_HANDLE_EX_FLAG_PIN: u32 = 0x0000_0001;
+const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
 const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
 
 #[link(name = "kernel32")]
@@ -39,6 +44,8 @@ unsafe extern "system" {
         lp_module_name: *const u16,
         ph_module: *mut *mut c_void,
     ) -> i32;
+    fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
+    fn SwitchToThread() -> i32;
 }
 
 // ---- Common COM / HRESULT / GUID definitions ----
@@ -48,7 +55,9 @@ type HRESULT = i32;
 
 const E_FAIL: HRESULT = 0x8000_4005u32 as i32;
 const DXGI_ERROR_INVALID_CALL: HRESULT = 0x887A_0001u32 as i32;
+const DXGI_ERROR_WAS_STILL_DRAWING: HRESULT = 0x887A_000Au32 as i32;
 const DXGI_PRESENT_TEST: u32 = 0x1;
+const DXGI_PRESENT_DO_NOT_SEQUENCE: u32 = 0x2;
 
 const HRESULT_DEVICE_REMOVED: u32 = 0x887A_0005;
 const HRESULT_DEVICE_HUNG: u32 = 0x887A_0006;
@@ -257,7 +266,6 @@ const COPY_PLACED_FOOTPRINT: u32 = 1;
 const PITCH_ALIGN: u64 = 256;
 const PLACEMENT_ALIGN: u64 = 512;
 
-const RING_LEN: usize = 3;
 const MAX_STRIKES: u32 = 3;
 
 static HDR_PAPER_WHITE_BITS: AtomicU32 = AtomicU32::new(250.0f32.to_bits());
@@ -923,29 +931,9 @@ struct Srv {
     gpu: u64,
 }
 
-struct FrameRing {
-    fence: [u64; RING_LEN],
-    next: usize,
-}
-
-impl FrameRing {
-    const fn new() -> Self {
-        Self {
-            fence: [0; RING_LEN],
-            next: 0,
-        }
-    }
-    fn acquire(&self, completed: u64) -> Option<usize> {
-        (self.fence[self.next] <= completed).then_some(self.next)
-    }
-    fn commit(&mut self, slot: usize, fence_value: u64) {
-        self.fence[slot] = fence_value;
-        self.next = (slot + 1) % RING_LEN;
-    }
-}
-
 struct Gpu {
     device: Com,
+    queue_addr: usize,
     fence: Com,
     list: Com,
     allocs: [Com; RING_LEN],
@@ -973,7 +961,7 @@ impl Drop for Gpu {
 }
 
 impl Gpu {
-    unsafe fn new(device: Com) -> Result<Self, RenderError> {
+    unsafe fn new(device: Com, queue_addr: usize) -> Result<Self, RenderError> {
         let dev = device.ptr();
         let fence = unsafe {
             create_com(
@@ -981,7 +969,7 @@ impl Gpu {
                 |o| vcall!(dev, DEV_CREATE_FENCE, (u64, u32, *const Guid, *mut *mut c_void) -> HRESULT; 0, 0, &IID_FENCE, o),
             )?
         };
-        let mut allocs = [Com::null(), Com::null(), Com::null()];
+        let mut allocs = [const { Com::null() }; RING_LEN];
         for a in &mut allocs {
             *a = unsafe {
                 create_com(
@@ -1033,6 +1021,7 @@ impl Gpu {
 
         Ok(Self {
             device,
+            queue_addr,
             fence,
             list,
             allocs,
@@ -1053,18 +1042,56 @@ impl Gpu {
         unsafe { vcall!(self.fence.ptr(), FENCE_GETCOMPLETED, () -> u64;) }
     }
 
-    unsafe fn wait_idle(&self, timeout_ms: u32) -> bool {
-        let target = self.fence_value;
+    /// Waits until `self.fence` reaches `target` (bounded by `timeout_ms`). Loops on auto-reset
+    /// event wakeups so a leftover signal from an earlier timed-out wait never returns early.
+    unsafe fn wait_for(&self, target: u64, timeout_ms: u32) -> bool {
         if unsafe { self.completed() } >= target {
             return true;
         }
+        let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
         let hr = unsafe {
             vcall!(self.fence.ptr(), FENCE_SETEVENT, (u64, *mut c_void) -> HRESULT; target, self.event)
         };
         if hr < 0 {
             return false;
         }
-        unsafe { WaitForSingleObject(self.event, timeout_ms) == 0 }
+        loop {
+            if unsafe { self.completed() } >= target {
+                return true;
+            }
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                return unsafe { self.completed() } >= target;
+            };
+            let ms = rem.as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+            let w = unsafe { WaitForSingleObject(self.event, ms) };
+            if unsafe { self.completed() } >= target {
+                return true;
+            }
+            if w != 0 {
+                return false;
+            }
+        }
+    }
+
+    unsafe fn wait_idle(&self, timeout_ms: u32) -> bool {
+        unsafe { self.wait_for(self.fence_value, timeout_ms) }
+    }
+
+    /// Acquires a free allocator/RTV slot; if all `RING_LEN` slots are still in GPU flight under
+    /// extreme frame-gen queueing, waits briefly on the oldest fence instead of dropping the HUD.
+    unsafe fn acquire_slot(&mut self, timeout_ms: u32) -> Option<(usize, u64)> {
+        let completed = unsafe { self.completed() };
+        match self.ring.acquire(completed) {
+            Ok(slot) => Some((slot, completed)),
+            Err((slot, target)) => {
+                if unsafe { self.wait_for(target, timeout_ms) } {
+                    let now = unsafe { self.completed() };
+                    (now >= target).then_some((slot, now))
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     fn drop_surface_deps(&mut self) {
@@ -1552,6 +1579,7 @@ struct OverlayState {
     upload_pending: bool,
     no_sc3: bool,
     present_count: u64,
+    still_drawing: StillDrawingGuard,
 }
 
 unsafe impl Send for OverlayState {}
@@ -1583,6 +1611,7 @@ impl OverlayState {
             upload_pending: false,
             no_sc3: false,
             present_count: 0,
+            still_drawing: StillDrawingGuard::new(),
         }
     }
 
@@ -1608,6 +1637,8 @@ impl OverlayState {
     }
 
     unsafe fn before_resize(&mut self) {
+        self.still_drawing.clear();
+        STILL_DRAWING_ARMED.store(false, Relaxed);
         if let Some(g) = self.gpu.as_mut() {
             if unsafe { g.wait_idle(300) } {
                 g.drop_surface_deps();
@@ -1618,6 +1649,8 @@ impl OverlayState {
     }
 
     unsafe fn release_gpu(&mut self) {
+        self.still_drawing.clear();
+        STILL_DRAWING_ARMED.store(false, Relaxed);
         if let Some(g) = self.gpu.take() {
             if unsafe { g.wait_idle(300) } {
                 drop(g);
@@ -1632,9 +1665,9 @@ impl OverlayState {
         sc: *mut c_void,
         queue: *mut c_void,
         game_base: usize,
-    ) -> Result<(), RenderError> {
+    ) -> Result<Option<(usize, usize)>, RenderError> {
         if sc.is_null() || queue.is_null() {
-            return Ok(());
+            return Ok(None);
         }
         self.present_count = self.present_count.wrapping_add(1);
 
@@ -1647,6 +1680,10 @@ impl OverlayState {
         check(hr, "GetBuffer")?;
         if bb.is_null() {
             return Err(RenderError::Unavailable("backbuffer"));
+        }
+        let target = (sc as usize, bb.ptr() as usize);
+        if self.still_drawing.already_painted(target.0, target.1) {
+            return Ok(None);
         }
 
         let mut rd: ResDesc = unsafe { std::mem::zeroed() };
@@ -1674,11 +1711,11 @@ impl OverlayState {
             changed,
         }) = canvas.draw(bb_w, bb_h, game_base)
         else {
-            return Ok(());
+            return Ok(None);
         };
         *upload_pending |= changed;
         if tex_w == 0 || tex_h == 0 || rgba.len() < (tex_w as usize) * (tex_h as usize) * 4 {
-            return Ok(());
+            return Ok(None);
         }
 
         let rtv_fmt = rtv_format_for(bb_fmt).ok_or(RenderError::UnsupportedFormat(bb_fmt))?;
@@ -1690,13 +1727,20 @@ impl OverlayState {
                 |o| vcall!(sc, SLOT_SC_GETDEVICE, (*const Guid, *mut *mut c_void) -> HRESULT; &IID_DEVICE, o),
             )?
         };
-        if let Some(g) = gpu_slot.as_ref()
-            && g.device.ptr() != device.ptr()
+        let queue_addr = queue as usize;
+        if gpu_slot
+            .as_ref()
+            .is_some_and(|g| g.device.ptr() != device.ptr() || g.queue_addr != queue_addr)
+            && let Some(old) = gpu_slot.take()
         {
-            std::mem::forget(gpu_slot.take());
+            if unsafe { old.wait_idle(300) } {
+                drop(old);
+            } else {
+                std::mem::forget(old);
+            }
         }
         if gpu_slot.is_none() {
-            *gpu_slot = Some(Box::new(unsafe { Gpu::new(device)? }));
+            *gpu_slot = Some(Box::new(unsafe { Gpu::new(device, queue_addr)? }));
         } else {
             drop(device);
         }
@@ -1708,18 +1752,17 @@ impl OverlayState {
             .is_some_and(|t| (t.w, t.h) != (tex_w, tex_h))
             || gpu.pipe.as_ref().is_some_and(|p| p.fmt != rtv_fmt);
         if stale {
-            if unsafe { gpu.wait_idle(100) } {
+            if unsafe { gpu.wait_idle(300) } {
                 gpu.drop_surface_deps();
             } else {
                 std::mem::forget(gpu_slot.take());
-                return Ok(());
+                return Ok(None);
             }
         }
         let gpu = gpu_slot.as_mut().unwrap();
 
-        let completed = unsafe { gpu.completed() };
-        let Some(slot) = gpu.ring.acquire(completed) else {
-            return Ok(());
+        let Some((slot, completed)) = (unsafe { gpu.acquire_slot(50) }) else {
+            return Ok(None);
         };
 
         unsafe {
@@ -1733,7 +1776,7 @@ impl OverlayState {
         let upload_ready = completed >= gpu.upload_fence;
         let tex = gpu.tex.as_ref().unwrap();
         if !upload_ready && !tex.valid {
-            return Ok(());
+            return Ok(None);
         }
         // Same pixels as the texture holds: draw it again without copying.
         let upload_now = upload_ready && (*upload_pending || !tex.valid);
@@ -1757,7 +1800,7 @@ impl OverlayState {
         if upload_now {
             *upload_pending = false;
         }
-        Ok(())
+        Ok(Some(target))
     }
 }
 
@@ -1772,6 +1815,10 @@ struct VtEntry {
     /// Target captured at first hook; used when a re-entrant call shows the chain loops back to us.
     first: [AtomicUsize; 4],
     rehooks: [AtomicU32; 4],
+    /// Calls observed through this specific vtable (per-vtable so proxy activity cannot hide a
+    /// hijacked native swapchain vtable in `maintain()`).
+    hits: AtomicU64,
+    last_hits: AtomicU64,
 }
 
 impl VtEntry {
@@ -1781,6 +1828,8 @@ impl VtEntry {
             orig: [const { AtomicUsize::new(0) }; 4],
             first: [const { AtomicUsize::new(0) }; 4],
             rehooks: [const { AtomicU32::new(0) }; 4],
+            hits: AtomicU64::new(0),
+            last_hits: AtomicU64::new(0),
         }
     }
 }
@@ -1812,59 +1861,104 @@ const SWAPCHAIN_SLOTS: [usize; 4] = [
     SLOT_SC3_RESIZE_BUFFERS1,
 ];
 
-// Swapchain -> D3D12 command queue registry (lock-free fixed table).
-const REG_LEN: usize = 8;
-static REG_SC: [AtomicUsize; REG_LEN] = [const { AtomicUsize::new(0) }; REG_LEN];
-static REG_QUEUE: [AtomicUsize; REG_LEN] = [const { AtomicUsize::new(0) }; REG_LEN];
-static PRIMARY_SC: AtomicUsize = AtomicUsize::new(0);
-/// Presents from other registered swapchains since the primary last presented.
-static PRIMARY_IDLE: AtomicU32 = AtomicU32::new(0);
-/// Another registered swapchain takes over as primary after this many presents without the
-/// primary presenting (a mod's throwaway swapchain made after the game's must not hide the HUD).
-const PRIMARY_SWITCH_PRESENTS: u32 = 30;
-/// Present / Present1 calls that reached our hooks (maintain() uses it to see if the chain still
-/// passes through us).
-static PRESENT_HITS: AtomicU64 = AtomicU64::new(0);
-static LAST_PRESENT_HITS: AtomicU64 = AtomicU64::new(0);
+static REGISTRY: SwapChainRegistry = SwapChainRegistry::new();
+static SYS_DXGI_MOD: AtomicUsize = AtomicUsize::new(0);
+static SYS_DXGI_PROBED: AtomicBool = AtomicBool::new(false);
 static MAINTAIN_TICKS: AtomicU32 = AtomicU32::new(0);
 const MAX_REHOOKS: u32 = 3;
 static LOGGED_UNREGISTERED: AtomicBool = AtomicBool::new(false);
 static LOGGED_FIRST_DRAW: AtomicBool = AtomicBool::new(false);
 static LOGGED_NO_SWAPCHAIN: AtomicBool = AtomicBool::new(false);
 static LOGGED_CHAINED: AtomicBool = AtomicBool::new(false);
+static LOGGED_PROXY: AtomicBool = AtomicBool::new(false);
+static STILL_DRAWING_ARMED: AtomicBool = AtomicBool::new(false);
 
-fn register_swapchain(sc: usize, queue: usize) {
-    for i in 0..REG_LEN {
-        let cur = REG_SC[i].load(Acquire);
-        if cur == sc {
-            REG_QUEUE[i].store(queue, Release);
-            PRIMARY_SC.store(sc, Release);
+fn record_vtable_hit(table: &'static Table, vt: usize) {
+    for e in table.iter() {
+        if e.vtable.load(Acquire) == vt {
+            e.hits.fetch_add(1, Relaxed);
             return;
         }
     }
-    for i in 0..REG_LEN {
-        if REG_SC[i].compare_exchange(0, sc, AcqRel, Relaxed).is_ok() {
-            REG_QUEUE[i].store(queue, Release);
-            PRIMARY_SC.store(sc, Release);
-            return;
-        }
-    }
-    // Overwrite slot 0 if more than 8 swapchains were created in one session.
-    REG_QUEUE[0].store(queue, Release);
-    REG_SC[0].store(sc, Release);
-    PRIMARY_SC.store(sc, Release);
 }
 
-fn queue_of_swapchain(sc: usize) -> Option<usize> {
-    for i in 0..REG_LEN {
-        if REG_SC[i].load(Acquire) == sc {
-            let q = REG_QUEUE[i].load(Acquire);
-            if q != 0 {
-                return Some(q);
+unsafe fn module_from_addr(addr: usize) -> usize {
+    if addr == 0 {
+        return 0;
+    }
+    let mut hmod: *mut c_void = null_mut();
+    let ok = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            addr as *const u16,
+            &mut hmod,
+        )
+    };
+    if ok != 0 { hmod as usize } else { 0 }
+}
+
+unsafe fn is_native_dxgi_vtable(vt: usize) -> bool {
+    let sys = SYS_DXGI_MOD.load(Acquire);
+    sys != 0 && unsafe { module_from_addr(vt) } == sys
+}
+
+/// Resolves and hooks `C:\Windows\System32\dxgi.dll`'s factory vtable directly so proxy `dxgi.dll`
+/// wrappers (OptiScaler, DLSSG-to-FSR3, ReShade, Special K, Streamline) cannot hide the real
+/// post-frame-gen DXGI swapchain from us.
+unsafe fn ensure_system_dxgi_hooked() -> bool {
+    if SYS_DXGI_PROBED.load(Acquire) {
+        return true;
+    }
+    let mut dir_buf = [0u16; 260];
+    let n = unsafe { GetSystemDirectoryW(dir_buf.as_mut_ptr(), dir_buf.len() as u32) } as usize;
+    if n == 0 || n >= dir_buf.len() - 12 {
+        return false;
+    }
+    let mut full = Vec::with_capacity(n + 10);
+    full.extend_from_slice(&dir_buf[..n]);
+    if full.last().copied() != Some(b'\\' as u16) {
+        full.push(b'\\' as u16);
+    }
+    full.extend("dxgi.dll\0".encode_utf16());
+
+    let mut sys_mod = unsafe { GetModuleHandleW(full.as_ptr()) };
+    if sys_mod.is_null() {
+        sys_mod = unsafe { LoadLibraryW(full.as_ptr()) };
+    }
+    if sys_mod.is_null() {
+        return false;
+    }
+    SYS_DXGI_MOD.store(sys_mod as usize, Release);
+
+    let mut hooked = false;
+    let p1 = unsafe { GetProcAddress(sys_mod, c"CreateDXGIFactory1".as_ptr()) };
+    if !p1.is_null() {
+        let f: CreateFactory1Fn = unsafe { std::mem::transmute(p1) };
+        let mut obj: *mut c_void = null_mut();
+        if unsafe { f(&IID_FACTORY1, &mut obj) } >= 0 && !obj.is_null() {
+            unsafe {
+                hook_factory(obj);
+                release_raw(obj);
             }
+            hooked = true;
         }
     }
-    None
+    let p2 = unsafe { GetProcAddress(sys_mod, c"CreateDXGIFactory2".as_ptr()) };
+    if !p2.is_null() {
+        let f: CreateFactory2Fn = unsafe { std::mem::transmute(p2) };
+        let mut obj: *mut c_void = null_mut();
+        if unsafe { f(0, &IID_FACTORY2, &mut obj) } >= 0 && !obj.is_null() {
+            unsafe {
+                hook_factory(obj);
+                release_raw(obj);
+            }
+            hooked = true;
+        }
+    }
+    if hooked {
+        SYS_DXGI_PROBED.store(true, Release);
+    }
+    hooked
 }
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -1897,6 +1991,18 @@ fn try_lock(flag: &'static AtomicBool) -> Option<BusyGuard> {
 }
 
 fn spin_lock(flag: &'static AtomicBool, max_ms: u32) -> Option<BusyGuard> {
+    for _ in 0..64 {
+        if let Some(g) = try_lock(flag) {
+            return Some(g);
+        }
+        std::hint::spin_loop();
+    }
+    for _ in 0..16 {
+        if let Some(g) = try_lock(flag) {
+            return Some(g);
+        }
+        unsafe { SwitchToThread() };
+    }
     for _ in 0..max_ms {
         if let Some(g) = try_lock(flag) {
             return Some(g);
@@ -1909,11 +2015,33 @@ fn spin_lock(flag: &'static AtomicBool, max_ms: u32) -> Option<BusyGuard> {
 thread_local! {
     // Object (`this`) of the outer hooked call on this thread, 0 when none. A re-entrant call on
     // the SAME object is a hook loop (another mod saved our hook as its original); on a different
-    // object it is a legitimate nested call (frame generation / proxy swapchains) and must run the
-    // full chain so mods hooked after us still see it.
+    // object it is a legitimate nested call (frame generation / proxy swapchains) where the inner
+    // swapchain should draw if the outer proxy did not.
     static IN_PRESENT: Cell<usize> = const { Cell::new(0) };
+    static DREW_PRESENT: Cell<bool> = const { Cell::new(false) };
     static IN_RESIZE: Cell<usize> = const { Cell::new(0) };
     static IN_CREATE: Cell<usize> = const { Cell::new(0) };
+}
+
+struct PresentScope {
+    prev_obj: usize,
+    prev_drew: bool,
+}
+
+impl PresentScope {
+    fn enter(obj: usize) -> Self {
+        Self {
+            prev_obj: IN_PRESENT.replace(obj),
+            prev_drew: DREW_PRESENT.get(),
+        }
+    }
+}
+
+impl Drop for PresentScope {
+    fn drop(&mut self) {
+        IN_PRESENT.set(self.prev_obj);
+        DREW_PRESENT.set(self.prev_drew);
+    }
 }
 
 // ---- Vtable patching helpers ----
@@ -2131,14 +2259,16 @@ unsafe fn after_create(hr: HRESULT, device: *mut c_void, pp: *mut *mut c_void) {
     if q.is_null() {
         return;
     }
+    let q_addr = q as usize;
+    let native = unsafe { is_native_dxgi_vtable(vtable_of(sc)) };
     unsafe {
         release_raw(q);
         hook_swapchain(sc);
     }
-    register_swapchain(sc as usize, device as usize);
+    let became_primary = REGISTRY.register(sc as usize, q_addr, native);
     crate::log(&format!(
-        "villain-fpv: overlay: swapchain {:#x} created on queue {:#x}; hooked, now primary",
-        sc as usize, device as usize
+        "villain-fpv: overlay: swapchain {:#x} created on queue {:#x} (native_dxgi={native}, primary={became_primary})",
+        sc as usize, q_addr
     ));
 }
 
@@ -2290,50 +2420,52 @@ unsafe extern "system" fn hk_create_for_composition(
 
 // ---- Present / ResizeBuffers hooks ----
 
-unsafe fn on_present(sc: *mut c_void) {
+unsafe fn on_present(sc: *mut c_void) -> Option<(usize, usize)> {
     if DISABLED.load(Relaxed) {
-        return;
+        return None;
     }
     let sc_addr = sc as usize;
-    let Some(queue_addr) = queue_of_swapchain(sc_addr) else {
-        if !LOGGED_UNREGISTERED.swap(true, Relaxed) {
-            crate::log(&format!(
-                "villain-fpv: overlay: present on swapchain {sc_addr:#x} that was not created through our hooks; no queue known, nothing drawn on it"
-            ));
-        }
-        return;
-    };
-    let primary = PRIMARY_SC.load(Acquire);
-    if primary == sc_addr {
-        PRIMARY_IDLE.store(0, Relaxed);
-    } else if PRIMARY_IDLE.fetch_add(1, Relaxed) + 1 >= PRIMARY_SWITCH_PRESENTS {
-        PRIMARY_SC.store(sc_addr, Release);
-        PRIMARY_IDLE.store(0, Relaxed);
-        crate::log(&format!(
-            "villain-fpv: overlay: primary swapchain {primary:#x} stopped presenting; drawing on {sc_addr:#x}"
-        ));
-    } else {
-        return;
-    }
-    let game_base = GAME_BASE.load(Acquire);
-    if game_base == 0 {
-        return;
-    }
-    let Some(_guard) = try_lock(&BUSY) else {
-        return;
-    };
-    let Some(st) = (unsafe { (*STATE.0.get()).as_mut() }) else {
-        return;
-    };
-
-    match unsafe { st.present(sc, queue_addr as *mut c_void, game_base) } {
-        Ok(()) => {
-            STRIKES.store(0, Relaxed);
-            if !LOGGED_FIRST_DRAW.swap(true, Relaxed) {
+    let queue_addr = match REGISTRY.select_for_present(sc_addr) {
+        PresentTarget::Unregistered => {
+            if !LOGGED_UNREGISTERED.swap(true, Relaxed) {
                 crate::log(&format!(
-                    "villain-fpv: overlay: rendering on swapchain {sc_addr:#x}"
+                    "villain-fpv: overlay: present on swapchain {sc_addr:#x} that was not created through our hooks; no queue known, nothing drawn on it"
                 ));
             }
+            return None;
+        }
+        PresentTarget::Skip => return None,
+        PresentTarget::Draw {
+            queue,
+            switched_from,
+        } => {
+            if let Some(old) = switched_from {
+                crate::log(&format!(
+                    "villain-fpv: overlay: primary swapchain switched {old:#x} -> {sc_addr:#x}"
+                ));
+            }
+            queue
+        }
+    };
+    let game_base = GAME_BASE.load(Acquire);
+    if game_base == 0 {
+        return None;
+    }
+    let _guard = spin_lock(&BUSY, 50)?;
+    let st = (unsafe { (*STATE.0.get()).as_mut() })?;
+
+    match unsafe { st.present(sc, queue_addr as *mut c_void, game_base) } {
+        Ok(painted) => {
+            STRIKES.store(0, Relaxed);
+            if painted.is_some() {
+                REGISTRY.note_drawn(sc_addr);
+                if !LOGGED_FIRST_DRAW.swap(true, Relaxed) {
+                    crate::log(&format!(
+                        "villain-fpv: overlay: rendering on swapchain {sc_addr:#x}"
+                    ));
+                }
+            }
+            painted
         }
         Err(e) => {
             let n = STRIKES.fetch_add(1, Relaxed) + 1;
@@ -2345,8 +2477,62 @@ unsafe fn on_present(sc: *mut c_void) {
                 unsafe { st.release_gpu() };
                 crate::log("villain-fpv: d3d12 overlay disabled after errors");
             }
+            None
         }
     }
+}
+
+unsafe fn after_present(hr: HRESULT, painted: Option<(usize, usize)>) {
+    let still_drawing = hr == DXGI_ERROR_WAS_STILL_DRAWING;
+    if let Some(_guard) = spin_lock(&BUSY, 5)
+        && let Some(st) = (unsafe { (*STATE.0.get()).as_mut() })
+    {
+        st.still_drawing.finish(still_drawing, painted);
+        STILL_DRAWING_ARMED.store(st.still_drawing.is_armed(), Relaxed);
+    }
+}
+
+unsafe fn run_present_hook(
+    this: *mut c_void,
+    flags: u32,
+    outer: usize,
+    call_orig: impl FnOnce() -> HRESULT,
+) -> HRESULT {
+    if (flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_SEQUENCE)) != 0 || DISABLED.load(Relaxed) {
+        return call_orig();
+    }
+    let this_addr = this as usize;
+    if outer != 0 {
+        // Nested Present on a different swapchain: outer is a frame-gen/overlay proxy wrapping
+        // `this`. Demote `outer` so future frames bypass it and draw post-FG on `this`.
+        if REGISTRY.mark_proxy_wrapping(outer, this_addr) && !LOGGED_PROXY.swap(true, Relaxed) {
+            crate::log(&format!(
+                "villain-fpv: overlay: detected proxy swapchain {outer:#x} wrapping {this_addr:#x}; deferring draw to inner swapchain"
+            ));
+        }
+        if DREW_PRESENT.get() {
+            // Outer already painted on this single transition frame; avoid double-blending.
+            return call_orig();
+        }
+    } else if REGISTRY.is_shadowed_proxy(this_addr) {
+        // Known pre-FG proxy: pass straight through without drawing so the inner native swapchain
+        // draws cleanly onto every real and generated frame.
+        let _scope = PresentScope::enter(this_addr);
+        return call_orig();
+    }
+
+    let _scope = PresentScope::enter(this_addr);
+    let painted = catch_unwind(AssertUnwindSafe(|| unsafe { on_present(this) }))
+        .ok()
+        .flatten();
+    if painted.is_some() {
+        DREW_PRESENT.set(true);
+    }
+    let hr = call_orig();
+    if hr == DXGI_ERROR_WAS_STILL_DRAWING || STILL_DRAWING_ARMED.load(Relaxed) {
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe { after_present(hr, painted) }));
+    }
+    hr
 }
 
 unsafe extern "system" fn hk_present(this: *mut c_void, sync: u32, flags: u32) -> HRESULT {
@@ -2364,16 +2550,9 @@ unsafe extern "system" fn hk_present(this: *mut c_void, sync: u32, flags: u32) -
     if orig == 0 {
         return DXGI_ERROR_INVALID_CALL;
     }
-    PRESENT_HITS.fetch_add(1, Relaxed);
+    record_vtable_hit(&SWAPCHAINS, vt);
     let f: PresentFn = unsafe { std::mem::transmute(orig) };
-    if (flags & DXGI_PRESENT_TEST) != 0 || DISABLED.load(Relaxed) || outer != 0 {
-        return unsafe { f(this, sync, flags) };
-    }
-    IN_PRESENT.set(this as usize);
-    let _ = catch_unwind(AssertUnwindSafe(|| unsafe { on_present(this) }));
-    let hr = unsafe { f(this, sync, flags) };
-    IN_PRESENT.set(0);
-    hr
+    unsafe { run_present_hook(this, flags, outer, || f(this, sync, flags)) }
 }
 
 unsafe extern "system" fn hk_present1(
@@ -2396,20 +2575,13 @@ unsafe extern "system" fn hk_present1(
     if orig == 0 {
         return DXGI_ERROR_INVALID_CALL;
     }
-    PRESENT_HITS.fetch_add(1, Relaxed);
+    record_vtable_hit(&SWAPCHAINS, vt);
     let f: Present1Fn = unsafe { std::mem::transmute(orig) };
-    if (flags & DXGI_PRESENT_TEST) != 0 || DISABLED.load(Relaxed) || outer != 0 {
-        return unsafe { f(this, sync, flags, params) };
-    }
-    IN_PRESENT.set(this as usize);
-    let _ = catch_unwind(AssertUnwindSafe(|| unsafe { on_present(this) }));
-    let hr = unsafe { f(this, sync, flags, params) };
-    IN_PRESENT.set(0);
-    hr
+    unsafe { run_present_hook(this, flags, outer, || f(this, sync, flags, params)) }
 }
 
 unsafe fn resize_enter(sc: *mut c_void) -> Option<BusyGuard> {
-    if PRIMARY_SC.load(Acquire) != sc as usize {
+    if !REGISTRY.needs_resize_drain(sc as usize) {
         return None;
     }
     let guard = spin_lock(&BUSY, 500)?;
@@ -2483,6 +2655,24 @@ unsafe extern "system" fn hk_resize1(
     IN_RESIZE.set(this as usize);
     let _held = catch_unwind(AssertUnwindSafe(|| unsafe { resize_enter(this) })).unwrap_or(None);
     let hr = unsafe { f(this, count, w, h, fmt, flags, node_mask, queues) };
+    if hr >= 0 && !queues.is_null() && count > 0 {
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+            let q0 = *queues;
+            if !q0.is_null() {
+                let q = qi(q0, &IID_D3D12_COMMAND_QUEUE);
+                if !q.is_null() {
+                    let q_addr = q as usize;
+                    release_raw(q);
+                    if REGISTRY.update_queue(this as usize, q_addr) {
+                        crate::log(&format!(
+                            "villain-fpv: overlay: ResizeBuffers1 updated queue for swapchain {:#x} -> {q_addr:#x}",
+                            this as usize
+                        ));
+                    }
+                }
+            }
+        }));
+    }
     IN_RESIZE.set(0);
     hr
 }
@@ -2515,13 +2705,19 @@ unsafe fn repair_table(
     what: &str,
     slots: &[usize; 4],
     ours: fn(usize) -> usize,
-    chained: bool,
+    check_hits: bool,
 ) {
     for e in table.iter() {
         let vt = e.vtable.load(Acquire);
         if vt == 0 {
             continue;
         }
+        let chained = if check_hits {
+            let hits = e.hits.load(Relaxed);
+            hits != e.last_hits.swap(hits, Relaxed)
+        } else {
+            false
+        };
         for kind in 0..4 {
             let orig = e.orig[kind].load(Acquire);
             if orig == 0 {
@@ -2564,16 +2760,17 @@ pub unsafe fn maintain() {
         return;
     }
     let ticks = MAINTAIN_TICKS.fetch_add(1, Relaxed) + 1;
-    if ticks == 20 && PRIMARY_SC.load(Acquire) == 0 && !LOGGED_NO_SWAPCHAIN.swap(true, Relaxed) {
+    if ticks == 20 && REGISTRY.primary() == 0 && !LOGGED_NO_SWAPCHAIN.swap(true, Relaxed) {
         crate::log(
             "villain-fpv: overlay: no swapchain seen 20 s after install (game or another mod created it outside our factory hooks)",
         );
     }
+    if !SYS_DXGI_PROBED.load(Acquire) {
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe { ensure_system_dxgi_hooked() }));
+    }
     let Some(_lock) = try_lock(&HOOK_LOCK) else {
         return;
     };
-    let hits = PRESENT_HITS.load(Relaxed);
-    let reaching = hits != LAST_PRESENT_HITS.swap(hits, Relaxed);
     unsafe {
         repair_table(&FACTORIES, "factory", &FACTORY_SLOTS, factory_hook, false);
         repair_table(
@@ -2581,7 +2778,7 @@ pub unsafe fn maintain() {
             "swapchain",
             &SWAPCHAIN_SLOTS,
             swapchain_hook,
-            reaching,
+            true,
         );
     }
 }
@@ -2643,9 +2840,12 @@ pub unsafe fn install(host_base: usize, game_base: usize) -> bool {
         ORIG_CF2.store(orig, Release);
     }
 
-    // Create a throwaway factory so its shared COM vtable is hooked even if the host already
-    // created its IDXGIFactory before our DLL ran.
-    let mut probe_hooked = false;
+    // Hook the real System32\dxgi.dll factory vtable first so proxy dxgi.dll wrappers
+    // (OptiScaler, DLSSG-to-FSR3, ReShade, Special K) cannot hide the post-FG swapchain.
+    let sys_probe_hooked = unsafe { ensure_system_dxgi_hooked() };
+
+    // Also probe the host-loaded dxgi.dll in case it differs (proxy or non-standard path).
+    let mut probe_hooked = sys_probe_hooked;
     let create1 = ORIG_CF1.load(Acquire);
     if create1 != 0 {
         let f: CreateFactory1Fn = unsafe { std::mem::transmute(create1) };
@@ -2672,7 +2872,7 @@ pub unsafe fn install(host_base: usize, game_base: usize) -> bool {
 
     let ok = iat1.is_some() || iat2.is_some() || probe_hooked;
     crate::log(&format!(
-        "villain-fpv: d3d12 overlay install={ok} (iat1={}, iat2={}, probe={probe_hooked})",
+        "villain-fpv: d3d12 overlay install={ok} (iat1={}, iat2={}, probe={probe_hooked}, sys_dxgi={sys_probe_hooked}, ring={RING_LEN})",
         iat1.is_some(),
         iat2.is_some()
     ));

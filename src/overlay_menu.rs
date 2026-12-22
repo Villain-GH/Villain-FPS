@@ -1,4 +1,4 @@
-//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.0.
+//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.1.
 //!
 //! Draws through `pengvin_mod::hud::Overlay`, so it renders identically on Linux (PengVIn)
 //! and Windows (DX12 `d3d12_overlay` HDR-aware compositor) with zero extra swapchains,
@@ -159,7 +159,7 @@ impl AimMirror {
     }
 }
 
-fn is_aim_vk(vk: u8) -> bool {
+pub(crate) fn is_aim_vk(vk: u8) -> bool {
     matches!(
         vk,
         b'W' | b'A'
@@ -450,11 +450,13 @@ struct MenuState {
     kb_visor_held: bool,
     kb_esc_swallow: bool,
     binding: Option<BindTarget>,
-    bind_wait_release: bool,
+    bind_wait_kb_release: bool,
+    bind_wait_pad_release: bool,
     bind_swallow_vk: u8,
     // Interactive live power-mirror aim mode (Left Stick / WASD)
     aim_mirror: Option<AimMirror>,
-    aim_wait_release: bool,
+    aim_wait_kb_release: bool,
+    aim_wait_pad_release: bool,
     aim_swallow_vk: u8,
     aim_last_pad: Option<Instant>,
     aim_last_kb: Option<Instant>,
@@ -462,6 +464,7 @@ struct MenuState {
     aim_pad_x_held: bool,
     aim_pad_y_held: bool,
     aim_kb_r_held: bool,
+    aim_kb_reset_held: bool,
     // Mouse tracking
     mouse_lmb_was_down: bool,
     dragging_row: Option<(Tab, usize)>,
@@ -482,10 +485,12 @@ impl MenuState {
             kb_visor_held: false,
             kb_esc_swallow: false,
             binding: None,
-            bind_wait_release: false,
+            bind_wait_kb_release: false,
+            bind_wait_pad_release: false,
             bind_swallow_vk: 0,
             aim_mirror: None,
-            aim_wait_release: false,
+            aim_wait_kb_release: false,
+            aim_wait_pad_release: false,
             aim_swallow_vk: 0,
             aim_last_pad: None,
             aim_last_kb: None,
@@ -493,6 +498,7 @@ impl MenuState {
             aim_pad_x_held: false,
             aim_pad_y_held: false,
             aim_kb_r_held: false,
+            aim_kb_reset_held: false,
             mouse_lmb_was_down: false,
             dragging_row: None,
         }
@@ -506,10 +512,12 @@ impl MenuState {
             k.reset();
         }
         self.binding = None;
-        self.bind_wait_release = false;
+        self.bind_wait_kb_release = false;
+        self.bind_wait_pad_release = false;
         self.bind_swallow_vk = 0;
         self.aim_mirror = None;
-        self.aim_wait_release = false;
+        self.aim_wait_kb_release = false;
+        self.aim_wait_pad_release = false;
         self.aim_swallow_vk = 0;
         self.aim_last_pad = None;
         self.aim_last_kb = None;
@@ -517,6 +525,7 @@ impl MenuState {
         self.aim_pad_x_held = false;
         self.aim_pad_y_held = false;
         self.aim_kb_r_held = false;
+        self.aim_kb_reset_held = false;
         self.mouse_lmb_was_down = false;
         self.dragging_row = None;
     }
@@ -583,7 +592,14 @@ pub fn captures_key(vk: u8) -> bool {
     if vk == 0 {
         return false;
     }
-    if vk == MENU_VK.load(Relaxed) as u8 || vk == VISOR_VK.load(Relaxed) as u8 {
+    if vk == MENU_VK.load(Relaxed) as u8 {
+        return true;
+    }
+    if vk == VISOR_VK.load(Relaxed) as u8
+        && crate::drivecam::unpaused()
+        && !crate::shop::open()
+        && crate::mirrors::in_vehicle()
+    {
         return true;
     }
     if is_aiming_mirror() {
@@ -630,6 +646,7 @@ pub fn close_if_open() {
         if should_save {
             config::save_now();
         }
+        drivecam::flush_pending_save(true);
         if should_save_mirrors {
             crate::mirrors::save_now();
         }
@@ -739,9 +756,9 @@ pub fn filter_pad(buttons: u32, left_x: f32, left_y: f32, now: Instant) -> (u32,
     let close = {
         let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(target) = st.aim_mirror {
-            if st.aim_wait_release {
+            if st.aim_wait_pad_release {
                 if buttons & (pad::A | pad::B | pad::X) == 0 {
-                    st.aim_wait_release = false;
+                    st.aim_wait_pad_release = false;
                 }
                 st.aim_last_pad = Some(now);
                 return (buttons & !CAPTURED, 0.0, 0.0);
@@ -795,14 +812,20 @@ pub fn filter_pad(buttons: u32, left_x: f32, left_y: f32, now: Instant) -> (u32,
                 }
                 st.aim_pad_x_held = x_down;
 
-                // Left Stick analog aiming (radial deadzone 0.14 + cubic fine-control curve,
-                // vertical inverted so stick UP tilts reflection UP).
-                let mag = (left_x * left_x + left_y * left_y).sqrt();
-                if mag > 0.14 {
-                    let norm = ((mag - 0.14) / 0.86).clamp(0.0, 1.0);
-                    let speed = 18.0 * (0.12 * norm + 0.88 * norm * norm * norm);
-                    let dyaw = (left_x / mag) * speed * dt;
-                    let dpitch = -(left_y / mag) * speed * dt;
+                // Left Stick analog aiming with axial deadzone (0.18 per axis) so pure horizontal
+                // or vertical pushes don't drift on the other axis, plus cubic fine curve.
+                let shape_axis = |v: f32| -> f32 {
+                    let av = v.abs();
+                    if av <= 0.18 {
+                        0.0
+                    } else {
+                        let n = ((av - 0.18) / 0.82).clamp(0.0, 1.0);
+                        v.signum() * 18.0 * (0.12 * n + 0.88 * n * n * n)
+                    }
+                };
+                let dyaw = shape_axis(left_x) * dt;
+                let dpitch = -shape_axis(left_y) * dt;
+                if dyaw != 0.0 || dpitch != 0.0 {
                     crate::mirrors::nudge_mirror(cur.bone_kind(), dyaw, dpitch);
                     st.aim_dirty = true;
                 }
@@ -822,16 +845,18 @@ pub fn filter_pad(buttons: u32, left_x: f32, left_y: f32, now: Instant) -> (u32,
             }
         } else if let Some(target) = st.binding {
             if target.is_pad() {
-                if st.bind_wait_release {
+                if st.bind_wait_pad_release {
                     if buttons & CAPTURED == 0 {
-                        st.bind_wait_release = false;
+                        st.bind_wait_pad_release = false;
                     }
-                    return (buttons & !CAPTURED, left_x, left_y);
+                    return (buttons & !CAPTURED, 0.0, 0.0);
                 }
                 if buttons & pad::B != 0 {
                     st.binding = None;
+                    st.bind_wait_kb_release = false;
+                    st.bind_wait_pad_release = false;
                     st.pad_keys[5].held = true;
-                    return (buttons & !CAPTURED, left_x, left_y);
+                    return (buttons & !CAPTURED, 0.0, 0.0);
                 }
                 let hands_off = config::snapshot().manual_hands_off;
                 for &cand in &PAD_COMBO_CHOICES[1..] {
@@ -849,21 +874,23 @@ pub fn filter_pad(buttons: u32, left_x: f32, left_y: f32, now: Instant) -> (u32,
                             _ => {}
                         }
                         st.binding = None;
-                        st.bind_wait_release = false;
+                        st.bind_wait_kb_release = false;
+                        st.bind_wait_pad_release = false;
                         for k in &mut st.pad_keys {
                             k.reset();
                         }
-                        return (buttons & !CAPTURED, left_x, left_y);
+                        return (buttons & !CAPTURED, 0.0, 0.0);
                     }
                 }
-                return (buttons & !CAPTURED, left_x, left_y);
+                return (buttons & !CAPTURED, 0.0, 0.0);
             }
             // Keyboard bind in progress: B on gamepad cancels cleanly.
             if st.pad_keys[5].step(buttons & pad::B != 0, now, false) {
                 st.binding = None;
-                st.bind_wait_release = false;
+                st.bind_wait_kb_release = false;
+                st.bind_wait_pad_release = false;
             }
-            return (buttons & !CAPTURED, left_x, left_y);
+            return (buttons & !CAPTURED, 0.0, 0.0);
         } else {
             let was_aiming = st.aim_mirror.is_some();
             let up = st.pad_keys[0].step(buttons & pad::UP != 0, now, true);
@@ -892,11 +919,7 @@ pub fn filter_pad(buttons: u32, left_x: f32, left_y: f32, now: Instant) -> (u32,
     if close {
         close_if_open();
     }
-    if is_aiming_mirror() {
-        (buttons & !CAPTURED, 0.0, 0.0)
-    } else {
-        (buttons & !CAPTURED, left_x, left_y)
-    }
+    (buttons & !CAPTURED, 0.0, 0.0)
 }
 
 /// Filters keyboard state for overlay toggle (`menu_key`), interactive hotkey binding, and
@@ -930,12 +953,12 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
             for &vk in held_vks {
                 push(vk);
             }
-            if st.bind_wait_release {
+            if target.is_kb() && st.bind_wait_kb_release {
                 let trigger_still_down = held_vks
                     .iter()
                     .any(|&vk| matches!(vk, VK_RETURN | VK_SPACE));
                 if !trigger_still_down {
-                    st.bind_wait_release = false;
+                    st.bind_wait_kb_release = false;
                 }
                 return (true, strip);
             }
@@ -968,6 +991,8 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                     }
                 }
                 st.binding = None;
+                st.bind_wait_kb_release = false;
+                st.bind_wait_pad_release = false;
                 st.bind_swallow_vk = clear_vk;
                 if esc_down {
                     st.kb_keys[5].held = true;
@@ -991,6 +1016,8 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                     _ => {}
                 }
                 st.binding = None;
+                st.bind_wait_kb_release = false;
+                st.bind_wait_pad_release = false;
                 st.bind_swallow_vk = vk;
             }
             return (true, strip);
@@ -1017,6 +1044,10 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
     }
 
     let visor_vk = VISOR_VK.load(Relaxed) as u8;
+    let visor_active = !is_open()
+        && crate::drivecam::unpaused()
+        && !crate::shop::open()
+        && crate::mirrors::in_vehicle();
     let visor_down = has(visor_vk);
     let visor_edge = {
         let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1024,10 +1055,10 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
         st.kb_visor_held = visor_down;
         edge
     };
-    if visor_down {
+    if visor_down && visor_active {
         push(visor_vk);
     }
-    if visor_edge && !is_open() && crate::drivecam::unpaused() && !crate::shop::open() {
+    if visor_edge && visor_active {
         crate::mirrors::toggle_seat_visor();
     }
 
@@ -1063,12 +1094,14 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
             st.aim_swallow_vk = 0;
         }
         if let Some(target) = st.aim_mirror {
-            if st.aim_wait_release {
+            if st.aim_wait_kb_release {
                 if !held_vks
                     .iter()
                     .any(|&vk| matches!(vk, VK_RETURN | VK_SPACE | VK_ESCAPE))
                 {
-                    st.aim_wait_release = false;
+                    st.aim_wait_kb_release = false;
+                    st.kb_keys[4].reset();
+                    st.kb_keys[5].reset();
                 }
                 st.aim_last_kb = Some(now);
                 false
@@ -1083,11 +1116,15 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                     .unwrap_or(0.016);
                 st.aim_last_kb = Some(now);
 
-                let exit_key = if has(VK_RETURN) {
-                    Some(VK_RETURN)
-                } else if has(VK_SPACE) {
-                    Some(VK_SPACE)
-                } else if esc_down {
+                let confirm_exit = st.kb_keys[4].step(has(VK_RETURN) || has(VK_SPACE), now, false);
+                let esc_exit = st.kb_keys[5].step(esc_down, now, false);
+                let exit_key = if confirm_exit {
+                    if has(VK_RETURN) {
+                        Some(VK_RETURN)
+                    } else {
+                        Some(VK_SPACE)
+                    }
+                } else if esc_exit {
                     Some(VK_ESCAPE)
                 } else {
                     None
@@ -1097,6 +1134,7 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                     st.aim_last_kb = None;
                     st.aim_last_pad = None;
                     st.aim_swallow_vk = ek;
+                    st.aim_kb_reset_held = false;
                     st.kb_keys[4].held = true;
                     st.kb_keys[5].held = true;
                     save_mirrors = st.aim_dirty;
@@ -1121,10 +1159,12 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                         st.aim_mirror = Some(cur);
                     }
 
-                    if st.kb_keys[5].step(has(VK_BACK) || has(VK_DELETE), now, false) {
+                    let reset_down = has(VK_BACK) || has(VK_DELETE);
+                    if reset_down && !st.aim_kb_reset_held {
                         crate::mirrors::reset_single_mirror(cur.bone_kind());
                         st.aim_dirty = false;
                     }
+                    st.aim_kb_reset_held = reset_down;
 
                     let vx = f32::from(
                         i8::from(has(b'D') || has(VK_RIGHT)) - i8::from(has(b'A') || has(VK_LEFT)),
@@ -1244,6 +1284,22 @@ fn adjust_fov(cur: f32, dir: i32) -> f32 {
         } else {
             next
         }
+    }
+}
+
+/// True when `(st.tab, row)` is a draggable slider row.
+fn is_slider_row(st: &MenuState, row: usize) -> bool {
+    match st.tab {
+        Tab::Hud => matches!(row, 2 | 3 | 4 | 5 | 7),
+        Tab::Colors => matches!(color_row_kind(st, row), ColorRow::Rgb(_, _)),
+        Tab::Shifting => matches!(row, 5 | 7 | 9 | 11),
+        Tab::CamFov => matches!(row, 4 | 5 | 9 | 11 | 12 | 14..=17),
+        Tab::Seats => {
+            matches!(row, 3 | 4 | 8..=17)
+                || ((row == 5 || row == 6)
+                    && drivecam::current_vehicle_seat().is_some_and(|(_, h)| h != 0))
+        }
+        Tab::Mirrors => row == 2 && crate::mirrors::live_status().is_some(),
     }
 }
 
@@ -1445,7 +1501,8 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
 
         Tab::Mirrors => {
             if crate::mirrors::live_status().is_some() && row == 2 {
-                let v = (((-135.0 + f * 270.0) / 5.0).round() * 5.0).clamp(-135.0, 135.0);
+                let max = crate::mirrors::MAX_VISOR_ANGLE_DEG;
+                let v = (((-max + f * (2.0 * max)) / 5.0).round() * 5.0).clamp(-max, max);
                 crate::mirrors::update_current(|m| m.visor_angle_deg = v);
             } else {
                 handled = false;
@@ -1548,12 +1605,14 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             }
             8 if confirm => {
                 st.binding = Some(BindTarget::MenuKey);
-                st.bind_wait_release = true;
+                st.bind_wait_kb_release = true;
+                st.bind_wait_pad_release = false;
             }
             9 => {
                 if confirm && dir == 0 {
                     st.binding = Some(BindTarget::MenuPad);
-                    st.bind_wait_release = true;
+                    st.bind_wait_pad_release = true;
+                    st.bind_wait_kb_release = false;
                 } else if dir != 0 || confirm {
                     config::update_live(
                         |c| c.menu_button = cycle_pad_combo(c.menu_button, step_dir),
@@ -1880,12 +1939,14 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             } else if st.selected == 1 {
                 if confirm {
                     st.binding = Some(BindTarget::RepairKey);
-                    st.bind_wait_release = true;
+                    st.bind_wait_kb_release = true;
+                    st.bind_wait_pad_release = false;
                 }
             } else if st.selected == 2 {
                 if confirm && dir == 0 {
                     st.binding = Some(BindTarget::RepairPad);
-                    st.bind_wait_release = true;
+                    st.bind_wait_pad_release = true;
+                    st.bind_wait_kb_release = false;
                 } else if dir != 0 || confirm {
                     config::update_live(
                         |c| c.repair_button = cycle_pad_combo(c.repair_button, step_dir),
@@ -2019,19 +2080,22 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             }
             2 if dir != 0 => {
                 crate::mirrors::update_current(|m| {
-                    m.visor_angle_deg = (m.visor_angle_deg + dir as f32 * 5.0).clamp(-135.0, 135.0);
+                    let max = crate::mirrors::MAX_VISOR_ANGLE_DEG;
+                    m.visor_angle_deg = (m.visor_angle_deg + dir as f32 * 5.0).clamp(-max, max);
                 });
             }
             3 => {
                 if confirm {
                     st.binding = Some(BindTarget::VisorKey);
-                    st.bind_wait_release = true;
+                    st.bind_wait_kb_release = true;
+                    st.bind_wait_pad_release = false;
                 }
             }
             4 => {
                 if confirm && dir == 0 {
                     st.binding = Some(BindTarget::VisorPad);
-                    st.bind_wait_release = true;
+                    st.bind_wait_pad_release = true;
+                    st.bind_wait_kb_release = false;
                 } else if dir != 0 || confirm {
                     config::update_live(
                         |c| c.visor_button = cycle_pad_combo(c.visor_button, step_dir),
@@ -2050,13 +2114,15 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     && live.bones[target.bone_kind() as usize] == crate::mirrors::BoneStatus::Active
                 {
                     st.aim_mirror = Some(target);
-                    st.aim_wait_release = true;
+                    st.aim_wait_kb_release = true;
+                    st.aim_wait_pad_release = true;
                     st.aim_last_pad = Some(now);
                     st.aim_last_kb = Some(now);
                     st.aim_dirty = false;
                     st.aim_pad_x_held = false;
                     st.aim_pad_y_held = false;
                     st.aim_kb_r_held = false;
+                    st.aim_kb_reset_held = false;
                     AIMING_MIRROR.store(true, Relaxed);
                 }
             }
@@ -2852,7 +2918,8 @@ fn build_rows(
                 },
                 swatch: None,
                 bar: in_veh.then_some((
-                    (adj.visor_angle_deg + 135.0) / 270.0,
+                    (adj.visor_angle_deg + crate::mirrors::MAX_VISOR_ANGLE_DEG)
+                        / (2.0 * crate::mirrors::MAX_VISOR_ANGLE_DEG),
                     [1.0, 0.78, 0.28, 0.98],
                 )),
                 highlight: false,
@@ -2989,6 +3056,7 @@ pub fn draw(ov: &Overlay, _base: usize) {
     if save_due {
         config::save_now();
     }
+    drivecam::flush_pending_save(false);
 
     let now = Instant::now();
     let ptr = crate::platform_input::pointer_state(ov.width, ov.height);
@@ -3112,11 +3180,16 @@ pub fn draw(ov: &Overlay, _base: usize) {
                             } else {
                                 adjust_selected(&mut st, 0, true, now);
                             }
-                        } else if !in_slider_x
-                            && set_slider_frac(&mut st, idx, (mx - slider_x) / slider_w, now)
-                        {
-                            // Clicked right/left of slider: nudge by +/-1 step instead? Already handled above only if slider.
-                            let _ = idx;
+                        } else if !in_slider_x && is_slider_row(&st, idx) {
+                            // Clicking left label only selects the row; clicking the value area
+                            // to the right of the slider steps by +/-1 without slamming to 0%/100%.
+                            if mx > slider_x + slider_w + 6.0 * s {
+                                let val_mid = slider_x
+                                    + slider_w
+                                    + ((row_x + row_w) - (slider_x + slider_w)) * 0.5;
+                                let dir = if mx < val_mid { -1 } else { 1 };
+                                adjust_selected(&mut st, dir, false, now);
+                            }
                         } else {
                             // Toggle, cycle, or confirm action row.
                             let dir = if mx >= row_x + row_w * 0.55 && mx < row_x + row_w * 0.77 {
@@ -3127,11 +3200,13 @@ pub fn draw(ov: &Overlay, _base: usize) {
                             let was_aiming = st.aim_mirror.is_some();
                             adjust_selected(&mut st, dir, true, now);
                             if st.binding.is_some() {
-                                // Clicked with mouse (not Enter/Space), so no keyboard key needs release.
-                                st.bind_wait_release = false;
+                                // Clicked with mouse (not Enter/Space or pad A), so no release wait.
+                                st.bind_wait_kb_release = false;
+                                st.bind_wait_pad_release = false;
                             }
                             if !was_aiming && st.aim_mirror.is_some() {
-                                st.aim_wait_release = false;
+                                st.aim_wait_kb_release = false;
+                                st.aim_wait_pad_release = false;
                                 entered_aim = true;
                             }
                         }
@@ -3692,6 +3767,9 @@ fn draw_aim_hud(ov: &Overlay, target: AimMirror, adj: crate::mirrors::MirrorAdju
 }
 
 #[cfg(test)]
+pub(crate) static TEST_OVERLAY_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3731,11 +3809,119 @@ mod tests {
             0x6D,
             0x6E,
             0x6F,
+            0xBA,
             config::key::INSERT,
             config::key::HOME,
             config::key::BACKTICK,
         ] {
             assert!(is_bindable_vk(vk), "vk {vk:#x} should be bindable");
         }
+    }
+
+    #[test]
+    fn cross_device_aim_and_bind_wait_flags_do_not_race() {
+        let _guard = TEST_OVERLAY_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+
+        // Open menu and enter Aim Mode as if triggered by keyboard Enter.
+        OPEN.store(true, Relaxed);
+        AIMING_MIRROR.store(true, Relaxed);
+        {
+            let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            st.reset_inputs();
+            st.aim_mirror = Some(AimMirror::Left);
+            st.aim_wait_kb_release = true;
+            st.aim_wait_pad_release = true;
+            st.aim_last_kb = Some(now);
+            st.aim_last_pad = Some(now);
+        }
+
+        // Idle gamepad polls first: clears aim_wait_pad_release only, NOT aim_wait_kb_release.
+        let (_, lx, ly) = filter_pad(0, 0.5, -0.5, now + Duration::from_millis(16));
+        assert_eq!((lx, ly), (0.0, 0.0));
+        assert!(is_aiming_mirror());
+
+        // Keyboard still holds Enter: must STAY in Aim Mode (no immediate kick-out).
+        let (open, _) = filter_keyboard(&[VK_RETURN], false, now + Duration::from_millis(16));
+        assert!(open);
+        assert!(is_aiming_mirror());
+
+        // Release Enter, then press Enter fresh -> edge-triggered exit leaves Aim Mode cleanly.
+        let _ = filter_keyboard(&[], false, now + Duration::from_millis(32));
+        assert!(is_aiming_mirror());
+        let _ = filter_keyboard(&[VK_RETURN], false, now + Duration::from_millis(48));
+        assert!(!is_aiming_mirror());
+
+        // Now test cross-device bind wait: enter pad bind while pad A is held, KB is idle.
+        {
+            let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            st.reset_inputs();
+            st.binding = Some(BindTarget::RepairPad);
+            st.bind_wait_pad_release = true;
+            st.bind_wait_kb_release = false;
+        }
+        // Keyboard idle poll must NOT clear bind_wait_pad_release.
+        let _ = filter_keyboard(&[], false, now + Duration::from_millis(64));
+        // Gamepad still holding A must wait for release instead of immediately auto-binding A.
+        let (_, lx2, ly2) = filter_pad(pad::A, 0.8, 0.8, now + Duration::from_millis(80));
+        assert_eq!((lx2, ly2), (0.0, 0.0));
+        {
+            let st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(st.binding, Some(BindTarget::RepairPad));
+            assert!(st.bind_wait_pad_release);
+        }
+
+        // Enter Aim Mode and verify manual_gearbox::filter_pad zeros triggers/L-stick
+        // while passing Right Stick through for mirror look.
+        OPEN.store(true, Relaxed);
+        AIMING_MIRROR.store(true, Relaxed);
+        {
+            let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            st.reset_inputs();
+            st.aim_mirror = Some(AimMirror::Left);
+            st.aim_wait_kb_release = false;
+            st.aim_wait_pad_release = false;
+            st.aim_last_pad = Some(now);
+        }
+        let aim_out = crate::manual_gearbox::filter_pad(
+            pad::A,
+            0.9,
+            0.8,
+            0.7,
+            -0.6,
+            0.42,
+            -0.33,
+            now + Duration::from_millis(96),
+        );
+        assert_eq!(aim_out.left_trigger, 0.0);
+        assert_eq!(aim_out.right_trigger, 0.0);
+        assert_eq!((aim_out.left_x, aim_out.left_y), (0.0, 0.0));
+        // Note: pressing A exited Aim Mode, so let's test with buttons=0 while aiming.
+        OPEN.store(true, Relaxed);
+        AIMING_MIRROR.store(true, Relaxed);
+        {
+            let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            st.reset_inputs();
+            st.aim_mirror = Some(AimMirror::Left);
+            st.aim_last_pad = Some(now);
+        }
+        let aim_look = crate::manual_gearbox::filter_pad(
+            0,
+            0.9,
+            0.8,
+            0.5,
+            -0.5,
+            0.42,
+            -0.33,
+            now + Duration::from_millis(112),
+        );
+        assert_eq!(aim_look.left_trigger, 0.0);
+        assert_eq!(aim_look.right_trigger, 0.0);
+        assert_eq!((aim_look.left_x, aim_look.left_y), (0.0, 0.0));
+        assert_eq!((aim_look.right_x, aim_look.right_y), (0.42, -0.33));
+
+        close_if_open();
     }
 }

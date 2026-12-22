@@ -82,6 +82,7 @@ struct State {
     demo: bool,
     colors: DialColors,
     last: Option<Instant>,
+    last_draw: Option<Instant>,
     needle: f32,
     needle_revs: bool,
     gearbox: Option<GearboxShown>,
@@ -111,6 +112,7 @@ static STATE: Mutex<State> = Mutex::new(State {
         fuel: None,
     },
     last: None,
+    last_draw: None,
     needle: 0.0,
     needle_revs: false,
     gearbox: None,
@@ -292,15 +294,20 @@ impl State {
                     crate::read_mem::<u8>(base + ENGINE) == Some(ENGINE_ELECTRIC),
                 ))
             });
-        let gearbox = match manual_gearbox::gearbox_shown() {
-            Some(g) => {
-                self.gearbox = Some(g);
-                Some(g)
+        let gearbox = if manual_gearbox::non_land_vehicle() {
+            self.gearbox = None;
+            None
+        } else {
+            match manual_gearbox::gearbox_shown() {
+                Some(g) => {
+                    self.gearbox = Some(g);
+                    Some(g)
+                }
+                None => self.gearbox.map(|g| GearboxShown {
+                    refused: false,
+                    ..g
+                }),
             }
-            None => self.gearbox.map(|g| GearboxShown {
-                refused: false,
-                ..g
-            }),
         };
         Some(Reading {
             speed,
@@ -357,8 +364,12 @@ pub fn draw(ov: &Overlay, base: usize) {
         s.needle = target_val;
         s.needle_revs = revs;
     } else {
-        s.needle += (target_val - s.needle) * NEEDLE_EASE;
+        let dt = s
+            .last_draw
+            .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32());
+        s.needle = ease_needle(s.needle, target_val, dt);
     }
+    s.last_draw = Some(now);
     let frac = (s.needle / f32::from(scale.top)).clamp(0.0, 1.0);
     let ui_scale = (ov.height / 1080.0).max(0.5) * s.scale;
     match s.layout {
@@ -870,9 +881,43 @@ fn draw_man6(
     }
 }
 
+fn ease_needle(current: f32, target: f32, dt_secs: f32) -> f32 {
+    let diff = target - current;
+    if diff.abs() <= 0.25 {
+        return target;
+    }
+    if dt_secs <= 0.0 {
+        return current;
+    }
+    let steps = (dt_secs * 60.0).clamp(0.0, 4.0);
+    let alpha = 1.0 - (1.0 - NEEDLE_EASE).powf(steps);
+    let next = current + diff * alpha;
+    if (target - next).abs() <= 0.25 {
+        target
+    } else {
+        next
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ease_needle_is_frame_rate_independent_and_snaps_when_converged() {
+        // One 60 Hz step matches the original NEEDLE_EASE factor.
+        let one_60 = ease_needle(0.0, 1000.0, 1.0 / 60.0);
+        assert!((one_60 - 350.0).abs() < 1e-2);
+        // Four 240 Hz steps (e.g. 4x frame gen) match one 60 Hz step.
+        let mut four_240 = 0.0;
+        for _ in 0..4 {
+            four_240 = ease_needle(four_240, 1000.0, 1.0 / 240.0);
+        }
+        assert!((four_240 - one_60).abs() < 1e-2);
+        // Zero-dt burst present leaves needle untouched; tiny residual snaps cleanly.
+        assert_eq!(ease_needle(500.0, 1000.0, 0.0), 500.0);
+        assert_eq!(ease_needle(999.8, 1000.0, 1.0 / 240.0), 1000.0);
+    }
 
     #[test]
     fn position_rect_maps_percentage_across_screen() {

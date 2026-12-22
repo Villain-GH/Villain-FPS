@@ -12,9 +12,7 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::Relaxed};
 
 #[cfg(windows)]
-use crate::win::ffi::{flush_icache, make_rwx, restore_protect};
-#[cfg(windows)]
-use crate::win::hook::{alloc_near, seal_near_rx};
+use crate::win::hook::{alloc_near, patch_rel32_atomic, seal_near_rx};
 
 const UPDATE: usize = 0x422_40e0;
 const UPDATE_LEN: usize = 0x203;
@@ -178,7 +176,16 @@ fn should_toggle(
         // or a view-hold flag is set.
         FIRST_PERSON => true,
         NORMAL => {
-            if !enabled || seen.held || seen.forced || flag() {
+            if !enabled || seen.held {
+                return false;
+            }
+            if seen.forced {
+                // Interiors/houses force a close 3rd-person view (`+0xd0 = 1`) and skip the
+                // title's `[rsi+0x18]` read; allow toggling directly into first person unless
+                // the title itself refuses it (`+0xd3` / `+0xde`).
+                return !seen.refused;
+            }
+            if flag() {
                 return false;
             }
             !seen.fourth && (0..PAST_THREE).contains(&seen.distance) && next() >= PAST_THREE
@@ -199,7 +206,7 @@ fn with_first_person(
     }
     match seen.state {
         FIRST_PERSON => Some((count + 1, count)),
-        NORMAL if enabled && !seen.refused && !seen.held && !seen.forced && !flag() => {
+        NORMAL if enabled && !seen.refused && !seen.held && (seen.forced || !flag()) => {
             Some((count + 1, shown))
         }
         _ => None,
@@ -318,18 +325,9 @@ unsafe fn patch_call_stub(site: usize, patch_len: usize, stub: &[u8]) -> Result<
         if !seal_near_rx(stub_ptr, stub.len()) {
             return Err("VirtualProtect RX failed on stub");
         }
-
-        let Some(old_prot) = make_rwx(site, patch_len) else {
+        if !patch_rel32_atomic(site, 0xE8, rel32, patch_len) {
             return Err("VirtualProtect RWX failed");
-        };
-        let dst = std::slice::from_raw_parts_mut(site as *mut u8, patch_len);
-        dst[0] = 0xE8;
-        dst[1..5].copy_from_slice(&rel32.to_le_bytes());
-        for b in &mut dst[5..] {
-            *b = 0x90;
         }
-        restore_protect(site, patch_len, old_prot);
-        flush_icache(site, patch_len);
     }
     Ok(())
 }
@@ -495,9 +493,15 @@ mod tests {
         assert!(!should_toggle(false, s, || false, || 3));
         assert!(!should_toggle(true, s, || true, || 3));
 
+        // Interiors force a close 3rd-person view (`+0xd0 = 1`); allow entering FP directly
+        // without reading `[rsi+0x18]`, while still respecting `refused` and `enabled`.
         let mut forced = s;
         forced.forced = true;
-        assert!(!should_toggle(true, forced, || false, || 3));
+        forced.distance = 0;
+        assert!(should_toggle(true, forced, || panic!("flag read"), || 1));
+        assert!(!should_toggle(false, forced, || panic!("flag read"), || 1));
+        forced.refused = true;
+        assert!(!should_toggle(true, forced, || panic!("flag read"), || 1));
     }
 
     #[test]

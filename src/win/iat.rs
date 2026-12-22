@@ -40,11 +40,13 @@ pub unsafe fn find_iat_slot(module_base: usize, dll_name: &str, fn_name: &str) -
             let cur_dll = unsafe { CStr::from_ptr((module_base + name_rva) as *const c_char) }
                 .to_string_lossy();
             if cur_dll.eq_ignore_ascii_case(dll_name) {
-                let lookup_rva = if orig_first_thunk != 0 {
-                    orig_first_thunk
-                } else {
-                    first_thunk
-                };
+                if orig_first_thunk == 0 {
+                    // Without an Import Lookup Table (ILT), FirstThunk contains resolved VAs
+                    // after loader binding rather than IMAGE_IMPORT_BY_NAME RVAs.
+                    desc += 20;
+                    continue;
+                }
+                let lookup_rva = orig_first_thunk;
                 let mut i = 0usize;
                 loop {
                     let entry = rd64(module_base + lookup_rva + i * 8);

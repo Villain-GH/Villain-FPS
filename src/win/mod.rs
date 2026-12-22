@@ -9,6 +9,8 @@ pub mod d3d12_overlay;
 #[cfg(windows)]
 pub mod ffi;
 #[cfg(any(windows, test))]
+pub mod fg_overlay;
+#[cfg(any(windows, test))]
 pub mod first_person;
 #[cfg(windows)]
 pub mod hook;

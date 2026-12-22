@@ -143,7 +143,7 @@ pub mod key {
         ('`', BACKTICK),
     ];
 
-    const NAMED: [(&str, u8); 21] = [
+    const NAMED: [(&str, u8); 22] = [
         ("INSERT", INSERT),
         ("DELETE", 0x2E),
         ("HOME", HOME),
@@ -156,6 +156,7 @@ pub mod key {
         ("NUMLOCK", 0x90),
         ("PRTSC", 0x2C),
         ("BACKTICK", BACKTICK),
+        ("SEMICOLON", 0xBA),
         ("NUM*", 0x6A),
         ("NUM+", 0x6B),
         ("NUM-", 0x6D),
@@ -411,7 +412,7 @@ impl Default for Config {
 impl Config {
     pub fn default_ini() -> &'static str {
         concat!(
-            "# Villain-FPV v1.4.0 configuration (edits reload live every second, or press F6 / D-Pad Down+RB in-game)\n",
+            "# Villain-FPV v1.4.1 configuration (edits reload live every second, or press F6 / D-Pad Down+RB in-game)\n",
             "# Bundle: Speedometer (dial / forza / nfs / man6 / gear + live overlay & color selector),\n",
             "#         Gated Manual Shifting (ported from 0xAuro/NativeTransmission v0.2.1),\n",
             "#         fp-drivecam v0.5.3 (Stygia) + per-vehicle seat offsets, exposure ramp, and 4-camera FOV.\n",
@@ -987,7 +988,7 @@ impl Config {
             if out_lines.last().is_some_and(|l| !l.trim().is_empty()) {
                 out_lines.push(String::new());
             }
-            out_lines.push("# --- Added by Villain-FPV v1.4.0 ---".to_owned());
+            out_lines.push("# --- Added by Villain-FPV v1.4.1 ---".to_owned());
             out_lines.extend(missing);
         }
 
@@ -1016,12 +1017,19 @@ fn ini_key_val(raw: &str) -> Option<(&str, &str)> {
     if key.is_empty() {
         return None;
     }
-    // Preserve literal `;` or `#` only when it's a single-char key binding or #RRGGBB hex color.
+    // Preserve literal `;` or `#` when it's a single-char semicolon binding or #RRGGBB hex color.
     let v_trim = v.trim();
     let val = if let Some(rest) = v_trim.strip_prefix('#') {
         let hex = rest.split_whitespace().next().unwrap_or("");
         if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             &v_trim[..7]
+        } else {
+            ""
+        }
+    } else if let Some(rest) = v_trim.strip_prefix(';') {
+        let after = rest.trim_start();
+        if after.is_empty() || after.starts_with('#') {
+            ";"
         } else {
             ""
         }
@@ -1188,10 +1196,29 @@ pub fn save_now() {
     }
 }
 
+static INI_IO_LOCK: Mutex<()> = Mutex::new(());
+
+fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("villain_fpv.ini");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    fs::write(&tmp, content)?;
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let _ = fs::remove_file(&tmp);
+            fs::write(path, content)
+        }
+    }
+}
+
 fn persist_to_disk(path: &Path, cfg: &Config) {
+    let _io = INI_IO_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let existing = fs::read_to_string(path).unwrap_or_else(|_| Config::default_ini().to_owned());
     let updated = Config::update_ini_text(&existing, cfg);
-    if fs::write(path, updated).is_ok()
+    if write_file_atomic(path, &updated).is_ok()
         && let Ok(meta) = fs::metadata(path)
         && let Ok(mtime) = meta.modified()
     {
@@ -1246,6 +1273,7 @@ impl IniWatcher {
     }
 
     pub fn reload(&mut self, force: bool) -> bool {
+        let _io = INI_IO_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(meta) = fs::metadata(&self.path) else {
             return false;
         };
@@ -1254,11 +1282,17 @@ impl IniWatcher {
         };
         let stamp = (mtime, meta.len());
         if !force {
-            let written = SHARED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .last_written_stamp;
-            if self.stamp == Some(stamp) || written == Some(stamp) {
+            let (written, shared_current) = {
+                let g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+                (g.last_written_stamp, g.current)
+            };
+            if self.stamp == Some(stamp) {
+                return false;
+            }
+            if written == Some(stamp) {
+                // Keep watcher's baseline synced with our own overlay write so a subsequent
+                // external revert back to the pre-overlay value is detected as a change.
+                self.current = shared_current;
                 self.stamp = Some(stamp);
                 return false;
             }
@@ -1287,15 +1321,16 @@ pub fn cleanup_legacy_install(mod_dir: &Path, self_filename: Option<&str>) {
             .is_some_and(|s| s == name.to_ascii_lowercase())
     };
 
+    // Delete stale `.old` leftovers first so Windows renames of active locked `.dll`s succeed.
     const LEGACY_FILES: &[&str] = &[
+        "villain_fps.dll.old",
+        "villain-fps.dll.old",
         "villain_fps.so",
         "libvillain_fps.so",
         "villain-fps.so",
         "libvillain-fps.so",
         "villain_fps.dll",
         "villain-fps.dll",
-        "villain_fps.dll.old",
-        "villain-fps.dll.old",
         "villain_fps.log",
     ];
 
@@ -1313,6 +1348,7 @@ pub fn cleanup_legacy_install(mod_dir: &Path, self_filename: Option<&str>) {
                 // On Windows a loaded DLL cannot be unlinked in place, but NTFS allows renaming it
                 // so the launcher skips it next launch and we delete the `.old` file then.
                 let disabled = mod_dir.join(format!("{name}.old"));
+                let _ = fs::remove_file(&disabled);
                 if fs::rename(&path, &disabled).is_ok() {
                     crate::log(&format!(
                         "villain-fpv: disabled active legacy {name} -> {name}.old (will delete next launch)"
@@ -1328,55 +1364,130 @@ pub fn cleanup_legacy_install(mod_dir: &Path, self_filename: Option<&str>) {
         if !dir.is_dir() {
             continue;
         }
-        let has_legacy_bin = [
+        const SUB_BINS: &[&str] = &[
             "villain_fps.so",
             "libvillain_fps.so",
             "villain-fps.so",
             "libvillain-fps.so",
             "villain_fps.dll",
             "villain-fps.dll",
-        ]
-        .iter()
-        .any(|f| dir.join(f).is_file());
-        if has_legacy_bin && fs::remove_dir_all(&dir).is_ok() {
-            crate::log(&format!("villain-fpv: removed legacy folder {dir_name}/"));
+        ];
+        let has_legacy_bin = SUB_BINS.iter().any(|f| dir.join(f).is_file());
+        if has_legacy_bin {
+            if fs::remove_dir_all(&dir).is_ok() {
+                crate::log(&format!("villain-fpv: removed legacy folder {dir_name}/"));
+            } else {
+                // On Windows a DLL inside a legacy subfolder may be loaded; rename it to `.old`.
+                for &bin in SUB_BINS {
+                    let p = dir.join(bin);
+                    if !p.is_file() {
+                        continue;
+                    }
+                    let disabled = dir.join(format!("{bin}.old"));
+                    let _ = fs::remove_file(&disabled);
+                    if fs::remove_file(&p).is_err() && fs::rename(&p, &disabled).is_ok() {
+                        crate::log(&format!(
+                            "villain-fpv: disabled active legacy {dir_name}/{bin} -> {bin}.old"
+                        ));
+                    }
+                }
+            }
         }
     }
 
     let state_path = mod_dir.join(".pengvin").join("state.toml");
-    if let Ok(text) = fs::read_to_string(&state_path) {
-        let mut saw_legacy_enabled = false;
-        let mut saw_fpv = false;
-        let mut changed = false;
-        let mut out_lines: Vec<String> = Vec::new();
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if let Some((k, v)) = trimmed.split_once('=') {
-                let kl = k.trim().to_ascii_lowercase();
-                if matches!(kl.as_str(), "villain_fps" | "villain-fps") {
-                    if v.trim().eq_ignore_ascii_case("true") {
-                        saw_legacy_enabled = true;
-                    }
-                    changed = true;
-                    continue;
-                }
-                if matches!(kl.as_str(), "villain_fpv" | "villain-fpv") {
-                    saw_fpv = true;
-                }
-            }
+    if let Ok(text) = fs::read_to_string(&state_path)
+        && let Some(updated) = migrate_pengvin_state_toml(&text)
+        && fs::write(&state_path, updated).is_ok()
+    {
+        crate::log("villain-fpv: migrated PengVIn state.toml entry from villain_fps");
+    }
+}
+
+/// Section-aware TOML migration for PengVIn's `.pengvin/state.toml` `[enabled]` table:
+/// removes `villain_fps` / `villain-fps` (unquoted or quoted) and inserts `villain_fpv = true`
+/// inside `[enabled]` before any subsequent `[section]` header if the legacy entry was `true`.
+fn migrate_pengvin_state_toml(text: &str) -> Option<String> {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut in_enabled = false;
+    let mut saw_legacy_enabled = false;
+    let mut saw_fpv = false;
+    let mut changed = false;
+    let mut enabled_insert_idx: Option<usize> = None;
+    let mut out_lines: Vec<String> = Vec::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let no_comment = strip_toml_comment(trimmed).trim();
+        if let Some(sec) = no_comment
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            in_enabled = sec.trim().eq_ignore_ascii_case("enabled");
             out_lines.push(line.to_owned());
+            if in_enabled {
+                enabled_insert_idx = Some(out_lines.len());
+            }
+            continue;
         }
-        if changed {
-            if saw_legacy_enabled && !saw_fpv {
-                out_lines.push("villain_fpv = true".to_owned());
+        if in_enabled && let Some((raw_k, raw_v)) = no_comment.split_once('=') {
+            let key = raw_k
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_ascii_lowercase();
+            let val = raw_v.trim();
+            if matches!(key.as_str(), "villain_fps" | "villain-fps") {
+                if val.eq_ignore_ascii_case("true") {
+                    saw_legacy_enabled = true;
+                }
+                changed = true;
+                continue;
             }
-            let mut out = out_lines.join("\n");
-            out.push('\n');
-            if fs::write(&state_path, out).is_ok() {
-                crate::log("villain-fpv: migrated PengVIn state.toml entry from villain_fps");
+            if matches!(key.as_str(), "villain_fpv" | "villain-fpv") {
+                saw_fpv = true;
             }
+        }
+        out_lines.push(line.to_owned());
+        if in_enabled && !trimmed.is_empty() {
+            enabled_insert_idx = Some(out_lines.len());
         }
     }
+
+    if !changed {
+        return None;
+    }
+    if saw_legacy_enabled && !saw_fpv {
+        if let Some(idx) = enabled_insert_idx {
+            out_lines.insert(idx, "villain_fpv = true".to_owned());
+        } else {
+            out_lines.push("[enabled]".to_owned());
+            out_lines.push("villain_fpv = true".to_owned());
+        }
+    }
+    let mut out = out_lines.join(eol);
+    out.push_str(eol);
+    Some(out)
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..i],
+            _ => {}
+        }
+    }
+    line
 }
 
 #[cfg(test)]
@@ -1453,6 +1564,84 @@ mod tests {
         fs::write(dir.join("villain_fps.so"), b"self").unwrap();
         cleanup_legacy_install(&dir, Some("villain_fps.so"));
         assert!(dir.join("villain_fps.so").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn semicolon_binding_roundtrips_through_ini() {
+        assert_eq!(key::name(0xBA), "SEMICOLON");
+        assert_eq!(key::parse("SEMICOLON"), Some(0xBA));
+        assert_eq!(key::parse(";"), Some(0xBA));
+
+        // Literal `;` in user-edited INI must parse as 0xBA (not stripped as comment).
+        let cfg_lit = Config::parse("menu_key = ;\nvisor_key = ; # comment\n");
+        assert_eq!(cfg_lit.menu_key, 0xBA);
+        assert_eq!(cfg_lit.visor_key, 0xBA);
+
+        // Serializing writes SEMICOLON and round-trips cleanly.
+        let updated = Config::update_ini_text(Config::default_ini(), &cfg_lit);
+        assert!(updated.contains("menu_key = SEMICOLON"));
+        assert!(updated.contains("visor_key = SEMICOLON"));
+        let reparsed = Config::parse(&updated);
+        assert_eq!(reparsed.menu_key, 0xBA);
+        assert_eq!(reparsed.visor_key, 0xBA);
+    }
+
+    #[test]
+    fn state_toml_migration_stays_in_enabled_section_with_quotes_and_comments() {
+        let toml = concat!(
+            "[enabled]\n",
+            "\"villain-fps\" = true # legacy mod\n",
+            "other = true\n",
+            "\n",
+            "[order]\n",
+            "villain_fps = 1\n",
+        );
+        let migrated = migrate_pengvin_state_toml(toml).expect("should migrate");
+        let enabled_pos = migrated.find("[enabled]").unwrap();
+        let fpv_pos = migrated.find("villain_fpv = true").unwrap();
+        let order_pos = migrated.find("[order]").unwrap();
+        assert!(
+            enabled_pos < fpv_pos && fpv_pos < order_pos,
+            "villain_fpv must be placed inside [enabled], got:\n{migrated}"
+        );
+        assert!(
+            migrated.contains("villain_fps = 1"),
+            "other sections untouched"
+        );
+        assert!(!migrated[..order_pos].contains("villain-fps"));
+    }
+
+    #[test]
+    fn ini_watcher_detects_external_revert_after_self_write() {
+        let dir =
+            std::env::temp_dir().join(format!("villain_fpv_revert_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("villain_fpv.ini");
+        fs::write(&path, Config::default_ini()).unwrap();
+
+        let mut watcher = IniWatcher::new(path.clone());
+        assert_eq!(watcher.current.speedometer, SpeedoUnits::Mph);
+
+        // Simulate overlay writing a change (`kmh`).
+        let mut modified = watcher.current;
+        modified.speedometer = SpeedoUnits::Kmh;
+        {
+            let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+            g.current = modified;
+        }
+        persist_to_disk(&path, &modified);
+        // Self-write returns false (no reload) but syncs watcher.current -> kmh.
+        assert!(!watcher.reload(false));
+        assert_eq!(watcher.current.speedometer, SpeedoUnits::Kmh);
+
+        // External user reverts the file back to `mph` (with different len/content so stamp differs).
+        let reverted = format!("{}\n# user reverted\n", Config::default_ini());
+        fs::write(&path, reverted).unwrap();
+        assert!(watcher.reload(false));
+        assert_eq!(watcher.current.speedometer, SpeedoUnits::Mph);
 
         let _ = fs::remove_dir_all(&dir);
     }

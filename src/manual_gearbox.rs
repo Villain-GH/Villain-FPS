@@ -104,7 +104,7 @@ pub mod pad {
     }
 }
 
-/// Output of `filter_pad` (buttons + potentially routed left/right triggers).
+/// Output of `filter_pad` (buttons + potentially routed triggers and sticks).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PadOut {
     pub buttons: u32,
@@ -112,6 +112,8 @@ pub struct PadOut {
     pub right_trigger: f32,
     pub left_x: f32,
     pub left_y: f32,
+    pub right_x: f32,
+    pub right_y: f32,
 }
 
 /// Snapshot published to the speedometer overlay.
@@ -137,9 +139,7 @@ static KEY_HANDS_OFF: AtomicU32 = AtomicU32::new(pad::DOWN);
 static KEY_HUD_CYCLE: AtomicU32 = AtomicU32::new(pad::B);
 static KEY_MENU_BTN: AtomicU32 = AtomicU32::new(pad::RB);
 static KEY_REPAIR_BTN: AtomicU32 = AtomicU32::new(0);
-static LAST_PAD_REPAIR: AtomicBool = AtomicBool::new(false);
 static KEY_VISOR_BTN: AtomicU32 = AtomicU32::new(0);
-static LAST_PAD_VISOR: AtomicBool = AtomicBool::new(false);
 
 static KB_UP: AtomicU32 = AtomicU32::new(crate::config::key::LBRACKET as u32);
 static KB_DOWN: AtomicU32 = AtomicU32::new(crate::config::key::RBRACKET as u32);
@@ -188,6 +188,8 @@ static CLUTCH_HELD: AtomicBool = AtomicBool::new(false);
 static KB_CLUTCH_HELD: AtomicBool = AtomicBool::new(false);
 
 // Vehicle probe state written by main_thread_tick
+/// `-1` = Unknown, `0` = No (on foot), `1` = Yes (any vehicle: car, bike, boat, heli, plane).
+static IN_ANY_VEH: AtomicI8 = AtomicI8::new(-1);
 /// `-1` = Unknown, `0` = No (on foot or non-land vehicle), `1` = Yes (land geared vehicle).
 static IN_LAND_VEH: AtomicI8 = AtomicI8::new(-1);
 static PED_ARMED: AtomicBool = AtomicBool::new(false);
@@ -199,7 +201,32 @@ static CURRENT_TOP_RPM_BITS: AtomicU32 = AtomicU32::new(0);
 static PENDING_SHIFT_DAMAGE_MHP: AtomicU32 = AtomicU32::new(0);
 
 static SHOWN: Mutex<Option<(GearboxShown, u64)>> = Mutex::new(None);
-static DRIVE_SAVED: Mutex<Option<(u64, i32)>> = Mutex::new(None);
+/// Per-gearbox saved original `DRIVE_STATE` values (before writing `DRIVE_NONE`).
+/// Bounded so multiple vehicles (e.g. provisional Park or Finder switches) never clobber
+/// each other's original drivetrain state and leave a vehicle stuck in neutral (`DRIVE_NONE`).
+const MAX_DRIVE_SAVED: usize = 64;
+static DRIVE_SAVED: Mutex<Vec<(u64, i32)>> = Mutex::new(Vec::new());
+
+fn take_saved_drive_state(gb: u64) -> Option<i32> {
+    let mut list = DRIVE_SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+    let pos = list.iter().position(|&(saved_gb, _)| saved_gb == gb)?;
+    Some(list.swap_remove(pos).1)
+}
+
+fn save_drive_state(gb: u64, own: i32) -> bool {
+    if !(0..=4).contains(&own) || own == DRIVE_NONE {
+        return false;
+    }
+    let mut list = DRIVE_SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+    if list.iter().any(|&(saved_gb, _)| saved_gb == gb) {
+        return true;
+    }
+    if list.len() >= MAX_DRIVE_SAVED {
+        return false;
+    }
+    list.push((gb, own));
+    true
+}
 static FINDER: Mutex<Finder> = Mutex::new(Finder {
     candidates: Vec::new(),
     player: 0,
@@ -362,6 +389,12 @@ pub fn brake_held() -> bool {
     f32_load(&TRIGGERS[0]) > 0.1
 }
 
+/// True when the latest vehicle probe confirmed the player is NOT in a land geared vehicle
+/// (e.g. on foot, boat, helicopter, or plane).
+pub fn non_land_vehicle() -> bool {
+    IN_LAND_VEH.load(Relaxed) == 0
+}
+
 pub fn gearbox_shown() -> Option<GearboxShown> {
     let now = ms();
     if IN_LAND_VEH.load(Relaxed) == 0 {
@@ -402,6 +435,14 @@ fn in_vehicle() -> Option<bool> {
         1 => Some(true),
         0 => Some(false),
         _ => crate::drivecam::player_in_vehicle(),
+    }
+}
+
+fn in_any_vehicle() -> bool {
+    match IN_ANY_VEH.load(Relaxed) {
+        1 => true,
+        0 => false,
+        _ => crate::drivecam::player_in_vehicle().unwrap_or_else(driving),
     }
 }
 
@@ -573,6 +614,10 @@ struct PadSide {
     hud_ours: bool,
     menu_was_down: bool,
     menu_ours: bool,
+    repair_was_down: bool,
+    repair_ours: bool,
+    visor_was_down: bool,
+    visor_ours: bool,
 }
 
 impl PadSide {
@@ -587,6 +632,10 @@ impl PadSide {
             hud_ours: false,
             menu_was_down: false,
             menu_ours: false,
+            repair_was_down: false,
+            repair_ours: false,
+            visor_was_down: false,
+            visor_ours: false,
         }
     }
 }
@@ -598,6 +647,8 @@ struct StepOut {
     toggled: bool,
     hud_cycled: bool,
     menu_toggled: bool,
+    repair_triggered: bool,
+    visor_toggled: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -614,6 +665,8 @@ fn step(
     hands_off_mask: u32,
     hud_cycle_mask: u32,
     menu_btn_mask: u32,
+    repair_btn_mask: u32,
+    visor_btn_mask: u32,
     can_open_menu: bool,
 ) -> StepOut {
     let masks = [keys.0, keys.1];
@@ -623,6 +676,8 @@ fn step(
     let mut toggled = false;
     let mut hud_cycled = false;
     let mut menu_toggled = false;
+    let mut repair_triggered = false;
+    let mut visor_toggled = false;
 
     let hands_off = hands_off_mask != 0 && (buttons & hands_off_mask != 0);
     if hands_off {
@@ -665,6 +720,32 @@ fn step(
         out &= !hud_cycle_mask;
     }
 
+    // Hold hands_off (DOWN) in a vehicle + press repair_btn triggers vehicle repair (latched).
+    let repair_down = repair_btn_mask != 0 && (buttons & repair_btn_mask != 0);
+    if side.repair_ours {
+        side.repair_ours = repair_down;
+    } else if repair_down && !side.repair_was_down && hands_off && in_car && can_open_menu {
+        side.repair_ours = true;
+        repair_triggered = true;
+    }
+    side.repair_was_down = repair_down;
+    if side.repair_ours {
+        out &= !repair_btn_mask;
+    }
+
+    // Hold hands_off (DOWN) in a vehicle + press visor_btn flips the seat sunvisor (latched).
+    let visor_down = visor_btn_mask != 0 && (buttons & visor_btn_mask != 0);
+    if side.visor_ours {
+        side.visor_ours = visor_down;
+    } else if visor_down && !side.visor_was_down && hands_off && in_car && can_open_menu {
+        side.visor_ours = true;
+        visor_toggled = true;
+    }
+    side.visor_was_down = visor_down;
+    if side.visor_ours {
+        out &= !visor_btn_mask;
+    }
+
     if !shift_enabled || !active || hands_off {
         for i in 0..2 {
             side.keys[i] = if masks[i] != 0 && buttons & masks[i] != 0 {
@@ -683,6 +764,8 @@ fn step(
             toggled: false,
             hud_cycled,
             menu_toggled,
+            repair_triggered,
+            visor_toggled,
         };
     }
 
@@ -764,15 +847,20 @@ fn step(
         toggled,
         hud_cycled,
         menu_toggled,
+        repair_triggered,
+        visor_toggled,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn filter_pad(
     buttons: u32,
     left_trigger: f32,
     right_trigger: f32,
     left_x: f32,
     left_y: f32,
+    right_x: f32,
+    right_y: f32,
     now: Instant,
 ) -> PadOut {
     let menu = crate::shop::open() || !crate::drivecam::unpaused();
@@ -781,16 +869,25 @@ pub fn filter_pad(
     }
 
     // If our settings overlay is open, let it handle navigation buttons / mirror aim without
-    // leaking them to the game (MENU/Start still passes through; Right Stick stays free).
+    // leaking triggers or sticks to the game (Right Stick stays free only in Mirror Aim Mode).
     if crate::overlay_menu::is_open() {
+        f32_store(&TRIGGERS[0], 0.0);
+        f32_store(&TRIGGERS[1], 0.0);
         let (filtered_buttons, out_lx, out_ly) =
             crate::overlay_menu::filter_pad(buttons, left_x, left_y, now);
+        let (out_rx, out_ry) = if crate::overlay_menu::is_aiming_mirror() {
+            (right_x, right_y)
+        } else {
+            (0.0, 0.0)
+        };
         return PadOut {
             buttons: filtered_buttons,
-            left_trigger,
-            right_trigger,
+            left_trigger: 0.0,
+            right_trigger: 0.0,
             left_x: out_lx,
             left_y: out_ly,
+            right_x: out_rx,
+            right_y: out_ry,
         };
     }
 
@@ -804,12 +901,15 @@ pub fn filter_pad(
     let now_u64 = ms();
     let live_in_car = in_car_opt == Some(true) && !menu && (probe_fresh(now_u64) || is_driving);
     let in_car = in_car_opt.unwrap_or(is_driving);
+    let in_any_veh = in_any_vehicle();
     let clutch_bypass = AUTO_CLUTCH_WHEN_ARMED.load(Relaxed) && PED_ARMED.load(Relaxed);
 
     let keys = (KEY_UP.load(Relaxed), KEY_DOWN.load(Relaxed));
     let hands_off_mask = KEY_HANDS_OFF.load(Relaxed);
     let hud_cycle_mask = KEY_HUD_CYCLE.load(Relaxed);
     let menu_btn_mask = KEY_MENU_BTN.load(Relaxed);
+    let repair_btn_mask = KEY_REPAIR_BTN.load(Relaxed);
+    let visor_btn_mask = KEY_VISOR_BTN.load(Relaxed);
     let shift_enabled = pad_shifts_enabled();
 
     let mut side = PAD.lock().unwrap_or_else(PoisonError::into_inner);
@@ -818,7 +918,7 @@ pub fn filter_pad(
         buttons,
         now,
         (is_driving || live_in_car) && !menu,
-        in_car,
+        in_any_veh,
         MANUAL.load(Relaxed),
         shift_enabled,
         clutch_bypass,
@@ -826,6 +926,8 @@ pub fn filter_pad(
         hands_off_mask,
         hud_cycle_mask,
         menu_btn_mask,
+        repair_btn_mask,
+        visor_btn_mask,
         !menu,
     );
     drop(side);
@@ -836,33 +938,15 @@ pub fn filter_pad(
     if so.hud_cycled {
         crate::speedometer::cycle_layout();
     }
+    if so.repair_triggered {
+        crate::fov::queue_repair_vehicle();
+    }
+    if so.visor_toggled {
+        crate::mirrors::toggle_seat_visor();
+    }
 
     let mut out_buttons = so.buttons;
     let hands_off = hands_off_mask != 0 && (buttons & hands_off_mask != 0);
-
-    // Hold manual_hands_off + repair_button -> instant vehicle repair (swallows button).
-    let repair_btn_mask = KEY_REPAIR_BTN.load(Relaxed);
-    let repair_down =
-        !menu && in_car && hands_off && repair_btn_mask != 0 && (buttons & repair_btn_mask != 0);
-    let prev_repair = LAST_PAD_REPAIR.swap(repair_down, Relaxed);
-    if repair_down {
-        out_buttons &= !repair_btn_mask;
-        if !prev_repair {
-            crate::fov::queue_repair_vehicle();
-        }
-    }
-
-    // Hold manual_hands_off + visor_button -> flip current seat's sunvisor (swallows button).
-    let visor_btn_mask = KEY_VISOR_BTN.load(Relaxed);
-    let visor_down =
-        !menu && in_car && hands_off && visor_btn_mask != 0 && (buttons & visor_btn_mask != 0);
-    let prev_visor = LAST_PAD_VISOR.swap(visor_down, Relaxed);
-    if visor_down {
-        out_buttons &= !visor_btn_mask;
-        if !prev_visor {
-            crate::mirrors::toggle_seat_visor();
-        }
-    }
 
     if shift_enabled {
         let clutch_key = KEY_CLUTCH.load(Relaxed);
@@ -950,6 +1034,8 @@ pub fn filter_pad(
         right_trigger: out_rt,
         left_x,
         left_y,
+        right_x,
+        right_y,
     }
 }
 
@@ -989,14 +1075,13 @@ pub fn captures_key(vk: u8) -> bool {
     if menu {
         return false;
     }
-    let in_car = in_vehicle().unwrap_or_else(driving);
-    if !in_car {
-        return false;
-    }
-    if vk == KB_HUD_CYCLE.load(Relaxed) as u8 || vk == KB_REPAIR.load(Relaxed) as u8 {
+    let in_any_veh = in_any_vehicle();
+    if in_any_veh && (vk == KB_HUD_CYCLE.load(Relaxed) as u8 || vk == KB_REPAIR.load(Relaxed) as u8)
+    {
         return true;
     }
-    if !kb_shifts_enabled() {
+    let in_car = in_vehicle().unwrap_or_else(driving);
+    if !in_car || !kb_shifts_enabled() {
         return false;
     }
     if vk == KB_TOGGLE.load(Relaxed) as u8 {
@@ -1042,6 +1127,7 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
     let now_u64 = ms();
     let live_in_car = in_car_opt == Some(true) && !menu && (probe_fresh(now_u64) || is_driving);
     let in_car = in_car_opt.unwrap_or(is_driving) && !menu;
+    let in_any_veh = in_any_vehicle() && !menu;
     let active = (is_driving || live_in_car) && !menu;
     let manual = MANUAL.load(Relaxed);
 
@@ -1057,17 +1143,17 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
     kb.last_hud = hud_now;
     kb.last_repair = repair_now;
 
-    if repair_edge && in_car {
+    if repair_edge && in_any_veh {
         crate::fov::queue_repair_vehicle();
     }
-    if repair_now && in_car {
+    if repair_now && in_any_veh {
         push_strip(vk_repair);
     }
 
-    if hud_edge && in_car {
+    if hud_edge && in_any_veh {
         crate::speedometer::cycle_layout();
     }
-    if hud_now && in_car {
+    if hud_now && in_any_veh {
         push_strip(vk_hud);
     }
 
@@ -1367,12 +1453,8 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
     let mut saved: Option<Pinned> = None;
 
     if pointer_ok(gb) {
-        if let Some((saved_gb, state)) = DRIVE_SAVED
-            .lock()
-            .ok()
-            .and_then(|mut s| s.take_if(|s| s.0 == gb))
-        {
-            unsafe { wr(saved_gb, DRIVE_STATE, state) };
+        if let Some(state) = take_saved_drive_state(gb) {
+            unsafe { wr(gb, DRIVE_STATE, state) };
         }
         let throttle = xmm_f32(regs, 1);
         let idle = xmm_f32(regs, 2);
@@ -1459,9 +1541,11 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             && f32_load(&CREEP_TARGET_BITS) > 0.0
             && speed < f32_load(&CREEP_TARGET_BITS);
 
+        let overlay_open = crate::overlay_menu::is_open();
         let hold_player = is_current_player
             && in_veh != 0
             && (confirmed
+                || overlay_open
                 || (ENGINE_RUNNING.load(Relaxed)
                     && (raw_brake_only
                         || creep_active
@@ -1473,6 +1557,10 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
                 f.keep_alive(gb, now);
             }
             true
+        } else if overlay_open {
+            // Triggers are zeroed while our overlay is open; do not let idle NPC cars
+            // accumulate Finder score or steal the player gearbox lock.
+            false
         } else {
             FINDER
                 .lock()
@@ -1793,10 +1881,7 @@ unsafe extern "win64" fn after_update(_regs: *mut RegsEx) {
                 PLAYER.load(Relaxed) == gb || (is_parked && !PLAYER_CONFIRMED.load(Relaxed));
             if disengage && owner_ok {
                 let own: i32 = rd(gb, DRIVE_STATE);
-                if (0..=4).contains(&own) {
-                    if let Ok(mut slot) = DRIVE_SAVED.lock() {
-                        *slot = Some((gb, own));
-                    }
+                if save_drive_state(gb, own) {
                     wr(gb, DRIVE_STATE, DRIVE_NONE);
                 }
             }
@@ -1844,7 +1929,9 @@ impl ProbeState {
                 if self.brake_hold_active {
                     veh_controls::set_brake(base, self.brake_veh_handle, 0.0);
                 }
-                veh_controls::set_brake_lights(base, self.brake_veh_ptr, false);
+                if veh_controls::is_live_vehicle(base, self.brake_veh_ptr, self.brake_veh_handle) {
+                    veh_controls::set_brake_lights(base, self.brake_veh_ptr, false);
+                }
                 if self.handbrake_active {
                     veh_controls::set_handbrake(base, self.brake_veh_handle, false);
                 }
@@ -1879,6 +1966,24 @@ pub fn main_thread_tick(base: usize) {
         return;
     };
 
+    let speed = crate::read_mem::<f32>(base + SPEED_RVA)
+        .map(f32::abs)
+        .filter(|v| v.is_finite() && *v < 1000.0)
+        .unwrap_or(0.0);
+    f32_store(&ROAD_SPEED_BITS, speed);
+
+    let unpaused = crate::drivecam::unpaused();
+    let mut shop = crate::shop::open();
+    if shop && unpaused && speed > 2.5 && crate::drivecam::gameplay_view(base) {
+        crate::shop::clear_driving();
+        shop = false;
+    }
+    if !unpaused || shop {
+        crate::overlay_menu::close_if_open();
+        st.release_brake_hold(base);
+        return;
+    }
+
     let (game_ms, time_step) = crate::drivecam::game_time(base);
     let dt = match st.last_game_ms {
         Some(prev) if prev == game_ms => return, // already ran on this frame
@@ -1900,26 +2005,10 @@ pub fn main_thread_tick(base: usize) {
     };
 
     let now = ms();
-    let speed = crate::read_mem::<f32>(base + SPEED_RVA)
-        .map(f32::abs)
-        .filter(|v| v.is_finite() && *v < 1000.0)
-        .unwrap_or(0.0);
-    f32_store(&ROAD_SPEED_BITS, speed);
-
-    let unpaused = crate::drivecam::unpaused();
-    let mut shop = crate::shop::open();
-    if shop && unpaused && speed > 2.5 && crate::drivecam::gameplay_view(base) {
-        crate::shop::clear_driving();
-        shop = false;
-    }
-    if !unpaused || shop {
-        crate::overlay_menu::close_if_open();
-        st.release_brake_hold(base);
-        return;
-    }
     PROBE_SEEN_MS.store(now, Relaxed);
 
     let veh_opt = crate::drivecam::player_veh_info(base);
+    IN_ANY_VEH.store(i8::from(veh_opt.is_some()), Relaxed);
     if let Some(ref any_veh) = veh_opt {
         if let Some(mh) = unsafe { crate::drivecam::vehicle_model_hash(any_veh.ptr) } {
             unsafe { crate::mirrors::tick_vehicle(base, any_veh.ptr, mh) };
@@ -2219,5 +2308,132 @@ mod tests {
         assert_eq!(apply_engine_damage_floor(0.08, 0.05), 0.08);
         assert!(compute_reverse_slam_damage_hp(true, 1.0, 10.0) > 0.0);
         assert_eq!(compute_reverse_slam_damage_hp(true, 1.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn repair_and_visor_pad_combos_latch_and_ignore_reverse_order() {
+        let mut side = PadSide::new();
+        let t = Instant::now();
+        let call = |side: &mut PadSide, btns: u32, dt_ms: u64| {
+            step(
+                side,
+                btns,
+                t + Duration::from_millis(dt_ms),
+                true,
+                true,
+                true,
+                true,
+                false,
+                (pad::B, pad::X),
+                pad::DOWN,
+                pad::B,
+                pad::RB,
+                pad::Y,
+                pad::LB,
+                true,
+            )
+        };
+
+        // Reverse press order: hold Y first, then DOWN -> must NOT fire repair.
+        let r1 = call(&mut side, pad::Y, 0);
+        assert!(!r1.repair_triggered);
+        assert_ne!(r1.buttons & pad::Y, 0);
+        let r2 = call(&mut side, pad::Y | pad::DOWN, 20);
+        assert!(!r2.repair_triggered);
+        let _ = call(&mut side, 0, 40);
+
+        // Normal press order: hold DOWN, then press Y -> fires once and strips Y.
+        let _ = call(&mut side, pad::DOWN, 60);
+        let r3 = call(&mut side, pad::DOWN | pad::Y, 80);
+        assert!(r3.repair_triggered);
+        assert_eq!(r3.buttons & pad::Y, 0);
+
+        // Early release of DOWN while Y is still held -> Y stays swallowed (never leaks).
+        let r4 = call(&mut side, pad::Y, 100);
+        assert!(!r4.repair_triggered);
+        assert_eq!(r4.buttons & pad::Y, 0);
+
+        // Release Y -> latch clears.
+        let _ = call(&mut side, 0, 120);
+
+        // Same latch for visor combo (DOWN + LB).
+        let _ = call(&mut side, pad::DOWN, 140);
+        let v1 = call(&mut side, pad::DOWN | pad::LB, 160);
+        assert!(v1.visor_toggled);
+        assert_eq!(v1.buttons & pad::LB, 0);
+        let v2 = call(&mut side, pad::LB, 180);
+        assert!(!v2.visor_toggled);
+        assert_eq!(v2.buttons & pad::LB, 0);
+    }
+
+    #[test]
+    fn filter_pad_zeros_triggers_and_sticks_while_overlay_open() {
+        let _guard = crate::overlay_menu::TEST_OVERLAY_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        // Prime TRIGGERS[0] as if braking before opening menu.
+        f32_store(&TRIGGERS[0], 0.9);
+        f32_store(&TRIGGERS[1], 0.5);
+
+        crate::overlay_menu::toggle();
+        assert!(crate::overlay_menu::is_open());
+
+        let out = filter_pad(pad::A | pad::MENU, 0.8, 0.7, 0.6, -0.5, 0.4, -0.3, now);
+        assert_eq!(out.buttons, pad::MENU);
+        assert_eq!(out.left_trigger, 0.0);
+        assert_eq!(out.right_trigger, 0.0);
+        assert_eq!(out.left_x, 0.0);
+        assert_eq!(out.left_y, 0.0);
+        assert_eq!(out.right_x, 0.0);
+        assert_eq!(out.right_y, 0.0);
+        assert!(
+            !brake_held(),
+            "TRIGGERS[0] must be cleared while overlay open"
+        );
+
+        crate::overlay_menu::close_if_open();
+    }
+
+    #[test]
+    fn drive_saved_tracks_multiple_gearboxes_and_never_saves_drive_none() {
+        {
+            let mut list = DRIVE_SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+            list.clear();
+        }
+        // Two different gearboxes decoupled in the same frame (e.g. provisional Park + NPC).
+        assert!(save_drive_state(0x1000, 1));
+        assert!(save_drive_state(0x2000, 2));
+        // Re-saving DRIVE_NONE (3) must be rejected and must not clobber existing state.
+        assert!(!save_drive_state(0x1000, DRIVE_NONE));
+        assert!(!save_drive_state(0x3000, DRIVE_NONE));
+        // Re-saving another valid state for an already-saved gearbox keeps original state.
+        assert!(save_drive_state(0x1000, 4));
+
+        assert_eq!(take_saved_drive_state(0x1000), Some(1));
+        assert_eq!(take_saved_drive_state(0x1000), None);
+        assert_eq!(take_saved_drive_state(0x2000), Some(2));
+        assert_eq!(take_saved_drive_state(0x2000), None);
+    }
+
+    #[test]
+    fn boat_and_aircraft_allow_repair_and_hud_cycle_hotkeys() {
+        let prev_any = IN_ANY_VEH.swap(1, Relaxed);
+        let prev_land = IN_LAND_VEH.swap(0, Relaxed);
+        let prev_rep = KB_REPAIR.swap(b'R' as u32, Relaxed);
+        let prev_hud = KB_HUD_CYCLE.swap(b'0' as u32, Relaxed);
+
+        let now = Instant::now();
+        let stripped = filter_keyboard(b"R", false, now);
+        assert!(stripped.contains(&b'R'));
+        let stripped_hud = filter_keyboard(b"0", false, now + Duration::from_millis(20));
+        assert!(stripped_hud.contains(&b'0'));
+        // Reset keyboard edge latches.
+        let _ = filter_keyboard(&[], false, now + Duration::from_millis(40));
+
+        IN_ANY_VEH.store(prev_any, Relaxed);
+        IN_LAND_VEH.store(prev_land, Relaxed);
+        KB_REPAIR.store(prev_rep, Relaxed);
+        KB_HUD_CYCLE.store(prev_hud, Relaxed);
     }
 }

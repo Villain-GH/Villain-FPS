@@ -547,9 +547,9 @@ unsafe fn comp_with_size(
         return None;
     }
     unsafe {
-        let stride = ((base + store.stride) as *const u32).read_unaligned() as usize;
-        let map = ((base + store.map) as *const u64).read_unaligned();
-        let pools = ((base + store.pools) as *const u64).read_unaligned();
+        let stride = read::<u32>((base + store.stride) as u64)? as usize;
+        let map = read::<u64>((base + store.map) as u64)?;
+        let pools = read::<u64>((base + store.pools) as u64)?;
         if !(1..=512).contains(&stride) || comp_id >= stride || !ptr_ok_u16(map) || !ptr_ok(pools) {
             return None;
         }
@@ -982,6 +982,19 @@ pub mod veh_controls {
             let f: unsafe extern "win64" fn(*mut c_void, u8) =
                 std::mem::transmute(base + SET_HANDBRAKE_RVA);
             f(comp as *mut c_void, u8::from(on));
+        }
+    }
+
+    /// Verifies that `veh_ptr` still points to a live `CVehicle` (`entity_type == 2`),
+    /// matches `veh_handle` at `+0x9c`, and resolves its brake component in `VEH_COMPS`.
+    pub unsafe fn is_live_vehicle(base: usize, veh_ptr: u64, veh_handle: u32) -> bool {
+        if base == 0 || !ptr_ok(veh_ptr) || veh_handle == 0 {
+            return false;
+        }
+        unsafe {
+            read::<u8>(veh_ptr + 0x30) == Some(super::ENTITY_TYPE_VEHICLE)
+                && read::<u32>(veh_ptr + 0x9c) == Some(veh_handle)
+                && comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_BRAKE).is_some()
         }
     }
 

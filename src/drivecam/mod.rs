@@ -7,16 +7,17 @@ mod game;
 mod physics;
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use pengvin_mod::{Install, RegsEx};
 
-use self::config::ConfigWatcher;
+use self::config::{ConfigWatcher, persist_batch_to_disk};
 use self::physics::{DriveCamState, EyeOffsetState, Vec3, apply_offset};
 
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
@@ -183,14 +184,39 @@ pub fn config_snapshot() -> DriveCamConfig {
         .unwrap_or_default()
 }
 
+struct PendingSave {
+    path: Option<PathBuf>,
+    keys: BTreeMap<String, String>,
+    vehicle_eyes: BTreeMap<u32, Option<(f32, f32)>>,
+    last_edit: Option<Instant>,
+}
+
+impl PendingSave {
+    const fn new() -> Self {
+        Self {
+            path: None,
+            keys: BTreeMap::new(),
+            vehicle_eyes: BTreeMap::new(),
+            last_edit: None,
+        }
+    }
+}
+
+static PENDING_SAVE: Mutex<PendingSave> = Mutex::new(PendingSave::new());
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+
 pub fn update_config(mutator: impl FnOnce(&mut DriveCamConfig), persist_pairs: &[(&str, String)]) {
     if let Some(lock) = RUNTIME.get()
         && let Ok(mut rt) = lock.lock()
     {
         mutator(&mut rt.config.current);
-        if !persist_pairs.is_empty() {
-            rt.config.persist_keys(persist_pairs);
+    }
+    if !persist_pairs.is_empty() {
+        let mut pending = PENDING_SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+        for (k, v) in persist_pairs {
+            pending.keys.insert((*k).to_owned(), v.clone());
         }
+        pending.last_edit = Some(Instant::now());
     }
 }
 
@@ -214,10 +240,54 @@ pub fn vehicle_eye_override(model_hash: u32) -> Option<(f32, f32)> {
 }
 
 pub fn set_vehicle_eye_override(model_hash: u32, offset: Option<(f32, f32)>) {
+    if model_hash == 0 {
+        return;
+    }
     if let Some(lock) = RUNTIME.get()
         && let Ok(mut rt) = lock.lock()
     {
-        rt.config.persist_vehicle_eye(model_hash, offset);
+        match offset {
+            Some((fwd, up)) => {
+                rt.config
+                    .vehicle_eyes
+                    .insert(model_hash, (fwd.clamp(-0.25, 0.25), up.clamp(-0.25, 0.25)));
+            }
+            None => {
+                rt.config.vehicle_eyes.remove(&model_hash);
+            }
+        }
+    }
+    let mut pending = PENDING_SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+    pending.vehicle_eyes.insert(model_hash, offset);
+    pending.last_edit = Some(Instant::now());
+}
+
+/// Flushes debounced `fp-drivecam.ini` edits to disk outside `RUNTIME.lock()` so dragging seat
+/// sliders never blocks `after_fp_anchor_update` or flickers eye offsets.
+pub fn flush_pending_save(force: bool) {
+    let batch = {
+        let mut pending = PENDING_SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+        let has_work = !pending.keys.is_empty() || !pending.vehicle_eyes.is_empty();
+        let due = force
+            || pending
+                .last_edit
+                .is_some_and(|t| t.elapsed() >= SAVE_DEBOUNCE);
+        if has_work && due {
+            let path = pending.path.clone();
+            let keys = std::mem::take(&mut pending.keys);
+            let eyes = std::mem::take(&mut pending.vehicle_eyes);
+            pending.last_edit = None;
+            path.map(|p| (p, keys, eyes))
+        } else {
+            None
+        }
+    };
+    if let Some((path, keys, eyes)) = batch
+        && let Some(mtime) = persist_batch_to_disk(&path, &keys, &eyes)
+        && let Some(lock) = RUNTIME.get()
+        && let Ok(mut rt) = lock.lock()
+    {
+        rt.config.set_mtime(mtime);
     }
 }
 
@@ -591,7 +661,12 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
 }
 
 pub fn install(base: usize, inst: &mut Install, dir: PathBuf) -> bool {
-    let watcher = ConfigWatcher::new(dir.join("fp-drivecam.ini"));
+    let ini_path = dir.join("fp-drivecam.ini");
+    {
+        let mut pending = PENDING_SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.path = Some(ini_path.clone());
+    }
+    let watcher = ConfigWatcher::new(ini_path);
     let _ = RUNTIME.set(Mutex::new(Runtime {
         config: watcher,
         physics: DriveCamState::default(),

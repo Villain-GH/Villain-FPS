@@ -1008,6 +1008,65 @@ fn upsert_or_remove_ini_key(text: &str, key: &str, value: Option<&str>) -> Strin
     out
 }
 
+/// Atomically applies a coalesced batch of key and `veh_eye_*` edits to `fp-drivecam.ini`
+/// without holding the drivecam `RUNTIME` lock. Returns the updated file mtime on success.
+pub fn persist_batch_to_disk(
+    path: &Path,
+    keys: &BTreeMap<String, String>,
+    vehicle_eyes: &BTreeMap<u32, Option<(f32, f32)>>,
+) -> Option<SystemTime> {
+    if keys.is_empty() && vehicle_eyes.is_empty() {
+        return None;
+    }
+    let Ok(mut text) = fs::read_to_string(path) else {
+        return None;
+    };
+    let mut changed = false;
+    for (k, v) in keys {
+        let updated = set_ini_value(&text, k, v)
+            .unwrap_or_else(|| upsert_or_remove_ini_key(&text, k, Some(v)));
+        if updated != text {
+            text = updated;
+            changed = true;
+        }
+    }
+    for (&model_hash, &offset) in vehicle_eyes {
+        if model_hash == 0 {
+            continue;
+        }
+        let key = format!("veh_eye_{model_hash:08x}");
+        let val = offset.map(|(fwd, up)| {
+            format!(
+                "{:.3}, {:.3}",
+                up.clamp(-0.25, 0.25),
+                fwd.clamp(-0.25, 0.25)
+            )
+        });
+        let updated = upsert_or_remove_ini_key(&text, &key, val.as_deref());
+        if updated != text {
+            text = updated;
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let tmp = path.with_file_name(format!(".fp-drivecam.{}.tmp", std::process::id()));
+    let wrote = fs::write(&tmp, &text)
+        .and_then(|()| {
+            fs::rename(&tmp, path).or_else(|_| {
+                let _ = fs::remove_file(&tmp);
+                fs::write(path, &text)
+            })
+        })
+        .is_ok();
+    if !wrote {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 pub struct ConfigWatcher {
     path: PathBuf,
     mtime: Option<SystemTime>,
@@ -1039,6 +1098,10 @@ impl ConfigWatcher {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn set_mtime(&mut self, mtime: SystemTime) {
+        self.mtime = Some(mtime);
     }
 
     /// Records the in-game camera-cycle choice in the INI so it survives a restart.

@@ -12,6 +12,9 @@ use std::time::Duration;
 const COPIES: [usize; 7] = [
     0x919_9b00, 0x919_9c00, 0x91a_b950, 0x91a_ba50, 0xa02_cfb4, 0xa94_d8e4, 0xa94_d994,
 ];
+// Build 1.0.2.1 fingerprint (manual_gearbox::UPDATE prologue).
+const GAME_CHECK_RVA: usize = 0x0519_9c60;
+const GAME_CHECK_BYTES: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
 const NEAR: f32 = 0.19;
 const SPEAKER: std::ops::Range<f32> = 0.3..0.5;
 const FAR: f32 = 20.0;
@@ -32,6 +35,10 @@ pub fn start(base: usize) -> Result<(), String> {
     if base == 0 {
         return Err("null base".into());
     }
+    if crate::read_mem::<[u8; 8]>(base + GAME_CHECK_RVA) != Some(GAME_CHECK_BYTES) {
+        crate::log("phone_focus: 1.0.2.1 prologue mismatch (disabled)");
+        return Err("prologue mismatch".into());
+    }
     if STARTED.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
@@ -42,8 +49,7 @@ pub fn start(base: usize) -> Result<(), String> {
                 if let Some(cur) = crate::read_mem::<f32>(at)
                     && let Some(far) = made(cur)
                 {
-                    // SAFETY: writable float in the title image's data section (verified readable via Host::read).
-                    unsafe { (at as *mut f32).write_volatile(far) };
+                    crate::write_mem(at, far);
                 }
             }
         }

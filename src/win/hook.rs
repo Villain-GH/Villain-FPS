@@ -328,6 +328,50 @@ fn build_trampoline(
     (code, after_patch)
 }
 
+/// Atomically writes an x86-64 5-byte `opcode + rel32` instruction (plus any trailing `0x90` NOPs
+/// up to `patch_len`) using a single 8-byte `lock xchg` for the leading 8 bytes so no concurrent
+/// thread can execute a torn instruction.
+pub(crate) unsafe fn patch_rel32_atomic(
+    address: usize,
+    opcode: u8,
+    rel32: i32,
+    patch_len: usize,
+) -> bool {
+    let protect_len = patch_len.max(8);
+    let Some(old_prot) = (unsafe { make_rwx(address, protect_len) }) else {
+        return false;
+    };
+    unsafe {
+        let mut lead = std::ptr::read_unaligned(address as *const [u8; 8]);
+        lead[0] = opcode;
+        lead[1..5].copy_from_slice(&rel32.to_le_bytes());
+        for b in &mut lead[5..patch_len.min(8)] {
+            *b = 0x90;
+        }
+        let word = u64::from_le_bytes(lead);
+        #[cfg(target_arch = "x86_64")]
+        {
+            core::arch::asm!(
+                "lock xchg qword ptr [{addr}], {val}",
+                addr = in(reg) address,
+                val = inout(reg) word => _,
+                options(nostack, preserves_flags),
+            );
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            std::ptr::write_unaligned(address as *mut u64, word);
+        }
+        if patch_len > 8 {
+            let tail = std::slice::from_raw_parts_mut((address + 8) as *mut u8, patch_len - 8);
+            tail.fill(0x90);
+        }
+        restore_protect(address, protect_len, old_prot);
+        flush_icache(address, protect_len);
+    }
+    true
+}
+
 /// `pengvin_mod::StageEx` implementation for native Win64 DLL injection.
 pub unsafe extern "C" fn stage_ex(
     _ctx: *mut c_void,
@@ -397,18 +441,9 @@ pub unsafe extern "C" fn stage_ex(
         if !seal_near_rx(tramp_ptr, code.len()) {
             return false;
         }
-
-        let Some(old_prot) = make_rwx(address, patch_len) else {
+        if !patch_rel32_atomic(address, opcode, rel32, patch_len) {
             return false;
-        };
-        let dst = std::slice::from_raw_parts_mut(address as *mut u8, patch_len);
-        dst[0] = opcode;
-        dst[1..5].copy_from_slice(&rel32.to_le_bytes());
-        for b in &mut dst[5..] {
-            *b = 0x90; // NOP
         }
-        restore_protect(address, patch_len, old_prot);
-        flush_icache(address, patch_len);
     }
 
     true

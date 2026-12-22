@@ -362,6 +362,7 @@ pub(crate) unsafe fn patch_vtable_slot_chain(
     #[cfg(unix)]
     {
         let page = slot_addr & !0xfff;
+        let orig_prot = page_prot(page);
         let ok = unsafe {
             sys::mprotect(
                 page as *mut core::ffi::c_void,
@@ -377,7 +378,7 @@ pub(crate) unsafe fn patch_vtable_slot_chain(
             return false;
         }
         unsafe { std::ptr::write_volatile(slot_addr as *mut usize, new_fn) };
-        let _ = unsafe { sys::mprotect(page as *mut core::ffi::c_void, 0x1000, sys::PROT_READ) };
+        let _ = unsafe { sys::mprotect(page as *mut core::ffi::c_void, 0x1000, orig_prot) };
     }
     #[cfg(windows)]
     {
@@ -528,6 +529,42 @@ pub fn install(base: usize) -> usize {
     done
 }
 
+/// Parses `/proc/self/maps` to recover the existing page protection bits for `addr`.
+#[cfg(unix)]
+fn parse_proc_maps_prot(maps: &str, addr: usize) -> Option<core::ffi::c_int> {
+    for line in maps.lines() {
+        let mut parts = line.split_whitespace();
+        let range = parts.next()?;
+        let perms = parts.next()?;
+        let (start_s, end_s) = range.split_once('-')?;
+        let start = usize::from_str_radix(start_s, 16).ok()?;
+        let end = usize::from_str_radix(end_s, 16).ok()?;
+        if addr >= start && addr < end {
+            let b = perms.as_bytes();
+            let mut prot = 0;
+            if b.first() == Some(&b'r') {
+                prot |= sys::PROT_READ;
+            }
+            if b.get(1) == Some(&b'w') {
+                prot |= sys::PROT_WRITE;
+            }
+            if b.get(2) == Some(&b'x') {
+                prot |= sys::PROT_EXEC;
+            }
+            return Some(prot);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn page_prot(page: usize) -> core::ffi::c_int {
+    std::fs::read_to_string("/proc/self/maps")
+        .ok()
+        .and_then(|maps| parse_proc_maps_prot(&maps, page))
+        .unwrap_or(sys::PROT_READ)
+}
+
 /// The two libc calls this module needs, declared here instead of pulling in the `libc` crate.
 #[cfg(unix)]
 mod sys {
@@ -535,8 +572,40 @@ mod sys {
 
     pub const PROT_READ: c_int = 1;
     pub const PROT_WRITE: c_int = 2;
+    pub const PROT_EXEC: c_int = 4;
 
     unsafe extern "C" {
         pub fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_proc_maps_restores_exact_page_permissions() {
+        let maps = "\
+00400000-00410000 r--p 00000000 08:01 123 /app\n\
+00410000-00420000 r-xp 00010000 08:01 123 /app\n\
+00420000-00430000 rw-p 00020000 08:01 123 /app\n\
+7f0000000000-7f0000004000 rwxp 00000000 00:00 0 [anon]\n";
+        assert_eq!(
+            parse_proc_maps_prot(maps, 0x0040_1000),
+            Some(sys::PROT_READ)
+        );
+        assert_eq!(
+            parse_proc_maps_prot(maps, 0x0041_2000),
+            Some(sys::PROT_READ | sys::PROT_EXEC)
+        );
+        assert_eq!(
+            parse_proc_maps_prot(maps, 0x0042_0000),
+            Some(sys::PROT_READ | sys::PROT_WRITE)
+        );
+        assert_eq!(
+            parse_proc_maps_prot(maps, 0x7f00_0000_1000),
+            Some(sys::PROT_READ | sys::PROT_WRITE | sys::PROT_EXEC)
+        );
+        assert_eq!(parse_proc_maps_prot(maps, 0x0050_0000), None);
     }
 }
