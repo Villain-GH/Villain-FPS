@@ -412,7 +412,7 @@ impl Default for Config {
 impl Config {
     pub fn default_ini() -> &'static str {
         concat!(
-            "# Villain-FPV v1.4.1 configuration (edits reload live every second, or press F6 / D-Pad Down+RB in-game)\n",
+            "# Villain-FPV v1.4.2 configuration (edits reload live every second, or press F6 / D-Pad Down+RB in-game)\n",
             "# Bundle: Speedometer (dial / forza / nfs / man6 / gear + live overlay & color selector),\n",
             "#         Gated Manual Shifting (ported from 0xAuro/NativeTransmission v0.2.1),\n",
             "#         fp-drivecam v0.5.3 (Stygia) + per-vehicle seat offsets, exposure ramp, and 4-camera FOV.\n",
@@ -988,7 +988,7 @@ impl Config {
             if out_lines.last().is_some_and(|l| !l.trim().is_empty()) {
                 out_lines.push(String::new());
             }
-            out_lines.push("# --- Added by Villain-FPV v1.4.1 ---".to_owned());
+            out_lines.push("# --- Added by Villain-FPV v1.4.2 ---".to_owned());
             out_lines.extend(missing);
         }
 
