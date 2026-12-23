@@ -1882,7 +1882,7 @@ fn record_vtable_hit(table: &'static Table, vt: usize) {
     }
 }
 
-unsafe fn module_from_addr(addr: usize) -> usize {
+pub(super) unsafe fn module_from_addr(addr: usize) -> usize {
     if addr == 0 {
         return 0;
     }

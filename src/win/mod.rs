@@ -143,7 +143,7 @@ mod runtime {
     }
 
     unsafe fn is_game_image(base: usize) -> bool {
-        let mut hdr = [0u8; 0x200];
+        let mut hdr = [0u8; 0x400];
         if !unsafe { host_read(base, hdr.as_mut_ptr(), hdr.len()) } {
             return false;
         }
@@ -151,7 +151,11 @@ mod runtime {
             return false;
         }
         let pe = u32::from_le_bytes([hdr[0x3c], hdr[0x3d], hdr[0x3e], hdr[0x3f]]) as usize;
-        if pe + 4 > hdr.len() || &hdr[pe..pe + 4] != b"PE\0\0" {
+        // SizeOfImage is at NT headers + 0x50.
+        if pe + 0x54 > hdr.len() || &hdr[pe..pe + 4] != b"PE\0\0" {
+            return false;
+        }
+        if hdr[pe + 0x50..pe + 0x54] != crate::drivecam::EXPECTED_SIZE_OF_IMAGE.to_le_bytes() {
             return false;
         }
         let mut sig = [0u8; 8];
@@ -161,7 +165,9 @@ mod runtime {
         sig == GAME_CHECK_BYTES
     }
 
-    unsafe fn find_game() -> Option<usize> {
+    /// Finds the title image. With `loaded_only`, a match must be a module the Windows loader
+    /// knows by that base: another mod's copy of the image can match by content and be freed later.
+    unsafe fn find_game(loaded_only: bool) -> Option<usize> {
         let mut addr = 0x10000usize;
         let mut info: ffi::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         let info_len = size_of::<ffi::MEMORY_BASIC_INFORMATION>();
@@ -175,6 +181,7 @@ mod runtime {
                 && (info.protect & (ffi::PAGE_NOACCESS | ffi::PAGE_GUARD)) == 0
                 && size >= 0x1000
                 && unsafe { is_game_image(base) }
+                && (!loaded_only || unsafe { d3d12_overlay::module_from_addr(base) } == base)
             {
                 return Some(base);
             }
@@ -316,8 +323,9 @@ mod runtime {
 
         // Wait up to 60s for LARP/VODKA to map game_scarlett_master.exe 1.0.2.1.
         let mut game_base = 0usize;
-        for _ in 0..600 {
-            if let Some(b) = unsafe { find_game() } {
+        for attempt in 0..600 {
+            // A host that maps the title without the loader is accepted after 10s.
+            if let Some(b) = unsafe { find_game(attempt < 100) } {
                 game_base = b;
                 break;
             }
@@ -329,7 +337,10 @@ mod runtime {
             );
             return;
         }
-        crate::log(&format!("villain-fpv: game found at {game_base:#x}"));
+        let loaded = unsafe { d3d12_overlay::module_from_addr(game_base) } == game_base;
+        crate::log(&format!(
+            "villain-fpv: game found at {game_base:#x} (loader module={loaded})"
+        ));
         d3d12_overlay::set_game_base(game_base);
 
         let mut install = unsafe { Install::with_ex(null_mut(), stage_noop, hook::stage_ex) };

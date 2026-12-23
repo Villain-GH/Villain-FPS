@@ -10,7 +10,7 @@ fn main() {
     }
 
     let ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.0.0".into());
-    let mut parts = ver.split('.').map(|s| s.parse::<u16>().unwrap_or(0));
+    let mut parts = ver.split(['.', '-']).map(|s| s.parse::<u16>().unwrap_or(0));
     let major = parts.next().unwrap_or(1);
     let minor = parts.next().unwrap_or(0);
     let patch = parts.next().unwrap_or(0);

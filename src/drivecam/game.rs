@@ -10,7 +10,7 @@ unsafe fn read<T: Copy>(at: u64) -> Option<T> {
 }
 
 // Build 1.0.2.1 RVAs and struct offsets
-const EXPECTED_SIZE_OF_IMAGE: u32 = 0x0b06_d000;
+pub(crate) const EXPECTED_SIZE_OF_IMAGE: u32 = 0x0b06_d000;
 pub const CAM_FINALIZE_CALL_SITE: usize = 0x0420_c5a1;
 pub const CAM_FINALIZE_CALL_TARGET: usize = 0x00fb_cf70;
 pub const CAM_FINALIZE_CALL_BYTES: [u8; 5] = [0xe8, 0xca, 0x09, 0xdb, 0xfc];
@@ -405,7 +405,7 @@ unsafe fn player_vehicle_raw(
     include_aircraft: bool,
 ) -> Option<(u64, u32, u32, VehicleClass)> {
     unsafe {
-        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        let player = global::<u64>(base, LOCAL_PLAYER)?;
         if !ptr_ok(player) || read::<u8>(player + 0x30)? != ENTITY_TYPE_PED {
             return None;
         }
@@ -426,32 +426,33 @@ unsafe fn player_vehicle_raw(
     }
 }
 
+/// Reads a title global through the host's checked read. The overlay calls these from the present
+/// thread, where an unreadable page has to mean "no data" and not an access violation.
+fn global<T: Copy>(base: usize, rva: usize) -> Option<T> {
+    crate::read_mem::<T>(base.checked_add(rva)?)
+}
+
 unsafe fn in_play(base: usize) -> bool {
-    unsafe {
-        *((base + UI_FRONTEND_ACTIVE) as *const u8) == 0
-            && *((base + USER_PAUSE) as *const u8) == 0
-            && *((base + MENU_PAUSE) as *const u8) == 0
-            && *((base + SYS_PAUSE) as *const u8) == 0
-            && ((base + LOCAL_PLAYER) as *const u64).read_unaligned() != 0
-    }
+    [UI_FRONTEND_ACTIVE, USER_PAUSE, MENU_PAUSE, SYS_PAUSE]
+        .into_iter()
+        .all(|flag| global::<u8>(base, flag) == Some(0))
+        && global::<u64>(base, LOCAL_PLAYER).is_some_and(|player| player != 0)
 }
 
 unsafe fn gameplay_dominant(base: usize) -> bool {
-    unsafe {
-        let dom = ((base + CAM_DOMINANT_DIRECTOR) as *const u64).read_unaligned();
-        let gp = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
-        ptr_ok(gp) && dom == gp
-    }
+    let dom = global::<u64>(base, CAM_DOMINANT_DIRECTOR);
+    let gp = global::<u64>(base, CAM_GAMEPLAY_DIRECTOR);
+    gp.is_some_and(ptr_ok) && dom == gp
 }
 
 /// Returns the gameplay director's composite render weight in `0..=1` from the finalized director stack.
 unsafe fn gameplay_director_weight(base: usize) -> f32 {
     unsafe {
-        let gp = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
+        let gp = global::<u64>(base, CAM_GAMEPLAY_DIRECTOR).unwrap_or(0);
         if !ptr_ok(gp) {
             return 0.0;
         }
-        let count = ((base + CAM_DIRECTOR_STACK_COUNT) as *const u32).read_unaligned();
+        let count = global::<u32>(base, CAM_DIRECTOR_STACK_COUNT).unwrap_or(0);
         if count > 8 {
             return if gameplay_dominant(base) { 1.0 } else { 0.0 };
         }
@@ -499,7 +500,7 @@ pub unsafe fn look_input(base: usize, cam: *const u8) -> Option<LookInput> {
 
 pub unsafe fn phone_active(base: usize) -> bool {
     unsafe {
-        let mgr = ((base + UI_HUD_MGR) as *const u64).read_unaligned();
+        let mgr = global::<u64>(base, UI_HUD_MGR).unwrap_or(0);
         ptr_ok(mgr) && hud_phone_visible(mgr).unwrap_or(false)
     }
 }
@@ -807,7 +808,7 @@ pub struct PlayerVehInfo {
 /// including when the engine is off). Returns `None` when on foot or no local player exists.
 pub unsafe fn player_veh_info(base: usize) -> Option<PlayerVehInfo> {
     unsafe {
-        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        let player = global::<u64>(base, LOCAL_PLAYER)?;
         if !ptr_ok(player) || read::<u8>(player + 0x30)? != ENTITY_TYPE_PED {
             return None;
         }
@@ -1242,6 +1243,17 @@ pub mod veh_controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_title_image_reads_as_not_in_play() {
+        // Nothing is mapped here; a raw read of any title global would fault.
+        let base = 0x10000;
+        unsafe {
+            assert_eq!(gameplay_view(base), (false, false, 0.0));
+            assert!(player_veh_info(base).is_none());
+            assert!(!phone_active(base));
+        }
+    }
 
     #[test]
     fn packed_pos_offset_wraps_and_conserves_world_position() {

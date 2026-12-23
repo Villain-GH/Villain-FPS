@@ -175,6 +175,8 @@ pub fn unpaused() -> bool {
 }
 
 pub use self::config::{DriveCamConfig, EyeOffset};
+#[cfg(windows)]
+pub(crate) use self::game::EXPECTED_SIZE_OF_IMAGE;
 pub use self::game::{PlayerVehInfo, VehicleClass, veh_controls, vehicle_model_hash};
 
 pub fn config_snapshot() -> DriveCamConfig {
