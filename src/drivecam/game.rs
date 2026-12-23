@@ -102,6 +102,9 @@ const TRANS_THROTTLE_OFF: u64 = 0x70;
 const TRANS_GEAR_OFF: u64 = 0xd4;
 const TRANS_NEXT_GEAR_OFF: u64 = 0xdc;
 const TRANS_FIRST_GEAR_OFF: u64 = 0xf8;
+/// Gearbox object inside the transmission component. The gearbox update hook sees the engaged,
+/// wanted and first gear at +0xc4/+0xcc/+0xe8, exactly 0x10 below the component offsets above.
+const TRANS_GEARBOX_OFF: u64 = 0x10;
 const PED_COMP_EQUIPPED: usize = 0x19;
 const PED_COMP_VEH_ALT: usize = 0x46;
 const PED_COMP_VEHICLE: usize = 0x47;
@@ -796,6 +799,8 @@ pub struct PlayerVehInfo {
     pub is_land_geared: bool,
     pub armed: bool,
     pub engine_running: bool,
+    /// Address the gearbox update should receive for this vehicle, `0` when it has none.
+    pub gearbox: u64,
 }
 
 /// Reads the player's current vehicle directly from ECS memory (works in both 1st and 3rd person,
@@ -823,12 +828,15 @@ pub unsafe fn player_veh_info(base: usize) -> Option<PlayerVehInfo> {
         let engine_running = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_POWERTRAIN)
             .and_then(|(power, _)| read::<u8>(power + POWER_FLAGS_OFF))
             .is_none_or(|flags| flags & POWER_ENGINE_RUNNING_BIT != 0);
+        let gearbox = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_TRANSMISSION)
+            .map_or(0, |(trans, _)| trans + TRANS_GEARBOX_OFF);
         Some(PlayerVehInfo {
             ptr: veh,
             handle: veh_handle,
             is_land_geared,
             armed,
             engine_running,
+            gearbox,
         })
     }
 }

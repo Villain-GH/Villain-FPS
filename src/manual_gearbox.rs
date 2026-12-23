@@ -172,6 +172,10 @@ static THROTTLE_CUT_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
 static PLAYER: AtomicU64 = AtomicU64::new(0);
 static PLAYER_SEEN: AtomicU64 = AtomicU64::new(0);
+/// Gearbox of the player's vehicle as read from its transmission component (`0` = none).
+static ECS_GEARBOX: AtomicU64 = AtomicU64::new(0);
+/// Last `ECS_GEARBOX` the gearbox update was really called with. Only then is it trusted.
+static ECS_GEARBOX_SEEN: AtomicU64 = AtomicU64::new(0);
 static PLAYER_CONFIRMED: AtomicBool = AtomicBool::new(false);
 static CONFIRM_HITS: AtomicU32 = AtomicU32::new(0);
 static PLAYER_RESET_SEQ: AtomicU32 = AtomicU32::new(0);
@@ -1213,6 +1217,25 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
 
 // ---- Player vehicle gearbox finder -------------------------------------------
 
+/// Whether `gb` is the player's gearbox according to the vehicle's transmission component, or
+/// `None` while the component address has not been seen in the gearbox update. `Finder` compares
+/// throttles with the pad trigger, which stays at zero on keyboard and then matches idle NPC cars.
+fn ecs_player(gb: u64, ecs: u64, seen: u64) -> Option<bool> {
+    if ecs == 0 {
+        None
+    } else if gb == ecs {
+        Some(true)
+    } else {
+        (seen == ecs).then_some(false)
+    }
+}
+
+/// No gas from pad or keyboard. The pad trigger alone reads zero on keyboard, so the game's own
+/// throttle must be low too (the reverse-light and clutch-coast trigger floors stay below 0.15).
+fn off_gas(rt: f32, throttle: f32) -> bool {
+    rt < 0.05 && throttle < 0.15
+}
+
 struct Finder {
     candidates: Vec<(u64, u32, u64)>,
     player: u64,
@@ -1552,7 +1575,16 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
                         || (manual_active && IN_REVERSE.load(Relaxed)))));
 
         let cut = b.engaged != b.wanted || (redline > 0.0 && revs_now >= 0.95 * redline);
-        let player = if hold_player {
+        let ecs = ECS_GEARBOX.load(Relaxed);
+        let by_ecs = ecs_player(gb, ecs, ECS_GEARBOX_SEEN.load(Relaxed));
+        if by_ecs == Some(true) && ECS_GEARBOX_SEEN.swap(gb, Relaxed) != gb {
+            crate::log(&format!(
+                "transmission: player gearbox from vehicle component ({gb:#x})"
+            ));
+        }
+        let player = if let Some(mine) = by_ecs {
+            mine
+        } else if hold_player {
             if let Ok(mut f) = FINDER.try_lock() {
                 f.keep_alive(gb, now);
             }
@@ -1582,7 +1614,9 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
                 PLAYER_CONFIRMED.store(false, Relaxed);
                 CONFIRM_HITS.store(0, Relaxed);
             }
-            if in_veh == 1 && !PLAYER_CONFIRMED.load(Relaxed) && rt > 0.1 {
+            if by_ecs == Some(true) {
+                PLAYER_CONFIRMED.store(true, Relaxed);
+            } else if in_veh == 1 && !PLAYER_CONFIRMED.load(Relaxed) && rt > 0.1 {
                 if throttle > 0.1 && (throttle - rt).abs() < 0.15 {
                     let add = if rt < 0.95 { 3 } else { 1 };
                     if CONFIRM_HITS.fetch_add(add, Relaxed) + add >= 6 {
@@ -1788,7 +1822,7 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             // Zero engine throttle during brake-only, upshift throttle cut, clutch-coast nudge,
             // or idle in reverse when not creeping.
             let shift_cut = now < THROTTLE_CUT_UNTIL_MS.load(Relaxed);
-            let clutch_coast_nudge = CLUTCH.load(Relaxed) && rt < 0.05;
+            let clutch_coast_nudge = CLUTCH.load(Relaxed) && off_gas(rt, throttle);
             let rev_creep_now = in_rev
                 && IDLE_CREEP.load(Relaxed)
                 && !STALLED.load(Relaxed)
@@ -1798,7 +1832,7 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             if raw_brake_only
                 || shift_cut
                 || clutch_coast_nudge
-                || (in_rev && rt < 0.05 && !rev_creep_now)
+                || (in_rev && off_gas(rt, throttle) && !rev_creep_now)
             {
                 set_xmm_f32(regs, 1, 0.0);
             }
@@ -2018,6 +2052,7 @@ pub fn main_thread_tick(base: usize) {
     }
     let land_veh = veh_opt.filter(|v| v.is_land_geared);
     let in_land = land_veh.is_some();
+    ECS_GEARBOX.store(land_veh.map_or(0, |v| v.gearbox), Relaxed);
     IN_LAND_VEH.store(i8::from(in_land), Relaxed);
 
     if st.last_in_land && !in_land {
@@ -2393,6 +2428,35 @@ mod tests {
         );
 
         crate::overlay_menu::close_if_open();
+    }
+
+    #[test]
+    fn keyboard_driver_keeps_own_gearbox_among_idle_npcs() {
+        const MINE: u64 = 0x1000;
+        const NPC: u64 = 0x2000;
+        // Pad trigger at zero while the player floors it on keyboard: matching picks the NPC.
+        let mut finder = Finder {
+            candidates: Vec::new(),
+            player: 0,
+        };
+        for now in 0..100 {
+            finder.see(MINE, 1.0, 0.0, false, now);
+            finder.see(NPC, 0.0, 0.0, false, now);
+        }
+        assert_eq!(finder.player, NPC);
+        // The transmission component decides once the update has been seen with its address.
+        assert_eq!(ecs_player(NPC, MINE, 0), None);
+        assert_eq!(ecs_player(MINE, MINE, 0), Some(true));
+        assert_eq!(ecs_player(NPC, MINE, MINE), Some(false));
+        assert_eq!(ecs_player(MINE, 0, MINE), None);
+    }
+
+    #[test]
+    fn keyboard_gas_is_not_treated_as_off_gas() {
+        assert!(!off_gas(0.0, 1.0));
+        assert!(!off_gas(1.0, 0.0));
+        assert!(off_gas(0.0, REVERSE_LIGHT_LT));
+        assert!(off_gas(0.0, CLUTCH_COAST_RT));
     }
 
     #[test]
