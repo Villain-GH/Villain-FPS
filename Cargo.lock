@@ -8,7 +8,7 @@ version = "0.2.3"
 
 [[package]]
 name = "villain-fpv"
-version = "1.4.4-beta.2"
+version = "1.4.4-beta.3"
 dependencies = [
  "pengvin-mod",
 ]
