@@ -191,7 +191,7 @@ unsafe extern "system" fn hk_get_mouse_state(
     let st = unsafe { &mut *out };
     let raw = (st.position_x, st.position_y, st.wheel_x, st.wheel_y);
     let open = crate::overlay_menu::is_open();
-    let aiming = crate::overlay_menu::is_aiming_mirror();
+    let aiming = crate::overlay_menu::is_aiming();
 
     if let Ok(mut ms) = MOUSE_STATE.lock() {
         let (dx, dy, dwx, dwy) = match ms.last_raw {

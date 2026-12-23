@@ -66,8 +66,12 @@
   - **COLORS:** visual swatch picker (20 vivid presets + expandable fine R/G/B sliders) for all 7 speedometer zones (`low`, `mid`, `redline`, `needle`, `gear`, `nos`, `fuel`).
   - **SHIFTING:** manual/auto toggle, input mode, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, engine wear & scale, and opt-in engine stall.
   - **CAM / FOV:** first person, phone focus fix, **Distant LOD Fix (High FOV)** (keeps far-off textures & LODs sharp at 90°+), **Vehicle Entry Forward Fix** (stops 1P looking behind you when entering a vehicle), 1P Base Exposure & Speed Exposure Value (EV), DriveCam toggles, and all 4 camera FOVs.
-  - **VEHICLE:** one-click **Repair Current Vehicle** + press-to-bind **Repair Hotkey** (`repair_key` / `repair_button`), live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`), per-vehicle saved camera height/forward offsets, and per-class seat offsets (`car`, `bike`, `quad`, `boat`, `aircraft`).
+  - **VEHICLE:** one-click **Repair Current Vehicle** + press-to-bind **Repair Hotkey** (`repair_key` / `repair_button`), live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`), **Adjust Camera Live** plus per-vehicle saved camera up/down, left/right and forward/back offsets, and per-class seat offsets (`car`, `bike`, `quad`, `boat`, `aircraft`).
   - **MIRRORS:** live power-mirror aiming for Left, Right, and Rearview mirrors (saved per vehicle in `mirrors.ini`) plus animated Driver & Passenger flip-down sunvisors with press-to-bind **Sunvisor Hotkey** (`visor_key` / `visor_button`, off by default).
+
+### Live First-Person Camera Position (Per Vehicle)
+- **Move your seat while you look:** pick **Adjust Camera Live** in the `VEHICLE` tab. The menu collapses to a small bar, then **Left Stick** or **WASD / Arrows** moves the camera left/right and up/down, and `LB`/`RB` or `Q`/`E` moves it back/forward. **Right Stick** and **Mouse Look** stay free.
+- **Saved per vehicle model** in `fp-drivecam.ini`, up to 25 cm each way. `X`/`Backspace` returns to the default for that vehicle type. Needs DriveCam on.
 
 ### Adjustable Vehicle Mirrors & Flip-Down Sunvisors
 - **Live Power-Mirror Aiming:** Pick **Adjust Left / Right / Rearview Mirror** in the `MIRRORS` tab to collapse the menu into a compact bottom HUD bar and aim the mirror smoothly with **Left Stick** or **WASD / Arrows**, while **Right Stick** and **Mouse Look** stay completely free so you can look straight at the mirror as you adjust it. Switch mirrors on the fly with `LB`/`RB` or `Q`/`E`, reset with `X`/`Backspace`, and save with `Enter`/`A`/`B`.
@@ -126,6 +130,7 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 | Repair Current Vehicle | Hold `D-Pad Down` + `repair_button` (off) | `repair_key` (press-to-bind in overlay / INI) |
 | Flip Sunvisor (Your Seat) | Hold `D-Pad Down` + `visor_button` (off) | `visor_key` (press-to-bind in overlay / INI) |
 | Aim Selected Mirror (`MIRRORS` tab) | `Left Stick` aim · `Right Stick` look · `Y` Left<->Right · `LB`/`RB` cycle · `X` reset · `A`/`B` done | `WASD`/Arrows aim · Mouse look · `R` Left<->Right · `Q`/`E` cycle · `Backspace` reset · `Enter`/`Esc` done |
+| Adjust Camera Position (`VEHICLE` tab) | `Left Stick` left/right/up/down · `LB`/`RB` back/forward · `Right Stick` look · D-Pad fine step · `X` reset · `A`/`B` done | `WASD`/Arrows left/right/up/down · `Q`/`E` back/forward · Mouse look · `Backspace` reset · `Enter`/`Esc` done |
 | Cycle Speedometer HUD | Hold `D-Pad Down` + `B` (in car) | `0` (in car) |
 | Toggle Manual / Automatic | `B` + `X` together (in car) | `=` |
 | Shift Up / Down (`1st <-> R`) | `B` / `X` | `[` / `]` |

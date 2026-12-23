@@ -64,7 +64,7 @@ fn handle_empty_key_count(now: Instant) -> u32 {
     {
         let (overlay_open, _) = crate::overlay_menu::filter_keyboard(&[], false, now);
         if overlay_open {
-            if !crate::overlay_menu::is_aiming_mirror() {
+            if !crate::overlay_menu::is_aiming() {
                 return 0;
             }
         } else {
@@ -73,7 +73,7 @@ fn handle_empty_key_count(now: Instant) -> u32 {
     }
     #[cfg(unix)]
     {
-        if crate::overlay_menu::is_open() && !crate::overlay_menu::is_aiming_mirror() {
+        if crate::overlay_menu::is_open() && !crate::overlay_menu::is_aiming() {
             return 0;
         }
     }
@@ -122,7 +122,7 @@ fn filter_keys(keys: &mut [KeyState], mut n: usize, now: Instant) -> usize {
     // keys while the overlay is open (belt-and-suspenders) and keep `V` long-press active.
     #[cfg(unix)]
     {
-        if crate::overlay_menu::is_aiming_mirror() {
+        if crate::overlay_menu::is_aiming() {
             n = remove_pred(keys, n, crate::overlay_menu::is_aim_vk);
         } else if crate::overlay_menu::is_open() {
             return 0;
@@ -149,7 +149,7 @@ fn filter_keys(keys: &mut [KeyState], mut n: usize, now: Instant) -> usize {
         let (overlay_open, overlay_strip) =
             crate::overlay_menu::filter_keyboard(held, modifier_held, now);
         if overlay_open {
-            if crate::overlay_menu::is_aiming_mirror() {
+            if crate::overlay_menu::is_aiming() {
                 n = remove_pred(keys, n, crate::overlay_menu::is_aim_vk);
                 n = remove_vks(keys, n, &overlay_strip);
             } else {

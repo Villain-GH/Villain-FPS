@@ -636,9 +636,9 @@ impl DriveCamConfig {
         cfg
     }
 
-    /// Returns `(forward_m, up_m)` seat eye offset for `class`.
-    pub fn eye_offset(&self, class: VehicleClass) -> (f32, f32) {
-        match class {
+    /// Returns the seat eye offset for `class`.
+    pub fn eye_offset(&self, class: VehicleClass) -> EyeOffset {
+        let (fwd, up) = match class {
             VehicleClass::Car => (self.car_eye_fwd_m, self.car_eye_up_m),
             VehicleClass::Motorbike => (self.bike_eye_fwd_m, self.bike_eye_up_m),
             VehicleClass::Bicycle => (0.0, 0.0),
@@ -647,7 +647,8 @@ impl DriveCamConfig {
             VehicleClass::Plane | VehicleClass::Helicopter => {
                 (self.aircraft_eye_fwd_m, self.aircraft_eye_up_m)
             }
-        }
+        };
+        EyeOffset { fwd, up, side: 0.0 }
     }
 
     pub fn default_ini() -> &'static str {
@@ -953,8 +954,38 @@ fn parse_template_sections(template: &str) -> Vec<IniSection<'_>> {
     sections
 }
 
-/// Parses per-vehicle seat overrides (`veh_eye_<8hex> = <up_m>, <fwd_m>`) from `fp-drivecam.ini`.
-pub fn parse_vehicle_eye_overrides(text: &str) -> BTreeMap<u32, (f32, f32)> {
+/// Seat eye offset in metres along the vehicle's forward, up and right axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EyeOffset {
+    pub fwd: f32,
+    pub up: f32,
+    pub side: f32,
+}
+
+impl EyeOffset {
+    pub fn clamped(self) -> Self {
+        let c = |v: f32| v.clamp(-0.25, 0.25);
+        Self {
+            fwd: c(self.fwd),
+            up: c(self.up),
+            side: c(self.side),
+        }
+    }
+
+    pub(super) fn is_finite(self) -> bool {
+        self.fwd.is_finite() && self.up.is_finite() && self.side.is_finite()
+    }
+
+    /// Value of a `veh_eye_*` key. Side comes last so versions before it still read the entry.
+    fn ini_value(self) -> String {
+        let o = self.clamped();
+        format!("{:.3}, {:.3}, {:.3}", o.up, o.fwd, o.side)
+    }
+}
+
+/// Parses per-vehicle seat overrides (`veh_eye_<8hex> = <up_m>, <fwd_m>[, <right_m>]`) from
+/// `fp-drivecam.ini`. Entries without the third value keep the camera centred.
+pub fn parse_vehicle_eye_overrides(text: &str) -> BTreeMap<u32, EyeOffset> {
     let mut map = BTreeMap::new();
     for raw in text.lines() {
         let Some((key, val)) = ini_key_val(raw) else {
@@ -973,10 +1004,12 @@ pub fn parse_vehicle_eye_overrides(text: &str) -> BTreeMap<u32, (f32, f32)> {
         let mut parts = val.split(',').map(str::trim);
         if let (Some(up_s), Some(fwd_s)) = (parts.next(), parts.next())
             && let (Ok(up), Ok(fwd)) = (up_s.parse::<f32>(), fwd_s.parse::<f32>())
-            && up.is_finite()
-            && fwd.is_finite()
         {
-            map.insert(hash, (fwd.clamp(-0.25, 0.25), up.clamp(-0.25, 0.25)));
+            let side = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            let offset = EyeOffset { fwd, up, side };
+            if offset.is_finite() {
+                map.insert(hash, offset.clamped());
+            }
         }
     }
     map
@@ -1013,7 +1046,7 @@ fn upsert_or_remove_ini_key(text: &str, key: &str, value: Option<&str>) -> Strin
 pub fn persist_batch_to_disk(
     path: &Path,
     keys: &BTreeMap<String, String>,
-    vehicle_eyes: &BTreeMap<u32, Option<(f32, f32)>>,
+    vehicle_eyes: &BTreeMap<u32, Option<EyeOffset>>,
 ) -> Option<SystemTime> {
     if keys.is_empty() && vehicle_eyes.is_empty() {
         return None;
@@ -1035,13 +1068,7 @@ pub fn persist_batch_to_disk(
             continue;
         }
         let key = format!("veh_eye_{model_hash:08x}");
-        let val = offset.map(|(fwd, up)| {
-            format!(
-                "{:.3}, {:.3}",
-                up.clamp(-0.25, 0.25),
-                fwd.clamp(-0.25, 0.25)
-            )
-        });
+        let val = offset.map(EyeOffset::ini_value);
         let updated = upsert_or_remove_ini_key(&text, &key, val.as_deref());
         if updated != text {
             text = updated;
@@ -1072,8 +1099,8 @@ pub struct ConfigWatcher {
     mtime: Option<SystemTime>,
     last_poll: Option<Instant>,
     pub current: DriveCamConfig,
-    /// Per-vehicle model hash overrides: `model_hash -> (fwd_m, up_m)`.
-    pub vehicle_eyes: BTreeMap<u32, (f32, f32)>,
+    /// Per-vehicle model hash overrides: `model_hash -> EyeOffset`.
+    pub vehicle_eyes: BTreeMap<u32, EyeOffset>,
 }
 
 impl ConfigWatcher {
@@ -1152,28 +1179,21 @@ impl ConfigWatcher {
         true
     }
 
-    /// Persists or clears a per-vehicle eye offset (`veh_eye_<8hex> = <up_m>, <fwd_m>`) in `fp-drivecam.ini`.
-    pub fn persist_vehicle_eye(&mut self, model_hash: u32, offset: Option<(f32, f32)>) -> bool {
+    /// Persists or clears a per-vehicle eye offset (`veh_eye_<8hex>`) in `fp-drivecam.ini`.
+    pub fn persist_vehicle_eye(&mut self, model_hash: u32, offset: Option<EyeOffset>) -> bool {
         if model_hash == 0 {
             return false;
         }
         match offset {
-            Some((fwd, up)) => {
-                self.vehicle_eyes
-                    .insert(model_hash, (fwd.clamp(-0.25, 0.25), up.clamp(-0.25, 0.25)));
+            Some(o) => {
+                self.vehicle_eyes.insert(model_hash, o.clamped());
             }
             None => {
                 self.vehicle_eyes.remove(&model_hash);
             }
         }
         let key = format!("veh_eye_{model_hash:08x}");
-        let val = offset.map(|(fwd, up)| {
-            format!(
-                "{:.3}, {:.3}",
-                up.clamp(-0.25, 0.25),
-                fwd.clamp(-0.25, 0.25)
-            )
-        });
+        let val = offset.map(EyeOffset::ini_value);
         let Ok(text) = fs::read_to_string(&self.path) else {
             return false;
         };
@@ -1228,9 +1248,22 @@ mod tests {
         let with_car = upsert_or_remove_ini_key(base, "veh_eye_1a2b3c4d", Some("0.045, -0.020"));
         assert!(DriveCamConfig::migrate_ini(&with_car).is_none());
         let parsed = parse_vehicle_eye_overrides(&with_car);
-        let &(fwd, up) = parsed.get(&0x1a2b_3c4d).expect("override parsed");
-        assert!((up - 0.045).abs() < 1e-4);
-        assert!((fwd + 0.020).abs() < 1e-4);
+        // Entry written before the sideways value existed: camera stays centred.
+        let old = EyeOffset {
+            fwd: -0.020,
+            up: 0.045,
+            side: 0.0,
+        };
+        assert_eq!(parsed.get(&0x1a2b_3c4d), Some(&old));
+        let new = EyeOffset {
+            side: -0.110,
+            ..old
+        };
+        let with_side = upsert_or_remove_ini_key(base, "veh_eye_1a2b3c4d", Some(&new.ini_value()));
+        assert_eq!(
+            parse_vehicle_eye_overrides(&with_side).get(&0x1a2b_3c4d),
+            Some(&new)
+        );
         let cleared = upsert_or_remove_ini_key(&with_car, "veh_eye_1a2b3c4d", None);
         assert!(parse_vehicle_eye_overrides(&cleared).is_empty());
     }
@@ -1556,10 +1589,38 @@ mod tests {
     fn eye_offsets_parse_clamp_map_by_class_and_migrate() {
         let def = DriveCamConfig::default();
         assert!((def.bike_eye_up_m - 0.075).abs() < 1e-6);
-        assert_eq!(def.eye_offset(VehicleClass::Motorbike), (0.025, 0.075));
-        assert_eq!(def.eye_offset(VehicleClass::Bicycle), (0.0, 0.0));
-        assert_eq!(def.eye_offset(VehicleClass::Quad), (0.0, 0.075));
-        assert_eq!(def.eye_offset(VehicleClass::Car), (0.0, 0.0));
+        assert_eq!(
+            def.eye_offset(VehicleClass::Motorbike),
+            EyeOffset {
+                fwd: 0.025,
+                up: 0.075,
+                side: 0.0
+            }
+        );
+        assert_eq!(
+            def.eye_offset(VehicleClass::Bicycle),
+            EyeOffset {
+                fwd: 0.0,
+                up: 0.0,
+                side: 0.0
+            }
+        );
+        assert_eq!(
+            def.eye_offset(VehicleClass::Quad),
+            EyeOffset {
+                fwd: 0.0,
+                up: 0.075,
+                side: 0.0
+            }
+        );
+        assert_eq!(
+            def.eye_offset(VehicleClass::Car),
+            EyeOffset {
+                fwd: 0.0,
+                up: 0.0,
+                side: 0.0
+            }
+        );
 
         let parsed = DriveCamConfig::parse(concat!(
             "bike_eye_up_m = 0.12\n",

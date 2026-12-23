@@ -879,7 +879,7 @@ pub fn filter_pad(
         f32_store(&TRIGGERS[1], 0.0);
         let (filtered_buttons, out_lx, out_ly) =
             crate::overlay_menu::filter_pad(buttons, left_x, left_y, now);
-        let (out_rx, out_ry) = if crate::overlay_menu::is_aiming_mirror() {
+        let (out_rx, out_ry) = if crate::overlay_menu::is_aiming() {
             (right_x, right_y)
         } else {
             (0.0, 0.0)

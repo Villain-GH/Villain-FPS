@@ -174,7 +174,7 @@ pub fn unpaused() -> bool {
     base == 0 || unsafe { game::gameplay_view(base) }.1
 }
 
-pub use self::config::DriveCamConfig;
+pub use self::config::{DriveCamConfig, EyeOffset};
 pub use self::game::{PlayerVehInfo, VehicleClass, veh_controls, vehicle_model_hash};
 
 pub fn config_snapshot() -> DriveCamConfig {
@@ -187,7 +187,7 @@ pub fn config_snapshot() -> DriveCamConfig {
 struct PendingSave {
     path: Option<PathBuf>,
     keys: BTreeMap<String, String>,
-    vehicle_eyes: BTreeMap<u32, Option<(f32, f32)>>,
+    vehicle_eyes: BTreeMap<u32, Option<EyeOffset>>,
     last_edit: Option<Instant>,
 }
 
@@ -228,7 +228,7 @@ pub fn current_vehicle_seat() -> Option<(VehicleClass, u32)> {
     unsafe { game::player_vehicle_seat_identity(base) }
 }
 
-pub fn vehicle_eye_override(model_hash: u32) -> Option<(f32, f32)> {
+pub fn vehicle_eye_override(model_hash: u32) -> Option<EyeOffset> {
     if model_hash == 0 {
         return None;
     }
@@ -239,7 +239,27 @@ pub fn vehicle_eye_override(model_hash: u32) -> Option<(f32, f32)> {
     })
 }
 
-pub fn set_vehicle_eye_override(model_hash: u32, offset: Option<(f32, f32)>) {
+/// Seat eye offset in use for a vehicle: its saved override, or its class default.
+pub fn vehicle_eye(class: VehicleClass, model_hash: u32) -> EyeOffset {
+    vehicle_eye_override(model_hash).unwrap_or_else(|| config_snapshot().eye_offset(class))
+}
+
+/// Moves the current vehicle's saved camera position by `delta`.
+pub fn nudge_vehicle_eye(delta: EyeOffset) {
+    if let Some((class, hash)) = current_vehicle_seat()
+        && hash != 0
+    {
+        let cur = vehicle_eye(class, hash);
+        let next = EyeOffset {
+            fwd: cur.fwd + delta.fwd,
+            up: cur.up + delta.up,
+            side: cur.side + delta.side,
+        };
+        set_vehicle_eye_override(hash, Some(next.clamped()));
+    }
+}
+
+pub fn set_vehicle_eye_override(model_hash: u32, offset: Option<EyeOffset>) {
     if model_hash == 0 {
         return;
     }
@@ -247,10 +267,8 @@ pub fn set_vehicle_eye_override(model_hash: u32, offset: Option<(f32, f32)>) {
         && let Ok(mut rt) = lock.lock()
     {
         match offset {
-            Some((fwd, up)) => {
-                rt.config
-                    .vehicle_eyes
-                    .insert(model_hash, (fwd.clamp(-0.25, 0.25), up.clamp(-0.25, 0.25)));
+            Some(o) => {
+                rt.config.vehicle_eyes.insert(model_hash, o.clamped());
             }
             None => {
                 rt.config.vehicle_eyes.remove(&model_hash);
@@ -373,7 +391,7 @@ unsafe extern "win64" fn after_fp_anchor_update(_regs: *mut RegsEx) {
         rt.last_eye_frame = None;
         return;
     };
-    let (fwd_m, up_m) = if seat.paused {
+    let eye = if seat.paused {
         rt.last_eye_frame = None;
         rt.eye.current()
     } else {
@@ -389,16 +407,21 @@ unsafe extern "win64" fn after_fp_anchor_update(_regs: *mut RegsEx) {
         } else {
             0.0
         };
-        let (base_fwd, base_up) = rt
+        let base_eye = rt
             .config
             .vehicle_eyes
             .get(&seat.model_hash)
             .copied()
             .unwrap_or_else(|| cfg.eye_offset(seat.class));
-        rt.eye.step(seat.ptr, base_fwd, base_up, keep, dt_wall)
+        rt.eye.step(seat.ptr, base_eye, keep, dt_wall)
     };
-    if fwd_m.abs() > 1e-5 || up_m.abs() > 1e-5 {
-        let delta = seat.pose.fwd.scale(fwd_m).add(seat.pose.up.scale(up_m));
+    if eye.fwd.abs() > 1e-5 || eye.up.abs() > 1e-5 || eye.side.abs() > 1e-5 {
+        let delta = seat
+            .pose
+            .fwd
+            .scale(eye.fwd)
+            .add(seat.pose.up.scale(eye.up))
+            .add(seat.pose.right.scale(eye.side));
         unsafe {
             game::shift_packed_pos(comp.add(game::CAM_FP_ANCHOR_CUR_POS_OFF), delta);
             game::shift_packed_pos(comp.add(game::CAM_FP_ANCHOR_TGT_POS_OFF), delta);

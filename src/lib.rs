@@ -111,7 +111,7 @@ pub(crate) mod platform_input {
 
     #[cfg(unix)]
     pub fn keep_overlay_blocked() {
-        if crate::overlay_menu::is_aiming_mirror() {
+        if crate::overlay_menu::is_aiming() {
             return;
         }
         if let Some(SyncSession(s)) = super::SESSION.get() {
@@ -358,7 +358,7 @@ extern "C" fn on_captures(vk: u8) -> bool {
 #[cfg(unix)]
 extern "C" fn on_mouse(buttons: u8, _dx: i32, _dy: i32, wheel: i32) -> bool {
     use std::sync::atomic::Ordering;
-    if overlay_menu::is_aiming_mirror() {
+    if overlay_menu::is_aiming() {
         MOUSE_LMB.store(false, Ordering::Release);
         return false;
     }
@@ -375,7 +375,7 @@ extern "C" fn on_mouse(buttons: u8, _dx: i32, _dy: i32, wheel: i32) -> bool {
 #[cfg(unix)]
 extern "C" fn on_wheel(delta: i32) -> bool {
     use std::sync::atomic::Ordering;
-    if overlay_menu::is_open() && !overlay_menu::is_aiming_mirror() {
+    if overlay_menu::is_open() && !overlay_menu::is_aiming() {
         MOUSE_WHEEL.fetch_add(delta, Ordering::AcqRel);
         return true;
     }

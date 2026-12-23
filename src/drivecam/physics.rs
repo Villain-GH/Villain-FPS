@@ -3,7 +3,7 @@
 // Copyright (c) 2026 reqlay
 // SPDX-License-Identifier: MIT
 
-use super::config::{DriveCamConfig, PeekSide};
+use super::config::{DriveCamConfig, EyeOffset, PeekSide};
 use super::game::VehicleClass;
 
 const GRAVITY: f32 = 9.81;
@@ -198,6 +198,7 @@ pub struct EyeOffsetState {
     veh_id: Option<u64>,
     fwd: Spring1D,
     up: Spring1D,
+    side: Spring1D,
 }
 
 impl EyeOffsetState {
@@ -205,43 +206,36 @@ impl EyeOffsetState {
         self.veh_id = None;
         self.fwd.reset();
         self.up.reset();
+        self.side.reset();
     }
 
-    /// Returns the most recently stepped `(forward_m, up_m)` seat offset.
-    pub fn current(&self) -> (f32, f32) {
-        (self.fwd.val, self.up.val)
+    /// Returns the most recently stepped seat offset.
+    pub fn current(&self) -> EyeOffset {
+        EyeOffset {
+            fwd: self.fwd.val,
+            up: self.up.val,
+            side: self.side.val,
+        }
     }
 
     /// Advances the seat eye offset for one frame, snapping on vehicle entry or gaps.
-    pub fn step(
-        &mut self,
-        veh_id: u64,
-        base_fwd: f32,
-        base_up: f32,
-        keep: f32,
-        dt_wall: f32,
-    ) -> (f32, f32) {
-        if !base_fwd.is_finite()
-            || !base_up.is_finite()
-            || !keep.is_finite()
-            || !dt_wall.is_finite()
-        {
+    pub fn step(&mut self, veh_id: u64, base: EyeOffset, keep: f32, dt_wall: f32) -> EyeOffset {
+        if !base.is_finite() || !keep.is_finite() || !dt_wall.is_finite() {
             return self.current();
         }
         let keep = keep.clamp(0.0, 1.0);
         if dt_wall > RESET_GAP_SECS || self.veh_id != Some(veh_id) {
             self.veh_id = Some(veh_id);
-            let f = base_fwd * keep;
-            let u = base_up * keep;
-            self.fwd.set(f);
-            self.up.set(u);
-            return (f, u);
+            self.fwd.set(base.fwd * keep);
+            self.up.set(base.up * keep);
+            self.side.set(base.side * keep);
+            return self.current();
         }
         let dt_w = dt_wall.clamp(MIN_DT, MAX_DT);
-        (
-            self.fwd.step(base_fwd * keep, EYE_SPRING_SECS, dt_w),
-            self.up.step(base_up * keep, EYE_SPRING_SECS, dt_w),
-        )
+        self.fwd.step(base.fwd * keep, EYE_SPRING_SECS, dt_w);
+        self.up.step(base.up * keep, EYE_SPRING_SECS, dt_w);
+        self.side.step(base.side * keep, EYE_SPRING_SECS, dt_w);
+        self.current()
     }
 }
 
@@ -4334,28 +4328,33 @@ mod tests {
 
     #[test]
     fn eye_offset_snaps_on_vehicle_entry_and_springs_on_toggle() {
+        let base = EyeOffset {
+            fwd: 0.03,
+            up: 0.08,
+            side: -0.06,
+        };
+        let close = |a: EyeOffset, b: EyeOffset, eps: f32| {
+            (a.fwd - b.fwd).abs() < eps
+                && (a.up - b.up).abs() < eps
+                && (a.side - b.side).abs() < eps
+        };
         let mut eye = EyeOffsetState::default();
-        let (f0, u0) = eye.step(0x1000, 0.03, 0.08, 1.0, 0.016);
-        assert!((f0 - 0.03).abs() < 1e-6);
-        assert!((u0 - 0.08).abs() < 1e-6);
+        assert!(close(eye.step(0x1000, base, 1.0, 0.016), base, 1e-6));
 
-        let (f1, u1) = eye.step(0x1000, 0.03, 0.08, 0.0, 0.016);
-        assert!(u1 > 0.01 && u1 < 0.08);
-        assert!(f1 > 0.0 && f1 < 0.03);
-
-        let mut last = (f1, u1);
+        let mut last = eye.step(0x1000, base, 0.0, 0.016);
+        assert!(last.up > 0.01 && last.up < 0.08);
+        assert!(last.fwd > 0.0 && last.fwd < 0.03);
+        assert!(last.side < 0.0 && last.side > -0.06);
         for _ in 0..60 {
-            last = eye.step(0x1000, 0.03, 0.08, 0.0, 0.016);
+            last = eye.step(0x1000, base, 0.0, 0.016);
         }
-        assert!(last.0.abs() < 1e-3 && last.1.abs() < 1e-3);
+        assert!(close(last, EyeOffset::default(), 1e-3));
 
         // Non-finite inputs hold current value; gap > RESET_GAP_SECS snaps cleanly
-        let held = eye.step(0x1000, 0.03, 0.08, f32::NAN, 0.016);
-        assert_eq!(held, last);
-        let snapped = eye.step(0x1000, 0.03, 0.08, 1.0, 2.0);
-        assert!((snapped.0 - 0.03).abs() < 1e-6 && (snapped.1 - 0.08).abs() < 1e-6);
+        assert_eq!(eye.step(0x1000, base, f32::NAN, 0.016), last);
+        assert!(close(eye.step(0x1000, base, 1.0, 2.0), base, 1e-6));
         eye.reset();
-        assert_eq!(eye.current(), (0.0, 0.0));
+        assert_eq!(eye.current(), EyeOffset::default());
     }
 
     #[test]
