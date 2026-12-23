@@ -1933,6 +1933,8 @@ struct ProbeState {
     handbrake_active: bool,
     brake_veh_ptr: u64,
     brake_veh_handle: u32,
+    /// Vehicle (`ptr`, `handle`) this mod locked to its highest detail level.
+    detail_veh: Option<(u64, u32)>,
     redline_sec: f32,
     accum_damage_hp: f32,
     stall_sec: f32,
@@ -1948,9 +1950,30 @@ impl ProbeState {
             handbrake_active: false,
             brake_veh_ptr: 0,
             brake_veh_handle: 0,
+            detail_veh: None,
             redline_sec: 0.0,
             accum_damage_hp: 0.0,
             stall_sec: 0.0,
+        }
+    }
+
+    /// Keeps the vehicle the player is in at its highest detail level and releases the last one.
+    fn hold_detail(&mut self, base: usize, veh: Option<(u64, u32)>) {
+        if self.detail_veh != veh
+            && let Some((ptr, handle)) = self.detail_veh.take()
+        {
+            unsafe { veh_controls::release_detail(base, ptr, handle) };
+        }
+        let Some((ptr, handle)) = veh else {
+            return;
+        };
+        if let Some(was) = unsafe { veh_controls::lock_highest_detail(base, ptr, handle) } {
+            if self.detail_veh.is_none() {
+                crate::log(&format!(
+                    "detail: vehicle {ptr:#x} locked to the highest level (was {was})"
+                ));
+            }
+            self.detail_veh = veh;
         }
     }
 
@@ -2043,6 +2066,7 @@ pub fn main_thread_tick(base: usize) {
 
     let veh_opt = crate::drivecam::player_veh_info(base);
     IN_ANY_VEH.store(i8::from(veh_opt.is_some()), Relaxed);
+    st.hold_detail(base, veh_opt.as_ref().map(|v| (v.ptr, v.handle)));
     if let Some(ref any_veh) = veh_opt {
         if let Some(mh) = unsafe { crate::drivecam::vehicle_model_hash(any_veh.ptr) } {
             unsafe { crate::mirrors::tick_vehicle(base, any_veh.ptr, mh) };

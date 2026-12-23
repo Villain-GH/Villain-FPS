@@ -92,6 +92,7 @@ const VEH_COMPS: CompStore = CompStore {
 const VEH_COMP_BRAKE: usize = 0x0c;
 const VEH_COMP_TRANSMISSION: usize = 0x10;
 const VEH_COMP_POWERTRAIN: usize = 0x12;
+const VEH_COMP_DRAW: usize = 0x1e;
 const POWER_FLAGS_OFF: u64 = 0x10;
 const POWER_ENGINE_RUNNING_BIT: u8 = 0x04;
 const POWER_ENGINE_COUNT_OFF: u64 = 0xec;
@@ -850,7 +851,7 @@ pub mod veh_controls {
     use std::ptr::null;
     use std::sync::OnceLock;
 
-    use super::{VEH_COMP_BRAKE, VEH_COMPS, comp_with_size, ptr_ok, read};
+    use super::{VEH_COMP_BRAKE, VEH_COMP_DRAW, VEH_COMPS, comp_with_size, ptr_ok, read};
 
     const ENGINE_PART_HASH: u32 = 0xc647_b0e0;
     const DMG_MGR_GLOBAL: usize = 0x0ab5_6e30;
@@ -916,7 +917,17 @@ pub mod veh_controls {
         veh_fix: bool,
         fp_heading: bool,
         density: bool,
+        detail: bool,
     }
+
+    /// Forces a vehicle's draw component to one detail level (`0` is the highest,
+    /// `DETAIL_AUTO` gives the choice back to the title). The title's own code calls it the same way.
+    const SET_DETAIL_RVA: usize = 0x03d4_57e0;
+    const SET_DETAIL_PRO: [u8; 8] = [0x89, 0x91, 0xa8, 0x04, 0x00, 0x00, 0x45, 0x00];
+    const DRAW_ENTITY_OFF: u64 = 0x08;
+    const DRAW_FORCED_DETAIL_OFF: u64 = 0x4a8;
+    const DRAW_CURRENT_DETAIL_OFF: u64 = 0x4ac;
+    const DETAIL_AUTO: i32 = -1;
 
     static VERIFIED: OnceLock<Verified> = OnceLock::new();
     static ORIG_VEH_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -948,9 +959,10 @@ pub mod veh_controls {
                 veh_fix: check(base, VEH_FIX_RVA, VEH_FIX_PRO),
                 fp_heading: check(base, FP_SET_HEADING_PITCH_RVA, FP_SET_HEADING_PITCH_PRO),
                 density: check(base, DENSITY_RESET_RVA, DENSITY_RESET_PRO),
+                detail: check(base, SET_DETAIL_RVA, SET_DETAIL_PRO),
             };
             crate::log(&format!(
-                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, fp_heading={}, density={})",
+                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, fp_heading={}, density={}, detail={})",
                 v.brake,
                 v.handbrake,
                 v.brake_lights,
@@ -958,7 +970,8 @@ pub mod veh_controls {
                 v.engine_health,
                 v.veh_fix,
                 v.fp_heading,
-                v.density
+                v.density,
+                v.detail
             ));
             v
         })
@@ -991,6 +1004,55 @@ pub mod veh_controls {
             let f: unsafe extern "win64" fn(*mut c_void, u8) =
                 std::mem::transmute(base + SET_HANDBRAKE_RVA);
             f(comp as *mut c_void, u8::from(on));
+        }
+    }
+
+    /// The vehicle's draw component, once it is confirmed to belong to `veh_ptr`.
+    unsafe fn draw_comp(base: usize, veh_ptr: u64, veh_handle: u32) -> Option<u64> {
+        unsafe {
+            let (comp, _) = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_DRAW)?;
+            let owner = read::<u64>(comp + DRAW_ENTITY_OFF)? & !0xf;
+            (owner == veh_ptr).then_some(comp)
+        }
+    }
+
+    unsafe fn set_detail(base: usize, comp: u64, level: i32) {
+        unsafe {
+            let f: unsafe extern "win64" fn(*mut c_void, i32, u8) =
+                std::mem::transmute(base + SET_DETAIL_RVA);
+            f(comp as *mut c_void, level, 0);
+        }
+    }
+
+    /// Locks the vehicle to its highest detail level, so its dashboard never drops to a simpler
+    /// model. Returns the level the title had picked when this call took the lock, `None` when
+    /// there was nothing to do (already locked, or the title is forcing a level itself).
+    pub unsafe fn lock_highest_detail(base: usize, veh_ptr: u64, veh_handle: u32) -> Option<i32> {
+        if base == 0 || !ptr_ok(veh_ptr) || !verified(base).detail {
+            return None;
+        }
+        unsafe {
+            let comp = draw_comp(base, veh_ptr, veh_handle)?;
+            if read::<i32>(comp + DRAW_FORCED_DETAIL_OFF)? != DETAIL_AUTO {
+                return None;
+            }
+            let current = read::<i32>(comp + DRAW_CURRENT_DETAIL_OFF)?;
+            set_detail(base, comp, 0);
+            Some(current)
+        }
+    }
+
+    /// Undoes `lock_highest_detail` if the vehicle still exists and is still locked.
+    pub unsafe fn release_detail(base: usize, veh_ptr: u64, veh_handle: u32) {
+        unsafe {
+            if !is_live_vehicle(base, veh_ptr, veh_handle) || !verified(base).detail {
+                return;
+            }
+            if let Some(comp) = draw_comp(base, veh_ptr, veh_handle)
+                && read::<i32>(comp + DRAW_FORCED_DETAIL_OFF) == Some(0)
+            {
+                set_detail(base, comp, DETAIL_AUTO);
+            }
         }
     }
 
