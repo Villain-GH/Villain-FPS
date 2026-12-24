@@ -174,6 +174,7 @@ pub fn unpaused() -> bool {
     base == 0 || unsafe { game::gameplay_view(base) }.1
 }
 
+use self::config::SavedEye;
 pub use self::config::{DriveCamConfig, EyeOffset};
 #[cfg(windows)]
 pub(crate) use self::game::EXPECTED_SIZE_OF_IMAGE;
@@ -189,7 +190,7 @@ pub fn config_snapshot() -> DriveCamConfig {
 struct PendingSave {
     path: Option<PathBuf>,
     keys: BTreeMap<String, String>,
-    vehicle_eyes: BTreeMap<u32, Option<EyeOffset>>,
+    vehicle_eyes: BTreeMap<u32, Option<SavedEye>>,
     last_edit: Option<Instant>,
 }
 
@@ -230,7 +231,8 @@ pub fn current_vehicle_seat() -> Option<(VehicleClass, u32)> {
     unsafe { game::player_vehicle_seat_identity(base) }
 }
 
-pub fn vehicle_eye_override(model_hash: u32) -> Option<EyeOffset> {
+/// The vehicle's own camera position, in use or not.
+pub fn saved_vehicle_eye(model_hash: u32) -> Option<SavedEye> {
     if model_hash == 0 {
         return None;
     }
@@ -239,6 +241,21 @@ pub fn vehicle_eye_override(model_hash: u32) -> Option<EyeOffset> {
             .ok()
             .and_then(|rt| rt.config.vehicle_eyes.get(&model_hash).copied())
     })
+}
+
+/// The vehicle's own camera position, if it is in use.
+pub fn vehicle_eye_override(model_hash: u32) -> Option<EyeOffset> {
+    saved_vehicle_eye(model_hash)
+        .filter(|s| s.on)
+        .map(|s| s.eye)
+}
+
+/// Switches a vehicle between its own camera position and its class one. Its own position is kept
+/// while off, and starts out as the class one.
+pub fn use_vehicle_eye(class: VehicleClass, model_hash: u32, on: bool) {
+    let eye = saved_vehicle_eye(model_hash)
+        .map_or_else(|| config_snapshot().eye_offset(class), |s| s.eye);
+    set_saved_eye(model_hash, Some(SavedEye { eye, on }));
 }
 
 /// Seat eye offset in use for a vehicle: its saved override, or its class default.
@@ -262,15 +279,25 @@ pub fn nudge_vehicle_eye(delta: EyeOffset) {
 }
 
 pub fn set_vehicle_eye_override(model_hash: u32, offset: Option<EyeOffset>) {
+    set_saved_eye(
+        model_hash,
+        offset.map(|o| SavedEye {
+            eye: o.clamped(),
+            on: true,
+        }),
+    );
+}
+
+fn set_saved_eye(model_hash: u32, saved: Option<SavedEye>) {
     if model_hash == 0 {
         return;
     }
     if let Some(lock) = RUNTIME.get()
         && let Ok(mut rt) = lock.lock()
     {
-        match offset {
-            Some(o) => {
-                rt.config.vehicle_eyes.insert(model_hash, o.clamped());
+        match saved {
+            Some(s) => {
+                rt.config.vehicle_eyes.insert(model_hash, s);
             }
             None => {
                 rt.config.vehicle_eyes.remove(&model_hash);
@@ -278,7 +305,7 @@ pub fn set_vehicle_eye_override(model_hash: u32, offset: Option<EyeOffset>) {
         }
     }
     let mut pending = PENDING_SAVE.lock().unwrap_or_else(PoisonError::into_inner);
-    pending.vehicle_eyes.insert(model_hash, offset);
+    pending.vehicle_eyes.insert(model_hash, saved);
     pending.last_edit = Some(Instant::now());
 }
 
@@ -416,7 +443,8 @@ unsafe extern "win64" fn after_fp_anchor_update(_regs: *mut RegsEx) {
             .config
             .vehicle_eyes
             .get(&seat.model_hash)
-            .copied()
+            .filter(|s| s.on)
+            .map(|s| s.eye)
             .unwrap_or_else(|| cfg.eye_offset(seat.class));
         rt.eye.step(base_eye, keep, dt_wall)
     };

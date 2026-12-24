@@ -1010,9 +1010,23 @@ impl EyeOffset {
     }
 }
 
-/// Parses per-vehicle seat overrides (`veh_eye_<8hex> = <up_m>, <fwd_m>[, <right_m>]`) from
-/// `[camera]`. Entries without the third value keep the camera centred.
-pub fn parse_vehicle_eye_overrides(text: &str) -> BTreeMap<u32, EyeOffset> {
+/// A vehicle's own camera position. With `on` false it is kept, but the class position is used.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedEye {
+    pub eye: EyeOffset,
+    pub on: bool,
+}
+
+impl SavedEye {
+    fn ini_value(self) -> String {
+        let off = if self.on { "" } else { ", off" };
+        format!("{}{off}", self.eye.ini_value())
+    }
+}
+
+/// Parses per-vehicle seat overrides (`veh_eye_<8hex> = <up_m>, <fwd_m>[, <right_m>][, off]`)
+/// from `[camera]`. Entries without the third value keep the camera centred.
+pub fn parse_vehicle_eye_overrides(text: &str) -> BTreeMap<u32, SavedEye> {
     let mut map = BTreeMap::new();
     for raw in text.lines() {
         let Some((key, val)) = ini_key_val(raw) else {
@@ -1033,9 +1047,14 @@ pub fn parse_vehicle_eye_overrides(text: &str) -> BTreeMap<u32, EyeOffset> {
             && let (Ok(up), Ok(fwd)) = (up_s.parse::<f32>(), fwd_s.parse::<f32>())
         {
             let side = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-            let offset = EyeOffset { fwd, up, side };
-            if offset.is_finite() {
-                map.insert(hash, offset.clamped());
+            let eye = EyeOffset { fwd, up, side };
+            let on = !val
+                .rsplit(',')
+                .next()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("off"));
+            if eye.is_finite() {
+                let eye = eye.clamped();
+                map.insert(hash, SavedEye { eye, on });
             }
         }
     }
@@ -1073,7 +1092,7 @@ fn upsert_or_remove_ini_key(text: &str, key: &str, value: Option<&str>) -> Strin
 pub fn persist_batch_to_disk(
     path: &Path,
     keys: &BTreeMap<String, String>,
-    vehicle_eyes: &BTreeMap<u32, Option<EyeOffset>>,
+    vehicle_eyes: &BTreeMap<u32, Option<SavedEye>>,
 ) -> Option<Saved> {
     if keys.is_empty() && vehicle_eyes.is_empty() {
         return None;
@@ -1086,7 +1105,7 @@ pub fn persist_batch_to_disk(
         for (&model_hash, &offset) in vehicle_eyes {
             if model_hash != 0 {
                 let key = format!("veh_eye_{model_hash:08x}");
-                let val = offset.map(EyeOffset::ini_value);
+                let val = offset.map(SavedEye::ini_value);
                 text = upsert_or_remove_ini_key(&text, &key, val.as_deref());
             }
         }
@@ -1113,7 +1132,7 @@ pub struct ConfigWatcher {
     seen: String,
     pub current: DriveCamConfig,
     /// Per-vehicle model hash overrides: `model_hash -> EyeOffset`.
-    pub vehicle_eyes: BTreeMap<u32, EyeOffset>,
+    pub vehicle_eyes: BTreeMap<u32, SavedEye>,
 }
 
 impl ConfigWatcher {
@@ -1226,16 +1245,23 @@ mod tests {
             up: 0.045,
             side: 0.0,
         };
-        assert_eq!(parsed.get(&0x1a2b_3c4d), Some(&old));
+        assert_eq!(
+            parsed.get(&0x1a2b_3c4d),
+            Some(&SavedEye { eye: old, on: true })
+        );
         let new = EyeOffset {
             side: -0.110,
             ..old
         };
-        let with_side = upsert_or_remove_ini_key(base, "veh_eye_1a2b3c4d", Some(&new.ini_value()));
-        assert_eq!(
-            parse_vehicle_eye_overrides(&with_side).get(&0x1a2b_3c4d),
-            Some(&new)
-        );
+        // Switching to the class position and back keeps the vehicle's own one.
+        for on in [true, false] {
+            let saved = SavedEye { eye: new, on };
+            let text = upsert_or_remove_ini_key(base, "veh_eye_1a2b3c4d", Some(&saved.ini_value()));
+            assert_eq!(
+                parse_vehicle_eye_overrides(&text).get(&0x1a2b_3c4d),
+                Some(&saved)
+            );
+        }
         let cleared = upsert_or_remove_ini_key(&with_car, "veh_eye_1a2b3c4d", None);
         assert!(parse_vehicle_eye_overrides(&cleared).is_empty());
     }
@@ -1671,23 +1697,53 @@ mod tests {
             up: 0.0,
             side: 0.0,
         };
-        watcher.vehicle_eyes.insert(7, edited);
+        watcher.vehicle_eyes.insert(
+            7,
+            SavedEye {
+                eye: edited,
+                on: true,
+            },
+        );
         settings_file::update(&ini_path, Part::Main, |_| "menu_key = F8\n".into()).unwrap();
         watcher.mtime = Some(SystemTime::UNIX_EPOCH);
         assert!(!watcher.reload_if_changed(after_poll + POLL_TIME, false));
-        assert_eq!(watcher.vehicle_eyes.get(&7), Some(&edited));
-        let eyes = BTreeMap::from([(7, Some(edited))]);
+        assert_eq!(
+            watcher.vehicle_eyes.get(&7),
+            Some(&SavedEye {
+                eye: edited,
+                on: true
+            })
+        );
+        let eyes = BTreeMap::from([(
+            7,
+            Some(SavedEye {
+                eye: edited,
+                on: true,
+            }),
+        )]);
         let saved = persist_batch_to_disk(&ini_path, &BTreeMap::new(), &eyes).unwrap();
         watcher.set_saved(saved);
         let text = fs::read_to_string(&ini_path).unwrap();
         assert!(text.starts_with("menu_key = F8\n") && text.contains("veh_eye_00000007 = "));
 
         // So does adding a section after ours.
-        watcher.vehicle_eyes.insert(8, edited);
+        watcher.vehicle_eyes.insert(
+            8,
+            SavedEye {
+                eye: edited,
+                on: true,
+            },
+        );
         settings_file::update(&ini_path, Part::Mirrors, |_| "0x1 = 2\n".into()).unwrap();
         watcher.mtime = Some(SystemTime::UNIX_EPOCH);
         assert!(!watcher.reload_if_changed(after_poll + POLL_TIME * 2, false));
-        assert_eq!(watcher.vehicle_eyes.get(&8), Some(&edited));
+        assert_eq!(
+            watcher.vehicle_eyes.get(&8),
+            Some(&SavedEye {
+                eye: edited,
+                on: true
+            })
+        );
 
         let _ = fs::remove_file(&ini_path);
         let _ = fs::remove_dir(&dir);

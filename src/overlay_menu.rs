@@ -2209,15 +2209,22 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 );
                 cfg_dirty = true;
             } else if st.selected == 5 {
-                if confirm && drivecam::current_vehicle_seat().is_some_and(|(_, h)| h != 0) {
+                if confirm
+                    && let Some((cls, hash)) = drivecam::current_vehicle_seat()
+                    && hash != 0
+                {
+                    if drivecam::saved_vehicle_eye(hash).is_some() {
+                        drivecam::use_vehicle_eye(cls, hash, true);
+                    }
                     st.begin_aim(AimTarget::Camera, now);
                 }
             } else if st.selected == 6 {
-                if confirm
-                    && let Some((_, hash)) = drivecam::current_vehicle_seat()
+                if (confirm || dir != 0)
+                    && let Some((cls, hash)) = drivecam::current_vehicle_seat()
                     && hash != 0
                 {
-                    drivecam::set_vehicle_eye_override(hash, None);
+                    let own = drivecam::vehicle_eye_override(hash).is_some();
+                    drivecam::use_vehicle_eye(cls, hash, !own);
                 }
             } else if st.selected == 17 {
                 if confirm {
@@ -2963,8 +2970,13 @@ fn build_rows(
                 highlight: saved,
             });
             rows.push(RowRender {
-                label: "Reset This Vehicle's Camera".into(),
-                value: if saved { "[Click / Enter]" } else { "Default" }.into(),
+                label: "Camera Position From".into(),
+                value: match eye {
+                    None => "(Enter Vehicle)",
+                    Some(_) if saved => "< This Vehicle >",
+                    Some(_) => "< Class >",
+                }
+                .into(),
                 swatch: None,
                 bar: None,
                 highlight: false,
@@ -4392,7 +4404,7 @@ mod tests {
                 (2, "Repair"),
                 (3, "Traffic Density"),
                 (5, "Adjust This Vehicle's Camera"),
-                (6, "Reset This Vehicle's Camera"),
+                (6, "Camera Position From"),
                 (7, "Car Seat Height"),
                 (16, "Aircraft Seat Forward"),
                 (17, "Reset All Seat Offsets"),
