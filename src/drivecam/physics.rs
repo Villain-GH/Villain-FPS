@@ -194,12 +194,62 @@ impl Spring1D {
 }
 
 const EYE_SPRING_SECS: f32 = 0.09;
+/// The same after getting in, so the view settles into the seat instead of popping there.
+const EYE_ENTER_SPRING_SECS: f32 = 0.35;
+const EYE_ENTER_SECS: f32 = 1.5;
+/// Smoothing and end of the turn to the front after getting in.
+const ENTRY_TURN_SPRING_SECS: f32 = 0.3;
+const ENTRY_TURN_DONE_RAD: f32 = 0.01;
+
+/// Turns the view to the front of a vehicle the player just got into.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntryTurn {
+    yaw: Spring1D,
+    pitch: Spring1D,
+    active: bool,
+}
+
+impl EntryTurn {
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    pub fn stop(&mut self) {
+        *self = Self::default();
+    }
+
+    /// `yaw` and `pitch` are how far the view is off the front now, in radians. Returns how far
+    /// off to put it this frame, or `None` to leave it alone. Only starts when `facing_away`.
+    pub fn step(&mut self, yaw: f32, pitch: f32, facing_away: bool, dt: f32) -> Option<(f32, f32)> {
+        use std::f32::consts::{PI, TAU};
+        if !self.active {
+            if !facing_away || !yaw.is_finite() || !pitch.is_finite() {
+                return None;
+            }
+            self.yaw.set((yaw + PI).rem_euclid(TAU) - PI);
+            self.pitch.set(pitch);
+            self.active = true;
+        }
+        let dt = dt.clamp(MIN_DT, MAX_DT);
+        let left = (
+            self.yaw.step(0.0, ENTRY_TURN_SPRING_SECS, dt),
+            self.pitch.step(0.0, ENTRY_TURN_SPRING_SECS, dt),
+        );
+        if left.0.abs().max(left.1.abs()) < ENTRY_TURN_DONE_RAD {
+            self.stop();
+            return Some((0.0, 0.0));
+        }
+        Some(left)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EyeOffsetState {
     fwd: Spring1D,
     up: Spring1D,
     side: Spring1D,
+    /// Seconds left of the slower move into the seat after getting in.
+    entering: f32,
 }
 
 impl EyeOffsetState {
@@ -207,6 +257,7 @@ impl EyeOffsetState {
         self.fwd.reset();
         self.up.reset();
         self.side.reset();
+        self.entering = EYE_ENTER_SECS;
     }
 
     /// Returns the most recently stepped seat offset.
@@ -228,12 +279,19 @@ impl EyeOffsetState {
             self.fwd.set(base.fwd * keep);
             self.up.set(base.up * keep);
             self.side.set(base.side * keep);
+            self.entering = 0.0;
             return self.current();
         }
         let dt_w = dt_wall.clamp(MIN_DT, MAX_DT);
-        self.fwd.step(base.fwd * keep, EYE_SPRING_SECS, dt_w);
-        self.up.step(base.up * keep, EYE_SPRING_SECS, dt_w);
-        self.side.step(base.side * keep, EYE_SPRING_SECS, dt_w);
+        let secs = if self.entering > 0.0 {
+            EYE_ENTER_SPRING_SECS
+        } else {
+            EYE_SPRING_SECS
+        };
+        self.entering = (self.entering - dt_w).max(0.0);
+        self.fwd.step(base.fwd * keep, secs, dt_w);
+        self.up.step(base.up * keep, secs, dt_w);
+        self.side.step(base.side * keep, secs, dt_w);
         self.current()
     }
 }
@@ -5058,6 +5116,49 @@ mod tests {
         assert!(close(eye.step(base, 1.0, 2.0), base, 1e-6));
         eye.reset();
         assert_eq!(eye.current(), EyeOffset::default());
+    }
+
+    #[test]
+    fn getting_in_settles_gently() {
+        let seat = EyeOffset {
+            up: 0.1,
+            ..EyeOffset::default()
+        };
+        let mut eye = EyeOffsetState::default();
+        eye.reset();
+        let up: Vec<f32> = (0..90).map(|_| eye.step(seat, 1.0, 0.016).up).collect();
+        assert!(up[12] < 0.05, "too quick: {}", up[12]);
+        assert!(up.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.004));
+        assert!((up[89] - 0.1).abs() < 1e-3);
+        // Once seated, adjusting the camera answers quickly again.
+        for _ in 0..10 {
+            eye.step(seat, 1.0, 0.016);
+        }
+        for _ in 0..30 {
+            eye.step(EyeOffset::default(), 1.0, 0.016);
+        }
+        assert!(eye.current().up < 1e-3);
+    }
+
+    #[test]
+    fn the_view_turns_to_the_front_without_a_snap() {
+        let mut turn = EntryTurn::default();
+        assert_eq!(turn.step(0.3, 0.0, false, 0.016), None);
+        // 200 degrees one way is 160 the other.
+        let mut prev = -160f32.to_radians();
+        let mut frames = 0;
+        while let Some((yaw, _)) = turn.step(200f32.to_radians(), 0.1, true, 0.016) {
+            assert!(
+                yaw >= prev && yaw - prev < 0.12,
+                "jumped from {prev} to {yaw}"
+            );
+            prev = yaw;
+            frames += 1;
+            if !turn.active() {
+                break;
+            }
+        }
+        assert!(prev == 0.0 && (40..90).contains(&frames), "{frames} frames");
     }
 
     #[test]

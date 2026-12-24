@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use pengvin_mod::{Install, RegsEx};
 
 use self::config::{ConfigWatcher, persist_batch_to_disk};
-use self::physics::{DriveCamState, EyeOffsetState, Vec3, apply_offset};
+use self::physics::{DriveCamState, EntryTurn, EyeOffsetState, Vec3, apply_offset};
 
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static ENABLED_BY_MOD: AtomicBool = AtomicBool::new(true);
@@ -47,6 +47,8 @@ struct Runtime {
     last_game_ms: Option<u32>,
     last_entry_veh: u64,
     entry_recenter_until_ms: Option<u32>,
+    entry_turn: EntryTurn,
+    entry_turn_at: Option<Instant>,
     last_log: Option<Instant>,
     trace_path: PathBuf,
     trace_out: Option<BufWriter<File>>,
@@ -516,12 +518,15 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
         if rt.last_entry_veh != veh.ptr {
             rt.last_entry_veh = veh.ptr;
             rt.entry_recenter_until_ms = entry_fix.then_some(game_ms.wrapping_add(1400));
+            rt.entry_turn.stop();
+            rt.entry_turn_at = None;
         }
         if entry_fix && let Some(until_ms) = rt.entry_recenter_until_ms {
             let look_active = unsafe { game::look_input(base, cam) }.is_some_and(|l| l.active);
             let expired = game_ms.wrapping_sub(until_ms) < 0x8000_0000;
-            if look_active || expired {
+            if look_active || (expired && !rt.entry_turn.active()) {
                 rt.entry_recenter_until_ms = None;
+                rt.entry_turn.stop();
             } else {
                 let fwd = unsafe {
                     let f = cam.add(game::CAM_FWD_AT).cast::<f32>();
@@ -531,12 +536,30 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
                         f.add(2).read_unaligned(),
                     )
                 };
-                if fwd.is_finite() && veh.pose.fwd.is_finite() && fwd.dot(veh.pose.fwd) < 0.85 {
-                    let heading = (-veh.pose.fwd.x).atan2(veh.pose.fwd.y);
-                    let pitch = veh.pose.fwd.z.clamp(-0.99, 0.99).asin();
-                    let _ = unsafe {
-                        game::veh_controls::set_fp_look_heading_pitch(base, cam, heading, pitch)
-                    };
+                let dt = rt.entry_turn_at.replace(now).map_or(0.016, |prev| {
+                    now.saturating_duration_since(prev).as_secs_f32()
+                });
+                if fwd.is_finite() && veh.pose.fwd.is_finite() {
+                    let heading_pitch =
+                        |v: Vec3| ((-v.x).atan2(v.y), v.z.clamp(-0.99, 0.99).asin());
+                    let (heading, pitch) = heading_pitch(veh.pose.fwd);
+                    let (view_heading, view_pitch) = heading_pitch(fwd);
+                    let facing_away = fwd.dot(veh.pose.fwd) < 0.85;
+                    if let Some((yaw_left, pitch_left)) = rt.entry_turn.step(
+                        view_heading - heading,
+                        view_pitch - pitch,
+                        facing_away,
+                        dt,
+                    ) {
+                        let _ = unsafe {
+                            game::veh_controls::set_fp_look_heading_pitch(
+                                base,
+                                cam,
+                                heading + yaw_left,
+                                pitch + pitch_left,
+                            )
+                        };
+                    }
                 }
             }
         }
@@ -745,6 +768,8 @@ pub fn install(base: usize, inst: &mut Install, ini_path: PathBuf) -> bool {
         last_game_ms: None,
         last_entry_veh: 0,
         entry_recenter_until_ms: None,
+        entry_turn: EntryTurn::default(),
+        entry_turn_at: None,
         last_log: None,
         trace_path,
         trace_out: None,
