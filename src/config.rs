@@ -338,6 +338,10 @@ pub struct Config {
     pub first_person: bool,
     pub phone_focus: bool,
     pub fov_lod_fix: bool,
+    pub mirror_lod_enabled: bool,
+    pub mirror_globe_m: f32,
+    pub mirror_cone_m: f32,
+    pub mirror_cone_angle_deg: f32,
     pub vehicle_entry_forward: bool,
     pub traffic_density: f32,
     pub parked_density: f32,
@@ -406,6 +410,10 @@ impl Default for Config {
             first_person: true,
             phone_focus: true,
             fov_lod_fix: true,
+            mirror_lod_enabled: true,
+            mirror_globe_m: 100.0,
+            mirror_cone_m: 300.0,
+            mirror_cone_angle_deg: 120.0,
             vehicle_entry_forward: true,
             traffic_density: 1.0,
             parked_density: 1.0,
@@ -733,6 +741,32 @@ impl Config {
                         cfg.fov_lod_fix = b;
                     }
                 }
+                "mirror_lod_enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.mirror_lod_enabled = b;
+                    }
+                }
+                "mirror_globe_m" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.mirror_globe_m = v.clamp(0.0, 400.0);
+                    }
+                }
+                "mirror_cone_m" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.mirror_cone_m = v.clamp(0.0, 600.0);
+                    }
+                }
+                "mirror_cone_angle_deg" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.mirror_cone_angle_deg = v.clamp(10.0, 180.0);
+                    }
+                }
                 "vehicle_entry_forward" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.vehicle_entry_forward = b;
@@ -902,6 +936,10 @@ impl Config {
             ("first_person", cfg.first_person.to_string()),
             ("phone_focus", cfg.phone_focus.to_string()),
             ("fov_lod_fix", cfg.fov_lod_fix.to_string()),
+            ("mirror_lod_enabled", cfg.mirror_lod_enabled.to_string()),
+            ("mirror_globe_m", format!("{:.1}", cfg.mirror_globe_m)),
+            ("mirror_cone_m", format!("{:.1}", cfg.mirror_cone_m)),
+            ("mirror_cone_angle_deg", format!("{:.1}", cfg.mirror_cone_angle_deg)),
             (
                 "vehicle_entry_forward",
                 cfg.vehicle_entry_forward.to_string(),
@@ -1123,6 +1161,10 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         first_person: true,
         phone_focus: true,
         fov_lod_fix: true,
+        mirror_lod_enabled: true,
+        mirror_globe_m: 100.0,
+        mirror_cone_m: 300.0,
+        mirror_cone_angle_deg: 120.0,
         vehicle_entry_forward: true,
         traffic_density: 1.0,
         parked_density: 1.0,

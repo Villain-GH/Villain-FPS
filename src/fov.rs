@@ -336,6 +336,7 @@ unsafe fn after(i: usize, cam: usize) {
     let base = TITLE_BASE.load(Ordering::Acquire);
     if base != 0 {
         crate::manual_gearbox::main_thread_tick(base);
+        unsafe { crate::mirror_lod::tick(base) };
         unsafe {
             crate::drivecam::veh_controls::apply_traffic_density(
                 base,

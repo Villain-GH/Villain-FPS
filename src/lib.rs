@@ -17,6 +17,7 @@ mod exposure;
 mod fov;
 mod manual_gearbox;
 mod mileage;
+mod mirror_lod;
 mod mirrors;
 mod odometer;
 mod overlay_menu;
@@ -283,6 +284,7 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     exposure::apply_config(cfg);
     phone_focus::set_enabled(cfg.phone_focus);
     fov::apply_config(cfg);
+    mirror_lod::apply_config(cfg);
     #[cfg(windows)]
     {
         win::first_person::set_enabled(cfg.first_person);
@@ -516,6 +518,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let pf = phone_focus::start(base).is_ok();
     let fovs = fov::install(base);
     let lod = fov::install_lod_fix(base, install);
+    let mlod = mirror_lod::install(base, install);
 
     listeners.input.reload = Some(on_reload);
     listeners.input.keys = Some(on_keys);
@@ -526,7 +529,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     listeners.overlay = Some(on_overlay);
 
     log(&format!(
-        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, mirrors={}, exposure={}, phone_focus={}, fov={}/3, lod_fix={})",
+        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, mirrors={}, exposure={}, phone_focus={}, fov={}/3, lod_fix={}, mirror_lod={}/3)",
         ini.display(),
         mg,
         dc,
@@ -534,7 +537,8 @@ pub unsafe extern "C" fn pengvin_mod_v2(
         exp,
         pf,
         fovs,
-        lod
+        lod,
+        mlod
     ));
     true
 }
