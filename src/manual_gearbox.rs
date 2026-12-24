@@ -262,7 +262,7 @@ thread_local! {
     static UNDER_WAY: RefCell<Vec<Option<Pinned>>> = const { RefCell::new(Vec::new()) };
 }
 
-fn ms() -> u64 {
+pub(crate) fn ms() -> u64 {
     START.elapsed().as_millis() as u64
 }
 
@@ -2097,9 +2097,14 @@ pub fn main_thread_tick(base: usize) {
 
     let unpaused = crate::drivecam::unpaused();
     let mut shop = crate::shop::open();
-    if shop && unpaused && speed > 2.5 && crate::drivecam::gameplay_view(base) {
-        crate::shop::clear_driving();
-        shop = false;
+    if unpaused {
+        let gameplay = crate::drivecam::gameplay_view(base);
+        if shop && speed > 2.5 && gameplay {
+            crate::shop::clear_driving();
+            shop = false;
+        } else if !shop && speed <= 2.5 && !gameplay {
+            shop = crate::shop::resume_after_drive_in();
+        }
     }
     if !unpaused || shop {
         crate::overlay_menu::close_if_open();

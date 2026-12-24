@@ -3,7 +3,7 @@
 //! `MISC::_TELEMETRY_SHOP_ENTRY` / `_TELEMETRY_SHOP_EXIT` (handler RVAs for build 1.0.2.1).
 //! The speedometer hides while a shop is open.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pengvin_mod::{Install, RegsEx};
 
@@ -22,6 +22,10 @@ const SHOP_EXIT_TARGET: usize = 0x044d_4700;
 
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static IN_SHOP: AtomicBool = AtomicBool::new(false);
+/// When the shop state was last cleared because the player was driving (0 = not since the last shop).
+static CLEARED_DRIVING_MS: AtomicU64 = AtomicU64::new(0);
+/// How long after that the shop's own camera still means the player was driving in, not away.
+const DRIVE_IN_MS: u64 = 30_000;
 
 /// True while a shop menu is open or the player is inside a shop.
 pub fn open() -> bool {
@@ -31,6 +35,7 @@ pub fn open() -> bool {
 /// Clears the shop state, for when the player is plainly not in one (on foot), so a missed exit
 /// call cannot keep the speedometer hidden.
 pub fn clear() {
+    CLEARED_DRIVING_MS.store(0, Ordering::Relaxed);
     if MENU_OPEN.swap(false, Ordering::Relaxed) | IN_SHOP.swap(false, Ordering::Relaxed) {
         crate::log("shop: cleared (player on foot)");
     }
@@ -40,8 +45,26 @@ pub fn clear() {
 /// gameplay view (e.g. after leaving a Pay 'n' Spray / mod shop without `_TELEMETRY_SHOP_EXIT`).
 pub fn clear_driving() {
     if MENU_OPEN.swap(false, Ordering::Relaxed) | IN_SHOP.swap(false, Ordering::Relaxed) {
+        CLEARED_DRIVING_MS.store(crate::manual_gearbox::ms().max(1), Ordering::Relaxed);
         crate::log("shop: cleared (player driving)");
     }
+}
+
+/// Shops announce the player while the car is still rolling in, which `clear_driving` takes for
+/// driving away. Call when the car has stopped and a scripted camera has taken over: if that was
+/// just now, the player is in the shop after all and its menu needs the buttons back.
+pub fn resume_after_drive_in() -> bool {
+    let cleared = CLEARED_DRIVING_MS.load(Ordering::Relaxed);
+    if !drove_in(cleared, crate::manual_gearbox::ms()) {
+        return false;
+    }
+    CLEARED_DRIVING_MS.store(0, Ordering::Relaxed);
+    set(&IN_SHOP, true, "entered (drove in)");
+    true
+}
+
+fn drove_in(cleared_ms: u64, now_ms: u64) -> bool {
+    cleared_ms != 0 && now_ms.saturating_sub(cleared_ms) <= DRIVE_IN_MS
 }
 
 fn set(flag: &AtomicBool, on: bool, what: &str) {
@@ -61,6 +84,7 @@ unsafe extern "win64" fn on_shop_entry(_regs: *mut RegsEx) {
 }
 
 unsafe extern "win64" fn on_shop_exit(_regs: *mut RegsEx) {
+    CLEARED_DRIVING_MS.store(0, Ordering::Relaxed);
     set(&IN_SHOP, false, "entered");
     set(&MENU_OPEN, false, "menu");
 }
@@ -96,4 +120,16 @@ pub fn install(base: usize, inst: &mut Install) -> bool {
         all &= ok;
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_recent_drive_in_brings_the_shop_back() {
+        assert!(!drove_in(0, 5_000), "no shop was cleared");
+        assert!(drove_in(1_000, 1_000 + DRIVE_IN_MS));
+        assert!(!drove_in(1_000, 1_001 + DRIVE_IN_MS), "drove away long ago");
+    }
 }
