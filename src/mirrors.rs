@@ -75,6 +75,20 @@ pub const DEFAULT_VISOR_ANGLE_DEG: f32 = -105.0;
 pub const MAX_VISOR_ANGLE_DEG: f32 = 180.0;
 const VISOR_ANIM_SECS: f32 = 0.22;
 
+const NO_TURN: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// Poses closer than this are the same one, in degrees.
+const SAME_DEG: f32 = 0.5;
+/// Open mirrors rest this close to zero on almost every vehicle.
+const NEAR_DEG: f32 = 2.0;
+/// How long a mirror must be still before its position counts: near its open position, and away
+/// from it, where it may be folded and about to open.
+const SETTLE_SECS: f32 = 0.3;
+const UNFOLD_SECS: f32 = 3.0;
+/// Hands off the mirrors after the engine starts or stops, so the game can move them.
+const ENGINE_HOLD_SECS: f32 = 1.0;
+/// Time to turn from the open position to the saved angles.
+const EASE_SECS: f32 = 0.25;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoneKind {
     MirrorL = 0,
@@ -155,6 +169,83 @@ pub struct LiveStatus {
     pub visor_r_down: bool,
     pub adjust: MirrorAdjust,
     pub has_saved: bool,
+    /// Mirrors that are folded or being moved by the game.
+    pub folded: [bool; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MirrorStep {
+    /// Folded or moving: leave it to the game.
+    Wait,
+    /// Turn it from the known open position.
+    Turn,
+    /// It is open now: remember this position, then turn it from there.
+    Learn,
+}
+
+/// Tells the game's own mirror movement from ours. Some vehicles fold their mirrors while the
+/// engine is off, and saved angles only make sense from the open position.
+#[derive(Clone, Copy, Debug)]
+struct MirrorTrack {
+    /// Our latest poses. A few frames pass before the skeleton shows them.
+    sent: [Option<[f32; 4]>; 8],
+    next: usize,
+    seen: Option<[f32; 4]>,
+    still_secs: f32,
+    /// Somewhere other than its open position and not because of us.
+    away: bool,
+}
+
+impl MirrorTrack {
+    fn sent(&mut self, q: [f32; 4]) {
+        if !self.sent.contains(&Some(q)) {
+            self.sent[self.next] = Some(q);
+            self.next = (self.next + 1) % self.sent.len();
+        }
+    }
+
+    fn step(
+        &mut self,
+        live: [f32; 4],
+        open: Option<[f32; 4]>,
+        engine_on: bool,
+        hold: bool,
+        dt: f32,
+    ) -> MirrorStep {
+        let ours = self
+            .sent
+            .iter()
+            .flatten()
+            .any(|&q| angle_deg(q, live) < SAME_DEG);
+        self.still_secs += dt;
+        if self.seen.is_none_or(|q| angle_deg(q, live) > 0.1) {
+            self.seen = Some(live);
+            if !ours {
+                self.still_secs = 0.0;
+            }
+        }
+        let near = angle_deg(open.unwrap_or(NO_TURN), live) < NEAR_DEG;
+        self.away = !ours && !near;
+        if hold {
+            self.still_secs = 0.0;
+            return MirrorStep::Wait;
+        }
+        if ours || open.is_some_and(|q| angle_deg(q, live) < SAME_DEG) {
+            return MirrorStep::Turn;
+        }
+        let wait_secs = if near { SETTLE_SECS } else { UNFOLD_SECS };
+        if (self.away && !engine_on) || self.still_secs < wait_secs {
+            return MirrorStep::Wait;
+        }
+        self.away = false;
+        // A position closer to zero than the known one means that one was still folded.
+        let tilt = |q| angle_deg(NO_TURN, q);
+        if open.is_none_or(|q| tilt(live) + NEAR_DEG < tilt(q)) {
+            MirrorStep::Learn
+        } else {
+            MirrorStep::Turn
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -168,22 +259,33 @@ struct BoneSlot {
     base_scale: [f32; 4],
     reset_frames: u8,
     applied: bool,
+    /// `base_q` is the open position, not just the first one seen.
+    known: bool,
+    track: MirrorTrack,
+    ease: f32,
 }
 
-impl Default for BoneSlot {
-    fn default() -> Self {
-        Self {
-            bone_idx: -1,
-            slot: -1,
-            base_q: [0.0, 0.0, 0.0, 1.0],
-            base_obj_q: [0.0, 0.0, 0.0, 1.0],
-            parent_obj_q: [0.0, 0.0, 0.0, 1.0],
-            base_pos: [0.0, 0.0, 0.0],
-            base_scale: [1.0, 1.0, 1.0, 1.0],
-            reset_frames: 0,
-            applied: false,
-        }
-    }
+impl BoneSlot {
+    const EMPTY: Self = Self {
+        bone_idx: -1,
+        slot: -1,
+        base_q: NO_TURN,
+        base_obj_q: NO_TURN,
+        parent_obj_q: NO_TURN,
+        base_pos: [0.0; 3],
+        base_scale: [1.0; 4],
+        reset_frames: 0,
+        applied: false,
+        known: false,
+        track: MirrorTrack {
+            sent: [None; 8],
+            next: 0,
+            seen: None,
+            still_secs: 0.0,
+            away: false,
+        },
+        ease: 1.0,
+    };
 }
 
 type StockPose = ([f32; 4], [f32; 3], [f32; 4]);
@@ -191,13 +293,15 @@ type StockPose = ([f32; 4], [f32; 3], [f32; 4]);
 struct MirrorState {
     ini_path: Option<PathBuf>,
     saved: BTreeMap<u32, MirrorAdjust>,
-    /// Cached untouched stock `(base_q, base_pos, base_scale)` per `(model_hash, bone_idx)`
-    /// captured before any pose is submitted, so re-entering a previously modified vehicle never
+    /// Cached untouched stock `(base_q, base_pos, base_scale)` per `(model_hash, bone_idx)`:
+    /// open mirrors, and sunvisors captured before any pose is submitted, so re-entering a previously modified vehicle never
     /// double-rotates or corrupts Reset.
     stock_bones: BTreeMap<(u32, i32), StockPose>,
     veh_ptr: u64,
     model_hash: u32,
     seat_role: SeatRole,
+    engine_on: Option<bool>,
+    engine_hold: f32,
     skel_ptr: usize,
     frag_inst: usize,
     bones: [BoneSlot; 5],
@@ -218,19 +322,11 @@ impl MirrorState {
             veh_ptr: 0,
             model_hash: 0,
             seat_role: SeatRole::Driver,
+            engine_on: None,
+            engine_hold: 0.0,
             skel_ptr: 0,
             frag_inst: 0,
-            bones: [BoneSlot {
-                bone_idx: -1,
-                slot: -1,
-                base_q: [0.0, 0.0, 0.0, 1.0],
-                base_obj_q: [0.0, 0.0, 0.0, 1.0],
-                parent_obj_q: [0.0, 0.0, 0.0, 1.0],
-                base_pos: [0.0, 0.0, 0.0],
-                base_scale: [1.0, 1.0, 1.0, 1.0],
-                reset_frames: 0,
-                applied: false,
-            }; 5],
+            bones: [BoneSlot::EMPTY; 5],
             visor_l_down: false,
             visor_r_down: false,
             visor_l_t: 0.0,
@@ -468,7 +564,8 @@ pub fn nudge_mirror(kind: BoneKind, dyaw: f32, dpitch: f32) {
     }
     let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let hash = st.model_hash;
-    if hash == 0 {
+    // Aiming a folded mirror would save angles that are wrong once it opens.
+    if hash == 0 || st.bones[kind as usize].track.away {
         return;
     }
     let mut adj = st.current_adjust();
@@ -568,6 +665,7 @@ pub fn live_status() -> Option<LiveStatus> {
         visor_r_down: st.visor_r_down,
         adjust: st.current_adjust(),
         has_saved: st.saved.contains_key(&st.model_hash),
+        folded: std::array::from_fn(|i| st.bones[i].track.away),
     })
 }
 
@@ -580,7 +678,7 @@ pub fn clear_vehicle() {
         st.seat_role = SeatRole::Driver;
         st.skel_ptr = 0;
         st.frag_inst = 0;
-        st.bones = [BoneSlot::default(); 5];
+        st.bones = [BoneSlot::EMPTY; 5];
         st.visor_l_down = false;
         st.visor_r_down = false;
         st.visor_l_t = 0.0;
@@ -592,7 +690,7 @@ pub fn clear_vehicle() {
 
 /// Applies current mirror angles and animated sunvisor flip to the player's vehicle skeleton.
 /// Must be called on the main game thread while `veh_ptr` is a valid `CVehicle*`.
-pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
+pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32, engine_on: bool) {
     if !READY.load(Ordering::Acquire) || veh_ptr < 0x10000 || model_hash == 0 {
         return;
     }
@@ -656,7 +754,9 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
         st.model_hash = model_hash;
         st.skel_ptr = skel;
         st.frag_inst = frag_inst;
-        st.bones = [BoneSlot::default(); 5];
+        st.engine_on = None;
+        st.engine_hold = 0.0;
+        st.bones = [BoneSlot::EMPTY; 5];
         st.visor_l_down = false;
         st.visor_r_down = false;
         st.visor_l_t = 0.0;
@@ -680,9 +780,7 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
                     base_obj_q: [0.0, 0.0, 0.0, 1.0],
                     parent_obj_q: [0.0, 0.0, 0.0, 1.0],
                     base_pos: [0.0, 0.0, 0.0],
-                    base_scale: [1.0, 1.0, 1.0, 1.0],
-                    reset_frames: 0,
-                    applied: false,
+                    ..BoneSlot::EMPTY
                 };
                 if slot >= 0 && (slot as i32) < active_slots {
                     let local_ptr = buf + (slot as usize) * TRANSFORM_STRIDE;
@@ -690,8 +788,13 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
                     let live_pos = crate::read_mem::<[f32; 3]>(local_ptr + 0x10);
                     let live_scale = crate::read_mem::<[f32; 4]>(local_ptr + 0x20);
                     if let (Some(q), Some(p), Some(sc)) = (live_q, live_pos, live_scale) {
-                        let (base_q, base_pos, base_scale) =
-                            resolve_stock_pose(&mut st.stock_bones, model_hash, idx, q, p, sc);
+                        let (base_q, base_pos, base_scale) = if (kind as usize) < 3 {
+                            let open = st.stock_bones.get(&(model_hash, idx)).copied();
+                            bs.known = open.is_some();
+                            open.unwrap_or((quat_normalize(q), p, sc))
+                        } else {
+                            resolve_stock_pose(&mut st.stock_bones, model_hash, idx, q, p, sc)
+                        };
                         bs.base_q = base_q;
                         bs.base_pos = base_pos;
                         bs.base_scale = base_scale;
@@ -736,6 +839,15 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
     let seat_role = unsafe { detect_seat_role(title_base, veh_ptr) };
     st.seat_role = seat_role;
 
+    if st
+        .engine_on
+        .replace(engine_on)
+        .is_some_and(|was| was != engine_on)
+    {
+        st.engine_hold = ENGINE_HOLD_SECS;
+    }
+    st.engine_hold = (st.engine_hold - dt).max(0.0);
+
     // Advance smooth sunvisor flip animation.
     let step = dt / VISOR_ANIM_SECS;
     st.visor_l_t = if st.visor_l_down {
@@ -749,7 +861,7 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
         (st.visor_r_t - step).max(0.0)
     };
 
-    unsafe { apply_bones(&mut st, skel, frag_inst, title_base) };
+    unsafe { apply_bones(&mut st, skel, frag_inst, title_base, dt) };
 }
 
 static HAZARDS_REQ: AtomicBool = AtomicBool::new(false);
@@ -968,7 +1080,13 @@ unsafe fn lookup_frag_inst(title_base: usize, veh_ptr: u64) -> usize {
     if frag >= 0x10000 { frag } else { 0 }
 }
 
-unsafe fn apply_bones(st: &mut MirrorState, skel: usize, frag_inst: usize, title_base: usize) {
+unsafe fn apply_bones(
+    st: &mut MirrorState,
+    skel: usize,
+    frag_inst: usize,
+    title_base: usize,
+    dt: f32,
+) {
     let Some(buf) = crate::read_mem::<usize>(skel + SKEL_OFF_BUF) else {
         return;
     };
@@ -1008,13 +1126,8 @@ unsafe fn apply_bones(st: &mut MirrorState, skel: usize, frag_inst: usize, title
     let mut batch_len: usize = 0;
 
     for i in 0..5 {
-        let (yaw_deg, pitch_deg) = targets[i];
-        let nonzero = yaw_deg.abs() > 1e-3 || pitch_deg.abs() > 1e-3;
         let bs = &mut st.bones[i];
         if bs.bone_idx < 0 || bs.slot < 0 || (bs.slot as i32) >= active_slots {
-            continue;
-        }
-        if !nonzero && !bs.applied && bs.reset_frames == 0 {
             continue;
         }
         let cur_slot =
@@ -1023,6 +1136,56 @@ unsafe fn apply_bones(st: &mut MirrorState, skel: usize, frag_inst: usize, title
             bs.slot = cur_slot;
             bs.reset_frames = 0;
             bs.applied = false;
+            continue;
+        }
+        if i < 3 {
+            let local_ptr = buf + (bs.slot as usize) * TRANSFORM_STRIDE;
+            let (Some(q), Some(pos), Some(scale)) = (
+                crate::read_mem::<[f32; 4]>(local_ptr),
+                crate::read_mem::<[f32; 3]>(local_ptr + 0x10),
+                crate::read_mem::<[f32; 4]>(local_ptr + 0x20),
+            ) else {
+                continue;
+            };
+            let live = quat_normalize(q);
+            let engine_on = st.engine_on == Some(true);
+            let was_away = bs.track.away;
+            let open = bs.known.then_some(bs.base_q);
+            let step = bs
+                .track
+                .step(live, open, engine_on, st.engine_hold > 0.0, dt);
+            let name = ALL_BONES[i].1;
+            if bs.track.away && !was_away {
+                crate::log(&format!(
+                    "mirrors: {name} folded or moved by the game ({:.1} deg from zero, engine on={engine_on})",
+                    angle_deg(NO_TURN, live)
+                ));
+            }
+            match step {
+                MirrorStep::Wait => {
+                    if bs.track.away {
+                        bs.ease = 0.0;
+                    }
+                    continue;
+                }
+                MirrorStep::Turn => {}
+                MirrorStep::Learn => {
+                    (bs.base_q, bs.base_pos, bs.base_scale) = (live, pos, scale);
+                    bs.known = true;
+                    st.stock_bones
+                        .insert((st.model_hash, bs.bone_idx), (live, pos, scale));
+                    crate::log(&format!(
+                        "mirrors: {name} open position is {:.1} deg from zero (engine on={engine_on})",
+                        angle_deg(NO_TURN, live)
+                    ));
+                }
+            }
+            bs.ease = (bs.ease + dt / EASE_SECS).min(1.0);
+        }
+        let ease = smooth(bs.ease);
+        let (yaw_deg, pitch_deg) = (targets[i].0 * ease, targets[i].1 * ease);
+        let nonzero = yaw_deg.abs() > 1e-3 || pitch_deg.abs() > 1e-3;
+        if !nonzero && !bs.applied && bs.reset_frames == 0 {
             continue;
         }
 
@@ -1058,6 +1221,10 @@ unsafe fn apply_bones(st: &mut MirrorState, skel: usize, frag_inst: usize, title
         } else {
             bs.base_q
         };
+
+        if i < 3 {
+            bs.track.sent(q_new);
+        }
 
         // Submit every tick while non-default (and for 4 ticks when resetting back to default)
         // so all buffered skinning frames stay in sync and rearview never bounces or freezes.
@@ -1117,6 +1284,11 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 
 fn quat_conj(q: [f32; 4]) -> [f32; 4] {
     [-q[0], -q[1], -q[2], q[3]]
+}
+
+fn angle_deg(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let [x, y, z, w] = quat_mul(quat_conj(a), b);
+    2.0 * (x * x + y * y + z * z).sqrt().atan2(w.abs()).to_degrees()
 }
 
 fn resolve_stock_pose(
@@ -1306,6 +1478,120 @@ mod tests {
             dot_rot > 0.999_99,
             "re-entry must not double mirror angle, dot={dot_rot}"
         );
+    }
+
+    const TICK: f32 = 1.0 / 60.0;
+
+    fn yaw(deg: f32) -> [f32; 4] {
+        quat_axis_angle([0.0, 0.0, 1.0], deg.to_radians())
+    }
+
+    /// A mirror whose skeleton shows our pose unless the game moves it.
+    struct Sim {
+        track: MirrorTrack,
+        open: Option<[f32; 4]>,
+        live: [f32; 4],
+        saved_deg: f32,
+        hold: f32,
+    }
+
+    impl Sim {
+        fn new(live_deg: f32, open: Option<f32>) -> Self {
+            Self {
+                track: BoneSlot::EMPTY.track,
+                open: open.map(yaw),
+                live: yaw(live_deg),
+                saved_deg: 15.0,
+                hold: 0.0,
+            }
+        }
+
+        /// Runs `secs`, with the game moving the mirror to `game(t)` where that is `Some`.
+        fn run(&mut self, secs: f32, engine_on: bool, game: impl Fn(f32) -> Option<f32>) {
+            for i in 0..(secs / TICK) as usize {
+                if let Some(deg) = game(i as f32 * TICK) {
+                    self.live = yaw(deg);
+                }
+                self.hold = (self.hold - TICK).max(0.0);
+                let hold = self.hold > 0.0;
+                let step = self.track.step(self.live, self.open, engine_on, hold, TICK);
+                if step == MirrorStep::Learn {
+                    self.open = Some(self.live);
+                }
+                if step != MirrorStep::Wait {
+                    self.live = quat_mul(yaw(self.saved_deg), self.open.unwrap());
+                    self.track.sent(self.live);
+                }
+            }
+        }
+
+        fn is_at(&self, deg: f32) -> bool {
+            angle_deg(self.live, yaw(deg)) < 0.1
+        }
+    }
+
+    #[test]
+    fn folding_mirrors_only_turn_from_their_open_position() {
+        // Getting in while they are folded, then starting the engine.
+        let mut m = Sim::new(94.0, None);
+        m.run(10.0, false, |_| None);
+        assert!(m.is_at(94.0) && m.open.is_none() && m.track.away);
+        for _ in 0..3 {
+            m.hold = ENGINE_HOLD_SECS;
+            m.run(4.0, true, |t| {
+                (0.5..=2.0)
+                    .contains(&t)
+                    .then_some(94.0 * (1.0 - (t - 0.5) / 1.5))
+            });
+            assert!(m.is_at(15.0) && !m.track.away, "{:?}", m.live);
+            // Folding again with the engine off must not teach a wrong position.
+            m.hold = ENGINE_HOLD_SECS;
+            m.run(6.0, false, |t| {
+                (0.2..=1.7).contains(&t).then_some(94.0 * (t - 0.2) / 1.5)
+            });
+            assert!(m.track.away && angle_deg(m.live, yaw(94.0)) < 2.0);
+            assert!(angle_deg(m.open.unwrap(), NO_TURN) < NEAR_DEG);
+        }
+
+        // Getting in while they are halfway open.
+        let mut m = Sim::new(55.0, None);
+        m.run(5.0, true, |t| (t <= 1.0).then(|| 55.0 * (1.0 - t)));
+        assert!(angle_deg(m.live, yaw(15.0)) < 1.5);
+
+        // They open later than we waited for: the real position replaces the folded one.
+        let mut m = Sim::new(65.0, None);
+        m.run(4.0, true, |_| None);
+        assert!(m.is_at(80.0));
+        m.run(5.0, true, |t| (t <= 1.0).then(|| 65.0 * (1.0 - t)));
+        assert!(angle_deg(m.live, yaw(15.0)) < 1.5);
+    }
+
+    #[test]
+    fn ordinary_mirrors_turn_at_once_and_never_drift() {
+        let mut m = Sim::new(0.0, None);
+        m.run(0.5, false, |_| None);
+        assert!(m.is_at(15.0));
+        for engine_on in [true, false, true] {
+            m.hold = ENGINE_HOLD_SECS;
+            m.run(5.0, engine_on, |_| None);
+            assert!(m.is_at(15.0) && !m.track.away);
+        }
+        // The player aims it: every new pose is ours.
+        for deg in 0..100 {
+            m.saved_deg = deg as f32 * 0.3;
+            m.run(0.05, true, |_| None);
+            assert!(m.is_at(m.saved_deg) && !m.track.away);
+        }
+
+        // Getting back in finds our old pose, which must not become the open position.
+        let mut m = Sim::new(15.0, Some(0.0));
+        m.run(5.0, true, |_| None);
+        assert!(m.is_at(15.0) && m.open == Some(yaw(0.0)));
+
+        // A model whose open mirrors are tilted by design.
+        let mut m = Sim::new(20.0, None);
+        m.run(5.0, true, |_| None);
+        assert!(m.is_at(35.0));
     }
 
     #[test]

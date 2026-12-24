@@ -3346,7 +3346,7 @@ pub fn draw(ov: &Overlay, _base: usize) {
         if let Some(target) = aim {
             let drawn = match target {
                 AimTarget::Mirror(m) => crate::mirrors::live_status()
-                    .map(|live| draw_aim_hud(ov, m, live.adjust))
+                    .map(|live| draw_aim_hud(ov, m, &live))
                     .is_some(),
                 AimTarget::Camera => drivecam::current_vehicle_seat()
                     .filter(|&(_, hash)| hash != 0)
@@ -4000,15 +4000,20 @@ pub fn draw(ov: &Overlay, _base: usize) {
     }
 }
 
-fn draw_aim_hud(ov: &Overlay, target: AimMirror, adj: crate::mirrors::MirrorAdjust) {
-    let (yaw, pitch) = target.angles(adj);
+fn draw_aim_hud(ov: &Overlay, target: AimMirror, live: &crate::mirrors::LiveStatus) {
+    let (yaw, pitch) = target.angles(live.adjust);
+    let help = if live.folded[target.bone_kind() as usize] {
+        "This mirror is folded. Start the engine and wait for it to open."
+    } else {
+        "L-Stick / WASD: Aim   |   R-Stick / Mouse: Look   |   Y / R: Left<->Right"
+    };
     draw_adjust_pill(
         ov,
         ((yaw + 35.0) / 70.0, (pitch + 25.0) / 50.0),
         &format!("AIMING {}", target.label()),
         &format!("Yaw {yaw:+5.1} deg   Pitch {pitch:+5.1} deg"),
         [
-            "L-Stick / WASD: Aim   |   R-Stick / Mouse: Look   |   Y / R: Left<->Right",
+            help,
             "LB/RB or Q/E: Cycle All   |   X / Backspace: Reset   |   A/B/Enter: Save",
         ],
     );

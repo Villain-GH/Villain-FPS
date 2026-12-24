@@ -2140,7 +2140,7 @@ pub fn main_thread_tick(base: usize) {
     }
     if let Some(ref any_veh) = veh_opt {
         if let Some(mh) = unsafe { crate::drivecam::vehicle_model_hash(any_veh.ptr) } {
-            unsafe { crate::mirrors::tick_vehicle(base, any_veh.ptr, mh) };
+            unsafe { crate::mirrors::tick_vehicle(base, any_veh.ptr, mh, any_veh.engine_running) };
         }
     } else {
         crate::mirrors::clear_vehicle();
