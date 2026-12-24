@@ -6,7 +6,7 @@
 //! or the title's stock FOV passes through untouched.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use pengvin_mod::{Install, RegsEx};
@@ -145,6 +145,77 @@ impl Dwell {
     }
 }
 
+/// Eases the first-person FOV: down to the game's own while the phone is out, because a wide FOV
+/// makes the phone too small to read, and between the on-foot and vehicle settings.
+struct FirstPersonEase {
+    /// 0 is the chosen FOV, 1 the game's own.
+    phone: f32,
+    row: Cam,
+    /// The FOV when `row` last changed, and how far we are from there (0 to 1).
+    from: f32,
+    moved: f32,
+    out: f32,
+    last: f64,
+}
+
+impl FirstPersonEase {
+    const SECS: f32 = 0.8;
+    /// This long without a frame means another camera was in use, so there is nothing to ease from.
+    const CUT_SECS: f64 = 1.0;
+    /// Longest step for one frame, so a stutter does not turn into a jump.
+    const MAX_STEP: f64 = 0.05;
+
+    const fn new() -> Self {
+        Self {
+            phone: 0.0,
+            row: Cam::FirstFoot,
+            from: 0.0,
+            moved: 1.0,
+            out: 0.0,
+            last: f64::NEG_INFINITY,
+        }
+    }
+
+    /// `ours` is false when neither first-person FOV is set, so the game's own changes stay as is.
+    fn apply(
+        &mut self,
+        row: Cam,
+        chosen: f32,
+        stock: f32,
+        phone: bool,
+        ours: bool,
+        now: f64,
+    ) -> f32 {
+        let since = (now - self.last).max(0.0);
+        self.last = now;
+        let cut = since > Self::CUT_SECS;
+        let step = since.min(Self::MAX_STEP) as f32 / Self::SECS;
+        self.phone = match (cut, phone) {
+            (true, _) => f32::from(u8::from(phone)),
+            (false, true) => (self.phone + step).min(1.0),
+            (false, false) => (self.phone - step).max(0.0),
+        };
+        if cut || !ours {
+            self.moved = 1.0;
+        } else if row != self.row {
+            self.from = self.out;
+            self.moved = 0.0;
+        }
+        self.row = row;
+        self.moved = (self.moved + step).min(1.0);
+        let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+        // Only ever narrower: a FOV below the game's own already shows the phone larger.
+        let goal = chosen + (stock.min(chosen) - chosen) * smooth(self.phone);
+        self.out = if self.moved >= 1.0 {
+            goal
+        } else {
+            self.from + (goal - self.from) * smooth(self.moved)
+        };
+        self.out
+    }
+}
+
+static FIRST_PERSON_EASE: Mutex<FirstPersonEase> = Mutex::new(FirstPersonEase::new());
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static LOD_FIX_ENABLED: AtomicBool = AtomicBool::new(true);
 static TRAFFIC_DENSITY_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
@@ -318,7 +389,17 @@ unsafe fn after(i: usize, cam: usize) {
             dwell.hip()
         })
     };
-    if let Some(nv) = remap(v, hip.unwrap_or(v), target) {
+    let mut nv = remap(v, hip.unwrap_or(v), target).unwrap_or(v);
+    if i == 0 {
+        let phone = crate::manual_gearbox::phone_open();
+        let ours = current_target(Cam::FirstFoot) > 0.0 || current_target(Cam::FirstVehicle) > 0.0;
+        let now = START.elapsed().as_secs_f64();
+        let mut ease = FIRST_PERSON_EASE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        nv = ease.apply(row, nv, v, phone, ours, now);
+    }
+    if nv != v {
         unsafe { p.write_volatile(nv) };
     }
 }
@@ -580,6 +661,73 @@ mod sys {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Runs one second and returns the last FOV. Fails on a jump or a rush.
+    fn ease_for_a_second(
+        ease: &mut FirstPersonEase,
+        now: &mut f64,
+        (row, chosen, stock, phone): (Cam, f32, f32, bool),
+        end: f32,
+    ) {
+        let start = ease.out;
+        let mut prev = start;
+        for i in 0..60 {
+            *now += 1.0 / 60.0;
+            let v = ease.apply(row, chosen, stock, phone, true, *now);
+            assert!((v - prev).abs() < 1.0, "jumped from {prev} to {v}");
+            assert!(i != 20 || (v - end).abs() > 0.3 * (start - end).abs());
+            prev = v;
+        }
+        assert!((prev - end).abs() < 1e-3, "ended at {prev}, not {end}");
+    }
+
+    #[test]
+    fn phone_eases_the_fov_to_stock_and_back() {
+        let (chosen, stock) = (79.0, 50.0);
+        for row in [Cam::FirstVehicle, Cam::FirstFoot] {
+            let mut ease = FirstPersonEase::new();
+            let mut now = 100.0;
+            assert_eq!(ease.apply(row, chosen, stock, false, true, now), chosen);
+            ease_for_a_second(&mut ease, &mut now, (row, chosen, stock, true), stock);
+            ease_for_a_second(&mut ease, &mut now, (row, chosen, stock, false), chosen);
+            // A half-second stutter must not finish it in one frame.
+            now += 0.5;
+            assert!(chosen - ease.apply(row, chosen, stock, true, true, now) < 1.0);
+            // Coming from another camera with the phone already out.
+            now += 5.0;
+            let v = ease.apply(row, chosen, stock, true, true, now);
+            assert!((v - stock).abs() < 1e-3);
+            // A chosen FOV narrower than the game's own is left alone.
+            assert_eq!(ease.apply(row, 45.0, stock, true, true, now + 0.01), 45.0);
+        }
+    }
+
+    #[test]
+    fn getting_in_and_out_eases_between_the_two_fovs() {
+        let (foot, car) = (55.0, 79.0);
+        let mut ease = FirstPersonEase::new();
+        let mut now = 100.0;
+        assert_eq!(
+            ease.apply(Cam::FirstFoot, foot, 50.0, false, true, now),
+            foot
+        );
+        ease_for_a_second(
+            &mut ease,
+            &mut now,
+            (Cam::FirstVehicle, car, 50.0, false),
+            car,
+        );
+        ease_for_a_second(
+            &mut ease,
+            &mut now,
+            (Cam::FirstFoot, foot, 50.0, false),
+            foot,
+        );
+        // With no FOV set, the game's own change goes through untouched.
+        now += 0.01;
+        let v = ease.apply(Cam::FirstVehicle, 60.0, 60.0, false, false, now);
+        assert_eq!(v, 60.0);
+    }
 
     #[test]
     fn parse_proc_maps_restores_exact_page_permissions() {

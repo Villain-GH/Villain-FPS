@@ -107,6 +107,8 @@
 ### Gameplay FOV
 - **One field of view per camera:** third person on foot, third person in vehicles, first person on foot and first person in vehicles (`60` to `130` horizontal degrees at 16:9, or `default`).
 - **Everything scales with it:** aiming, scopes, sprint and the drivecam speed FOV.
+- **Phone:** while the phone is out in first person, a wide FOV eases down to the game's own so you can read the screen, then eases back.
+- **Getting in and out:** first person eases between your on-foot and vehicle FOV.
 
 ## Quick install
 

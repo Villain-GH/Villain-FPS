@@ -195,6 +195,10 @@ static KB_CLUTCH_HELD: AtomicBool = AtomicBool::new(false);
 /// The in-game phone is out, so shift and clutch buttons belong to it.
 static PHONE_OPEN: AtomicBool = AtomicBool::new(false);
 
+pub fn phone_open() -> bool {
+    PHONE_OPEN.load(Relaxed)
+}
+
 // Vehicle probe state written by main_thread_tick
 /// `-1` = Unknown, `0` = No (on foot), `1` = Yes (any vehicle: car, bike, boat, heli, plane).
 static IN_ANY_VEH: AtomicI8 = AtomicI8::new(-1);
