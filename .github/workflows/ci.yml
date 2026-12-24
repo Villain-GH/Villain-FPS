@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    # 22.04 keeps the .so's glibc requirement low for PengVIn users on older distros.
+    # 22.04 keeps the .so's glibc requirement low for users on older distros.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -52,8 +52,8 @@ jobs:
           cp target/release/libvillain_fpv.so "$d/villain_fpv.so"
           cp "$d/villain_fpv.dll" README.md LICENSE "$d/win/"
           cp "$d/villain_fpv.so" README.md LICENSE "$d/linux/"
-          (cd "$d/win" && zip -q "../Villain-FPV-v$ver-VODKA-LARP-plugin-windows-x64.zip" villain_fpv.dll README.md LICENSE)
-          (cd "$d/linux" && tar czf "../Villain-FPV-v$ver-PengVIn-linux-x64.tar.gz" villain_fpv.so README.md LICENSE)
+          (cd "$d/win" && zip -q "../Villain-FPV-v$ver-windows-x64.zip" villain_fpv.dll README.md LICENSE)
+          (cd "$d/linux" && tar czf "../Villain-FPV-v$ver-linux-x64.tar.gz" villain_fpv.so README.md LICENSE)
           rm -r "$d/win" "$d/linux"
           (cd "$d" && sha256sum villain_fpv.so villain_fpv.dll *.tar.gz *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
@@ -78,7 +78,7 @@ jobs:
       - name: Tag matches Cargo.toml
         run: |
           ls dist
-          test -f "dist/Villain-FPV-${GITHUB_REF_NAME}-PengVIn-linux-x64.tar.gz" \
+          test -f "dist/Villain-FPV-${GITHUB_REF_NAME}-linux-x64.tar.gz" \
             || { echo "tag ${GITHUB_REF_NAME} does not match the Cargo.toml version"; exit 1; }
 
       - uses: actions/checkout@v4

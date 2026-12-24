@@ -851,10 +851,20 @@ pub mod veh_controls {
     use std::ptr::null;
     use std::sync::OnceLock;
 
-    use super::{VEH_COMP_BRAKE, VEH_COMP_DRAW, VEH_COMPS, comp_with_size, ptr_ok, read};
+    use super::{
+        VEH_COMP_BRAKE, VEH_COMP_DRAW, VEH_COMP_POWERTRAIN, VEH_COMPS, comp_with_size, ptr_ok, read,
+    };
 
     const ENGINE_PART_HASH: u32 = 0xc647_b0e0;
     const DMG_MGR_GLOBAL: usize = 0x0ab5_6e30;
+
+    /// Sets every tank to a fraction of its own capacity. `_SET_PETROL_LEVEL_FRACTION` ends here.
+    const FILL_TANKS_RVA: usize = 0x0592_9ce0;
+    const FILL_TANKS_PRO: [u8; 8] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x38, 0xc5, 0xf8];
+    const TANK_COUNT_OFF: u64 = 0xc4;
+    const TANKS_OFF: u64 = 0xc8;
+    /// Each starts with its capacity and level.
+    const TANK_SIZE: u64 = 0x14;
 
     const SET_BRAKE_RVA: usize = 0x0529_9b70;
     const SET_BRAKE_PRO: [u8; 8] = [0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83];
@@ -928,6 +938,7 @@ pub mod veh_controls {
         fp_heading: bool,
         density: bool,
         detail: bool,
+        fuel: bool,
     }
 
     /// Forces a vehicle's draw component to one detail level (`0` is the highest,
@@ -972,6 +983,7 @@ pub mod veh_controls {
                 fp_heading: check(base, FP_SET_HEADING_PITCH_RVA, FP_SET_HEADING_PITCH_PRO),
                 density: check(base, DENSITY_RESET_RVA, DENSITY_RESET_PRO),
                 detail: check(base, SET_DETAIL_RVA, SET_DETAIL_PRO),
+                fuel: check(base, FILL_TANKS_RVA, FILL_TANKS_PRO),
                 hazards: check(base, LIGHT_COMP_RVA, LIGHT_COMP_PRO)
                     && check(base, GET_LIGHT_RVA, GET_LIGHT_PRO)
                     && check(base, SET_LIGHT_RVA, SET_LIGHT_PRO)
@@ -979,7 +991,7 @@ pub mod veh_controls {
                         == Some(HAZARD_LIGHT),
             };
             crate::log(&format!(
-                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, fp_heading={}, density={}, detail={}, hazards={})",
+                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, fp_heading={}, density={}, detail={}, fuel={}, hazards={})",
                 v.brake,
                 v.handbrake,
                 v.brake_lights,
@@ -989,6 +1001,7 @@ pub mod veh_controls {
                 v.fp_heading,
                 v.density,
                 v.detail,
+                v.fuel,
                 v.hazards
             ));
             v
@@ -1275,6 +1288,45 @@ pub mod veh_controls {
         unsafe {
             let f: unsafe extern "win64" fn(*mut c_void) = std::mem::transmute(base + VEH_FIX_RVA);
             f(veh_ptr as *mut c_void);
+        }
+        true
+    }
+
+    /// How many tanks a vehicle has and where they are. Batteries are stored as tanks too.
+    unsafe fn tanks(base: usize, veh_handle: u32) -> Option<(u32, u64)> {
+        unsafe {
+            let (power, _) = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_POWERTRAIN)?;
+            let count = read::<u32>(power + TANK_COUNT_OFF)?;
+            let at = read::<u64>(power + TANKS_OFF)?;
+            ((1..=16).contains(&count) && ptr_ok(at)).then_some((count, at))
+        }
+    }
+
+    /// Fuel or charge left over all tanks, `0.0..=1.0`. `None` when the vehicle has none.
+    pub unsafe fn fuel_level(base: usize, veh_handle: u32) -> Option<f32> {
+        let (count, at) = unsafe { tanks(base, veh_handle)? };
+        let (mut capacity, mut level) = (0.0, 0.0);
+        for i in 0..u64::from(count) {
+            let [c, l] = unsafe { read::<[f32; 2]>(at + i * TANK_SIZE)? };
+            capacity += c;
+            level += l;
+        }
+        (capacity.is_finite() && capacity > 0.0 && level.is_finite())
+            .then(|| (level / capacity).clamp(0.0, 1.0))
+    }
+
+    /// Fills every tank, or charges the battery.
+    pub unsafe fn fill_fuel(base: usize, veh_handle: u32) -> bool {
+        if base == 0 || !verified(base).fuel {
+            return false;
+        }
+        let Some((count, at)) = (unsafe { tanks(base, veh_handle) }) else {
+            return false;
+        };
+        unsafe {
+            let f: unsafe extern "win64" fn(u32, u64, f32) =
+                std::mem::transmute(base + FILL_TANKS_RVA);
+            f(count, at, 1.0);
         }
         true
     }

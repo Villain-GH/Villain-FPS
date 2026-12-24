@@ -823,14 +823,17 @@ fn bar_lit(
                     mix([0.20, 0.45, 1.0], [0.55, 0.85, 1.0], t)
                 }
             }
-            _ => {
-                if let Some(custom) = colors.fuel {
-                    let base = rgb_or(Some(custom), FUEL);
-                    mix(mix(base, [0.0, 0.0, 0.0], 0.25), mix(base, WHITE, 0.2), t)
-                } else if t < 0.5 {
-                    mix([0.95, 0.20, 0.15], [1.0, 0.75, 0.20], t * 2.0)
+            Kind::Fuel | Kind::Charge => {
+                let own = if level.kind == Kind::Charge {
+                    CHARGE
                 } else {
-                    mix([1.0, 0.75, 0.20], [0.30, 0.90, 0.40], t * 2.0 - 1.0)
+                    FUEL
+                };
+                if let Some(custom) = colors.fuel {
+                    let base = rgb_or(Some(custom), own);
+                    mix(mix(base, [0.0, 0.0, 0.0], 0.25), mix(base, WHITE, 0.2), t)
+                } else {
+                    mix([0.95, 0.20, 0.15], own, (t * 2.0).min(1.0))
                 }
             }
         };

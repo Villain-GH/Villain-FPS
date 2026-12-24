@@ -17,6 +17,9 @@
 //!    inside the globe/cone so off-screen `hold()` keeps their models/drawables alive instead of
 //!    popping them out behind the vehicle.
 
+// Nothing calls this on Windows yet.
+#![cfg_attr(not(unix), allow(dead_code))]
+
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -457,9 +460,18 @@ mod tests {
     fn globe_matches_all_directions_within_50m() {
         let a = test_anchor(false);
         let c = default_cfg();
-        assert!(matches!(zone_for([100.0, 249.0, 10.0], &a, &c), Some(Zone::Globe(_))));
-        assert!(matches!(zone_for([149.0, 200.0, 10.0], &a, &c), Some(Zone::Globe(_))));
-        assert!(matches!(zone_for([100.0, 151.0, 10.0], &a, &c), Some(Zone::Globe(_))));
+        assert!(matches!(
+            zone_for([100.0, 249.0, 10.0], &a, &c),
+            Some(Zone::Globe(_))
+        ));
+        assert!(matches!(
+            zone_for([149.0, 200.0, 10.0], &a, &c),
+            Some(Zone::Globe(_))
+        ));
+        assert!(matches!(
+            zone_for([100.0, 151.0, 10.0], &a, &c),
+            Some(Zone::Globe(_))
+        ));
         assert_eq!(zone_for([100.0, 260.0, 10.0], &a, &c), None);
         // On foot: rear cone does not activate beyond the 50m globe.
         assert_eq!(zone_for([100.0, 100.0, 10.0], &a, &c), None);
@@ -470,14 +482,23 @@ mod tests {
         let a = test_anchor(true);
         let c = default_cfg();
         // Directly behind at 120m and 245m: inside rear cone.
-        assert!(matches!(zone_for([100.0, 80.0, 10.0], &a, &c), Some(Zone::RearCone(_))));
-        assert!(matches!(zone_for([100.0, -45.0, 10.0], &a, &c), Some(Zone::RearCone(_))));
+        assert!(matches!(
+            zone_for([100.0, 80.0, 10.0], &a, &c),
+            Some(Zone::RearCone(_))
+        ));
+        assert!(matches!(
+            zone_for([100.0, -45.0, 10.0], &a, &c),
+            Some(Zone::RearCone(_))
+        ));
         // Beyond 250m behind: outside.
         assert_eq!(zone_for([100.0, -60.0, 10.0], &a, &c), None);
         // Directly ahead at 100m: outside rear cone.
         assert_eq!(zone_for([100.0, 300.0, 10.0], &a, &c), None);
         // 30 deg off rear axis at 100m (within 45 deg half-angle): inside.
-        assert!(matches!(zone_for([150.0, 113.4, 10.0], &a, &c), Some(Zone::RearCone(_))));
+        assert!(matches!(
+            zone_for([150.0, 113.4, 10.0], &a, &c),
+            Some(Zone::RearCone(_))
+        ));
         // 60 deg off rear axis at 100m (outside 45 deg half-angle): outside.
         assert_eq!(zone_for([186.6, 150.0, 10.0], &a, &c), None);
     }

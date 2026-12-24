@@ -253,7 +253,7 @@ pub fn apply_config(cfg: &Config) {
         .store(cfg.first_person_vehicle.to_bits(), Ordering::Release);
 }
 
-/// Queues a full repair of the player's current vehicle for execution on the main game thread.
+/// Queues a full repair and refill of the player's current vehicle for execution on the main game thread.
 pub fn queue_repair_vehicle() {
     REPAIR_PENDING.store(true, Ordering::Release);
 }
@@ -351,6 +351,7 @@ unsafe fn after(i: usize, cam: usize) {
             unsafe {
                 crate::drivecam::veh_controls::set_engine_on(base, veh.ptr, true, true, false);
             }
+            crate::fuel::request_fill();
             crate::manual_gearbox::clear_stall_after_repair();
             crate::mirrors::mark_dirty();
             LAST_REPAIR_OK_MS.store(START.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
@@ -603,7 +604,7 @@ pub fn install(base: usize) -> usize {
         TITLE_BASE.store(base, Ordering::Release);
         context::start(base);
         crate::log(&format!(
-            "fov: hooked {done}/3 gameplay camera vtable slots (chains PengVIn built-in FOV when set to default)"
+            "fov: hooked {done}/3 gameplay camera vtable slots (chains any built-in FOV when set to default)"
         ));
     }
     done

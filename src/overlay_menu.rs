@@ -31,7 +31,7 @@ const VK_UP: u8 = 0x26;
 const VK_RIGHT: u8 = 0x27;
 const VK_DOWN: u8 = 0x28;
 
-const PAD_COMBO_CHOICES: [u32; 11] = [
+const PAD_CHOICES: [u32; 14] = [
     0,
     pad::RB,
     pad::LB,
@@ -42,36 +42,217 @@ const PAD_COMBO_CHOICES: [u32; 11] = [
     pad::LS,
     pad::RS,
     pad::UP,
+    pad::DOWN,
+    pad::LEFT,
+    pad::RIGHT,
     pad::VIEW,
 ];
 
+/// A key or button on the CONTROLS tab, in row order: keyboard first, then gamepad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BindTarget {
     MenuKey,
+    ShiftUpKey,
+    ShiftDownKey,
+    ClutchKey,
+    ManualKey,
+    HudKey,
     RepairKey,
+    FuelKey,
     VisorKey,
     HazardsKey,
     WindowsKey,
+    HoldPad,
     MenuPad,
+    ShiftUpPad,
+    ShiftDownPad,
+    ClutchPad,
+    HudPad,
     RepairPad,
+    FuelPad,
     VisorPad,
     HazardsPad,
     WindowsPad,
 }
 
+/// Where a bind lives in the settings.
+enum Slot<'a> {
+    Key(&'a mut u8),
+    Pad(&'a mut u32),
+}
+
 impl BindTarget {
-    fn is_kb(self) -> bool {
-        matches!(
-            self,
-            Self::MenuKey | Self::RepairKey | Self::VisorKey | Self::HazardsKey | Self::WindowsKey
-        )
+    const ALL: [Self; 22] = [
+        Self::MenuKey,
+        Self::ShiftUpKey,
+        Self::ShiftDownKey,
+        Self::ClutchKey,
+        Self::ManualKey,
+        Self::HudKey,
+        Self::RepairKey,
+        Self::FuelKey,
+        Self::VisorKey,
+        Self::HazardsKey,
+        Self::WindowsKey,
+        Self::HoldPad,
+        Self::MenuPad,
+        Self::ShiftUpPad,
+        Self::ShiftDownPad,
+        Self::ClutchPad,
+        Self::HudPad,
+        Self::RepairPad,
+        Self::FuelPad,
+        Self::VisorPad,
+        Self::HazardsPad,
+        Self::WindowsPad,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::MenuKey => "Overlay Menu (KB)",
+            Self::ShiftUpKey => "Shift Up (KB)",
+            Self::ShiftDownKey => "Shift Down (KB)",
+            Self::ClutchKey => "Clutch (KB)",
+            Self::ManualKey => "Manual / Auto (KB)",
+            Self::HudKey => "Cycle Speedo (KB)",
+            Self::RepairKey => "Repair Vehicle (KB)",
+            Self::FuelKey => "Fill Fuel (KB)",
+            Self::VisorKey => "Sunvisor (KB)",
+            Self::HazardsKey => "Hazard Lights (KB)",
+            Self::WindowsKey => "All Windows (KB)",
+            Self::HoldPad => "Combo Hold (Pad)",
+            Self::MenuPad => "Overlay Menu (Pad)",
+            Self::ShiftUpPad => "Shift Up (Pad)",
+            Self::ShiftDownPad => "Shift Down (Pad)",
+            Self::ClutchPad => "Clutch (Pad)",
+            Self::HudPad => "Cycle Speedo (Pad)",
+            Self::RepairPad => "Repair Vehicle (Pad)",
+            Self::FuelPad => "Fill Fuel (Pad)",
+            Self::VisorPad => "Sunvisor (Pad)",
+            Self::HazardsPad => "Hazard Lights (Pad)",
+            Self::WindowsPad => "All Windows (Pad)",
+        }
+    }
+
+    fn slot(self, c: &mut Config) -> Slot<'_> {
+        match self {
+            Self::MenuKey => Slot::Key(&mut c.menu_key),
+            Self::ShiftUpKey => Slot::Key(&mut c.manual_key_up),
+            Self::ShiftDownKey => Slot::Key(&mut c.manual_key_down),
+            Self::ClutchKey => Slot::Key(&mut c.manual_key_clutch),
+            Self::ManualKey => Slot::Key(&mut c.manual_key_toggle),
+            Self::HudKey => Slot::Key(&mut c.manual_key_hud_cycle),
+            Self::RepairKey => Slot::Key(&mut c.repair_key),
+            Self::FuelKey => Slot::Key(&mut c.fuel_key),
+            Self::VisorKey => Slot::Key(&mut c.visor_key),
+            Self::HazardsKey => Slot::Key(&mut c.hazards_key),
+            Self::WindowsKey => Slot::Key(&mut c.windows_key),
+            Self::HoldPad => Slot::Pad(&mut c.manual_hands_off),
+            Self::MenuPad => Slot::Pad(&mut c.menu_button),
+            Self::ShiftUpPad => Slot::Pad(&mut c.manual_up),
+            Self::ShiftDownPad => Slot::Pad(&mut c.manual_down),
+            Self::ClutchPad => Slot::Pad(&mut c.manual_clutch),
+            Self::HudPad => Slot::Pad(&mut c.manual_hud_cycle),
+            Self::RepairPad => Slot::Pad(&mut c.repair_button),
+            Self::FuelPad => Slot::Pad(&mut c.fuel_button),
+            Self::VisorPad => Slot::Pad(&mut c.visor_button),
+            Self::HazardsPad => Slot::Pad(&mut c.hazards_button),
+            Self::WindowsPad => Slot::Pad(&mut c.windows_button),
+        }
     }
 
     fn is_pad(self) -> bool {
+        self as usize >= Self::HoldPad as usize
+    }
+
+    /// Pressed on its own, without the combo hold button.
+    fn is_single_pad(self) -> bool {
         matches!(
             self,
-            Self::MenuPad | Self::RepairPad | Self::VisorPad | Self::HazardsPad | Self::WindowsPad
+            Self::ShiftUpPad | Self::ShiftDownPad | Self::ClutchPad
         )
+    }
+
+    /// The key code or button mask, 0 when off.
+    fn get(self, c: &Config) -> u32 {
+        let mut c = *c;
+        match self.slot(&mut c) {
+            Slot::Key(k) => u32::from(*k),
+            Slot::Pad(b) => *b,
+        }
+    }
+
+    fn set(self, c: &mut Config, v: u32) {
+        match self.slot(c) {
+            Slot::Key(k) => *k = v as u8,
+            Slot::Pad(b) => *b = v,
+        }
+    }
+
+    /// Whether both would react to the same press. A combo may share its button with a single one.
+    fn clashes(self, other: Self) -> bool {
+        self != other
+            && self.is_pad() == other.is_pad()
+            && (!self.is_pad()
+                || self == Self::HoldPad
+                || other == Self::HoldPad
+                || self.is_single_pad() == other.is_single_pad())
+    }
+
+    fn taken(self, c: &Config, v: u32) -> bool {
+        Self::ALL
+            .iter()
+            .any(|&other| self.clashes(other) && other.get(c) == v)
+    }
+
+    /// Sets a new key or button. Whatever used it before gets the old one, so none is used twice.
+    fn assign(self, c: &mut Config, v: u32) {
+        let old = self.get(c);
+        for other in Self::ALL {
+            if v != 0 && self.clashes(other) && other.get(c) == v {
+                other.set(c, old);
+            }
+        }
+        self.set(c, v);
+    }
+
+    /// Steps to the next button that nothing else uses.
+    fn cycle(self, c: &mut Config, dir: i32) {
+        let n = PAD_CHOICES.len() as isize;
+        let cur = self.get(c);
+        let mut i = PAD_CHOICES.iter().position(|&b| b == cur).unwrap_or(0) as isize;
+        loop {
+            i = (i + dir as isize).rem_euclid(n);
+            let v = PAD_CHOICES[i as usize];
+            if v == 0 || v == cur || !self.taken(c, v) {
+                self.set(c, v);
+                return;
+            }
+        }
+    }
+
+    fn value(self, c: &Config, binding: Option<Self>) -> String {
+        let v = self.get(c);
+        if binding == Some(self) {
+            return if self.is_pad() {
+                "Press button (Esc: OFF)".into()
+            } else {
+                "Press key (Esc: OFF)".into()
+            };
+        }
+        if !self.is_pad() {
+            return config::key::name(v as u8).to_ascii_uppercase();
+        }
+        let name = config::button_name(v);
+        if v == 0 {
+            "< OFF >".into()
+        } else if self == Self::HoldPad || self.is_single_pad() {
+            format!("< {name} >")
+        } else if c.manual_hands_off == 0 {
+            "< NEEDS COMBO HOLD >".into()
+        } else {
+            format!("< {}+{name} >", config::button_name(c.manual_hands_off))
+        }
     }
 }
 
@@ -97,15 +278,6 @@ fn is_bindable_vk(vk: u8) -> bool {
     }
     let name = config::key::name(vk);
     !name.starts_with("0x") && config::key::parse(&name) == Some(vk)
-}
-
-fn cycle_pad_combo(cur: u32, dir: i32) -> u32 {
-    let n = PAD_COMBO_CHOICES.len() as isize;
-    let idx = PAD_COMBO_CHOICES
-        .iter()
-        .position(|&b| b == cur)
-        .unwrap_or(0) as isize;
-    PAD_COMBO_CHOICES[(idx + dir as isize).rem_euclid(n) as usize]
 }
 
 const REPEAT_DELAY: Duration = Duration::from_millis(320);
@@ -262,6 +434,7 @@ static MENU_VK: AtomicU32 = AtomicU32::new(crate::config::key::F6 as u32);
 static VISOR_VK: AtomicU32 = AtomicU32::new(0);
 static HAZARDS_VK: AtomicU32 = AtomicU32::new(0);
 static WINDOWS_VK: AtomicU32 = AtomicU32::new(0);
+static FUEL_VK: AtomicU32 = AtomicU32::new(0);
 static STATE: Mutex<MenuState> = Mutex::new(MenuState::new());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,15 +445,17 @@ enum Tab {
     CamFov = 3,
     Seats = 4,
     Mirrors = 5,
+    Controls = 6,
 }
 
-const TABS: [Tab; 6] = [
+const TABS: [Tab; 7] = [
     Tab::Hud,
     Tab::Colors,
     Tab::Shifting,
     Tab::CamFov,
     Tab::Seats,
     Tab::Mirrors,
+    Tab::Controls,
 ];
 
 impl Tab {
@@ -292,6 +467,7 @@ impl Tab {
             Self::CamFov => "CAM/FOV",
             Self::Seats => "VEHICLE",
             Self::Mirrors => "MIRRORS",
+            Self::Controls => "CONTROLS",
         }
     }
 
@@ -525,7 +701,7 @@ struct MenuState {
     kb_keys: [RepeatKey; 8],
     kb_toggle_held: bool,
     /// Sunvisor, hazards, windows.
-    kb_car_held: [bool; 3],
+    kb_car_held: [bool; 4],
     kb_esc_swallow: bool,
     binding: Option<BindTarget>,
     bind_wait_kb_release: bool,
@@ -560,7 +736,7 @@ impl MenuState {
             pad_keys: [RepeatKey::new(); 8],
             kb_keys: [RepeatKey::new(); 8],
             kb_toggle_held: false,
-            kb_car_held: [false; 3],
+            kb_car_held: [false; 4],
             kb_esc_swallow: false,
             binding: None,
             bind_wait_kb_release: false,
@@ -627,9 +803,30 @@ impl MenuState {
         crate::log(&format!("overlay: live adjust started ({target:?})"));
     }
 
+    fn begin_bind(&mut self, target: BindTarget) {
+        self.binding = Some(target);
+        self.bind_wait_kb_release = !target.is_pad();
+        self.bind_wait_pad_release = target.is_pad();
+    }
+
+    fn end_bind(&mut self) {
+        self.binding = None;
+        self.bind_wait_kb_release = false;
+        self.bind_wait_pad_release = false;
+    }
+
+    /// Ignores the buttons held now until they are released, so a bind press does not also
+    /// navigate the menu.
+    fn swallow_pad_press(&mut self) {
+        for k in &mut self.pad_keys {
+            k.reset();
+            k.held = true;
+        }
+    }
+
     fn row_count(&self) -> usize {
         match self.tab {
-            Tab::Hud => 14,
+            Tab::Hud => 12,
             Tab::Colors => {
                 if self.rgb_open.is_some() {
                     8 + 3
@@ -639,8 +836,9 @@ impl MenuState {
             }
             Tab::Shifting => 13,
             Tab::CamFov => 20,
-            Tab::Seats => 24,
-            Tab::Mirrors => 9,
+            Tab::Seats => 19,
+            Tab::Mirrors => 7,
+            Tab::Controls => BindTarget::ALL.len() + 1,
         }
     }
 
@@ -675,6 +873,7 @@ pub fn apply_config(cfg: &Config) {
     VISOR_VK.store(u32::from(cfg.visor_key), Relaxed);
     HAZARDS_VK.store(u32::from(cfg.hazards_key), Relaxed);
     WINDOWS_VK.store(u32::from(cfg.windows_key), Relaxed);
+    FUEL_VK.store(u32::from(cfg.fuel_key), Relaxed);
 }
 
 pub fn is_open() -> bool {
@@ -700,7 +899,7 @@ pub fn captures_key(vk: u8) -> bool {
     if vk == MENU_VK.load(Relaxed) as u8 {
         return true;
     }
-    if [&VISOR_VK, &HAZARDS_VK, &WINDOWS_VK]
+    if [&VISOR_VK, &HAZARDS_VK, &WINDOWS_VK, &FUEL_VK]
         .iter()
         .any(|k| vk == k.load(Relaxed) as u8)
         && crate::drivecam::unpaused()
@@ -968,57 +1167,27 @@ pub fn filter_pad(
                 false
             }
         } else if let Some(target) = st.binding {
-            if target.is_pad() {
-                if st.bind_wait_pad_release {
-                    if buttons & CAPTURED == 0 {
-                        st.bind_wait_pad_release = false;
-                    }
-                    return (buttons & !CAPTURED, 0.0, 0.0);
+            // The combo hold button belongs to the combos, so no other row can take it. Pressing
+            // the whole combo binds its other button.
+            let ignored = if target == BindTarget::HoldPad {
+                0
+            } else {
+                config::snapshot().manual_hands_off
+            };
+            if buttons & pad::VIEW != 0 {
+                st.end_bind();
+                st.swallow_pad_press();
+            } else if !target.is_pad() {
+                // Keyboard bind in progress: B on gamepad cancels cleanly.
+                if st.pad_keys[5].step(buttons & pad::B != 0, now, false) {
+                    st.end_bind();
                 }
-                if buttons & pad::B != 0 {
-                    st.binding = None;
-                    st.bind_wait_kb_release = false;
-                    st.bind_wait_pad_release = false;
-                    st.pad_keys[5].held = true;
-                    return (buttons & !CAPTURED, 0.0, 0.0);
-                }
-                let hands_off = config::snapshot().manual_hands_off;
-                for &cand in &PAD_COMBO_CHOICES[1..] {
-                    if cand != 0 && cand != hands_off && cand != pad::B && (buttons & cand != 0) {
-                        match target {
-                            BindTarget::MenuPad => {
-                                config::update_live(|c| c.menu_button = cand, true);
-                            }
-                            BindTarget::RepairPad => {
-                                config::update_live(|c| c.repair_button = cand, true);
-                            }
-                            BindTarget::VisorPad => {
-                                config::update_live(|c| c.visor_button = cand, true);
-                            }
-                            BindTarget::HazardsPad => {
-                                config::update_live(|c| c.hazards_button = cand, true);
-                            }
-                            BindTarget::WindowsPad => {
-                                config::update_live(|c| c.windows_button = cand, true);
-                            }
-                            _ => {}
-                        }
-                        st.binding = None;
-                        st.bind_wait_kb_release = false;
-                        st.bind_wait_pad_release = false;
-                        for k in &mut st.pad_keys {
-                            k.reset();
-                        }
-                        return (buttons & !CAPTURED, 0.0, 0.0);
-                    }
-                }
-                return (buttons & !CAPTURED, 0.0, 0.0);
-            }
-            // Keyboard bind in progress: B on gamepad cancels cleanly.
-            if st.pad_keys[5].step(buttons & pad::B != 0, now, false) {
-                st.binding = None;
-                st.bind_wait_kb_release = false;
-                st.bind_wait_pad_release = false;
+            } else if st.bind_wait_pad_release {
+                st.bind_wait_pad_release = buttons & CAPTURED != 0;
+            } else if let Some(&btn) = PAD_CHOICES.iter().find(|&&b| buttons & !ignored & b != 0) {
+                config::update_live(|c| target.assign(c, btn), true);
+                st.end_bind();
+                st.swallow_pad_press();
             }
             return (buttons & !CAPTURED, 0.0, 0.0);
         } else {
@@ -1083,7 +1252,7 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
             for &vk in held_vks {
                 push(vk);
             }
-            if target.is_kb() && st.bind_wait_kb_release {
+            if !target.is_pad() && st.bind_wait_kb_release {
                 let trigger_still_down = held_vks
                     .iter()
                     .any(|&vk| matches!(vk, VK_RETURN | VK_SPACE));
@@ -1100,72 +1269,22 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                 } else {
                     VK_DELETE
                 };
-                match target {
-                    BindTarget::MenuKey => {
-                        config::update_live(|c| c.menu_key = 0, true);
-                    }
-                    BindTarget::RepairKey => {
-                        config::update_live(|c| c.repair_key = 0, true);
-                    }
-                    BindTarget::VisorKey => {
-                        config::update_live(|c| c.visor_key = 0, true);
-                    }
-                    BindTarget::HazardsKey => {
-                        config::update_live(|c| c.hazards_key = 0, true);
-                    }
-                    BindTarget::WindowsKey => {
-                        config::update_live(|c| c.windows_key = 0, true);
-                    }
-                    BindTarget::MenuPad => {
-                        config::update_live(|c| c.menu_button = 0, true);
-                    }
-                    BindTarget::RepairPad => {
-                        config::update_live(|c| c.repair_button = 0, true);
-                    }
-                    BindTarget::VisorPad => {
-                        config::update_live(|c| c.visor_button = 0, true);
-                    }
-                    BindTarget::HazardsPad => {
-                        config::update_live(|c| c.hazards_button = 0, true);
-                    }
-                    BindTarget::WindowsPad => {
-                        config::update_live(|c| c.windows_button = 0, true);
-                    }
-                }
-                st.binding = None;
-                st.bind_wait_kb_release = false;
-                st.bind_wait_pad_release = false;
+                config::update_live(|c| target.set(c, 0), true);
+                st.end_bind();
                 st.bind_swallow_vk = clear_vk;
                 if esc_down {
                     st.kb_keys[5].held = true;
                 }
                 return (true, strip);
             }
-            if target.is_kb()
+            if !target.is_pad()
                 && let Some(&vk) = held_vks.iter().find(|&&vk| is_bindable_vk(vk))
             {
-                match target {
-                    BindTarget::MenuKey => {
-                        config::update_live(|c| c.menu_key = vk, true);
-                        st.kb_toggle_held = true;
-                    }
-                    BindTarget::RepairKey => {
-                        config::update_live(|c| c.repair_key = vk, true);
-                    }
-                    BindTarget::VisorKey => {
-                        config::update_live(|c| c.visor_key = vk, true);
-                    }
-                    BindTarget::HazardsKey => {
-                        config::update_live(|c| c.hazards_key = vk, true);
-                    }
-                    BindTarget::WindowsKey => {
-                        config::update_live(|c| c.windows_key = vk, true);
-                    }
-                    _ => {}
+                config::update_live(|c| target.assign(c, u32::from(vk)), true);
+                if target == BindTarget::MenuKey {
+                    st.kb_toggle_held = true;
                 }
-                st.binding = None;
-                st.bind_wait_kb_release = false;
-                st.bind_wait_pad_release = false;
+                st.end_bind();
                 st.bind_swallow_vk = vk;
             }
             return (true, strip);
@@ -1195,7 +1314,7 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
         && crate::drivecam::unpaused()
         && !crate::shop::open()
         && crate::mirrors::in_vehicle();
-    for (i, key) in [&VISOR_VK, &HAZARDS_VK, &WINDOWS_VK]
+    for (i, key) in [&VISOR_VK, &HAZARDS_VK, &WINDOWS_VK, &FUEL_VK]
         .into_iter()
         .enumerate()
     {
@@ -1214,7 +1333,8 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                     crate::mirrors::toggle_seat_visor();
                 }
                 1 => crate::mirrors::request_hazards(),
-                _ => crate::mirrors::request_windows(),
+                2 => crate::mirrors::request_windows(),
+                _ => crate::fuel::request_fill(),
             }
         }
     }
@@ -1458,8 +1578,9 @@ fn is_slider_row(st: &MenuState, row: usize) -> bool {
         Tab::Colors => matches!(color_row_kind(st, row), ColorRow::Rgb(_, _)),
         Tab::Shifting => matches!(row, 5 | 7 | 9 | 11),
         Tab::CamFov => matches!(row, 4 | 5 | 8 | 11 | 13 | 14 | 16..=19),
-        Tab::Seats => matches!(row, 3 | 4 | 7..=16),
+        Tab::Seats => matches!(row, 2 | 3 | 6..=15),
         Tab::Mirrors => row == 2 && crate::mirrors::live_status().is_some(),
+        Tab::Controls => false,
     }
 }
 
@@ -1606,16 +1727,16 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
         },
 
         Tab::Seats => {
-            if row == 3 {
+            if row == 2 {
                 let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
                 config::update_live(|c| c.traffic_density = v, false);
                 cfg_dirty = true;
-            } else if row == 4 {
+            } else if row == 3 {
                 let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
                 config::update_live(|c| c.parked_density = v, false);
                 cfg_dirty = true;
-            } else if (7..17).contains(&row) {
-                let ci = row - 7;
+            } else if (6..16).contains(&row) {
+                let ci = row - 6;
                 let v = (((-0.25 + f * 0.50) * 200.0).round() / 200.0).clamp(-0.25, 0.25);
                 let key = match ci {
                     0 => "car_eye_up_m",
@@ -1658,6 +1779,8 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
                 handled = false;
             }
         }
+
+        Tab::Controls => handled = false,
     }
 
     if cfg_dirty {
@@ -1774,24 +1897,6 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 cfg_dirty = true;
             }
             11 if confirm => {
-                st.binding = Some(BindTarget::MenuKey);
-                st.bind_wait_kb_release = true;
-                st.bind_wait_pad_release = false;
-            }
-            12 => {
-                if confirm && dir == 0 {
-                    st.binding = Some(BindTarget::MenuPad);
-                    st.bind_wait_pad_release = true;
-                    st.bind_wait_kb_release = false;
-                } else if dir != 0 || confirm {
-                    config::update_live(
-                        |c| c.menu_button = cycle_pad_combo(c.menu_button, step_dir),
-                        false,
-                    );
-                    cfg_dirty = true;
-                }
-            }
-            13 if confirm => {
                 let def = Config::default();
                 config::update_live(
                     |c| {
@@ -2128,67 +2233,17 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 }
             } else if st.selected == 1 {
                 if confirm {
-                    st.binding = Some(BindTarget::RepairKey);
-                    st.bind_wait_kb_release = true;
-                    st.bind_wait_pad_release = false;
+                    crate::fuel::request_fill();
                 }
-            } else if st.selected == 2 {
-                if confirm && dir == 0 {
-                    st.binding = Some(BindTarget::RepairPad);
-                    st.bind_wait_pad_release = true;
-                    st.bind_wait_kb_release = false;
-                } else if dir != 0 || confirm {
-                    config::update_live(
-                        |c| c.repair_button = cycle_pad_combo(c.repair_button, step_dir),
-                        false,
-                    );
-                    cfg_dirty = true;
-                }
-            } else if st.selected == 18 {
+            } else if st.selected == 17 {
                 if confirm {
                     crate::mirrors::request_hazards();
                 }
-            } else if st.selected == 19 {
-                if confirm {
-                    st.binding = Some(BindTarget::HazardsKey);
-                    st.bind_wait_kb_release = true;
-                    st.bind_wait_pad_release = false;
-                }
-            } else if st.selected == 20 {
-                if confirm && dir == 0 {
-                    st.binding = Some(BindTarget::HazardsPad);
-                    st.bind_wait_pad_release = true;
-                    st.bind_wait_kb_release = false;
-                } else if dir != 0 || confirm {
-                    config::update_live(
-                        |c| c.hazards_button = cycle_pad_combo(c.hazards_button, step_dir),
-                        false,
-                    );
-                    cfg_dirty = true;
-                }
-            } else if st.selected == 21 {
+            } else if st.selected == 18 {
                 if confirm {
                     crate::mirrors::request_windows();
                 }
-            } else if st.selected == 22 {
-                if confirm {
-                    st.binding = Some(BindTarget::WindowsKey);
-                    st.bind_wait_kb_release = true;
-                    st.bind_wait_pad_release = false;
-                }
-            } else if st.selected == 23 {
-                if confirm && dir == 0 {
-                    st.binding = Some(BindTarget::WindowsPad);
-                    st.bind_wait_pad_release = true;
-                    st.bind_wait_kb_release = false;
-                } else if dir != 0 || confirm {
-                    config::update_live(
-                        |c| c.windows_button = cycle_pad_combo(c.windows_button, step_dir),
-                        false,
-                    );
-                    cfg_dirty = true;
-                }
-            } else if st.selected == 3 && dir != 0 {
+            } else if st.selected == 2 && dir != 0 {
                 config::update_live(
                     |c| {
                         c.traffic_density =
@@ -2198,7 +2253,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     false,
                 );
                 cfg_dirty = true;
-            } else if st.selected == 4 && dir != 0 {
+            } else if st.selected == 3 && dir != 0 {
                 config::update_live(
                     |c| {
                         c.parked_density = (((c.parked_density + dir as f32 * 0.1) * 10.0).round()
@@ -2208,7 +2263,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     false,
                 );
                 cfg_dirty = true;
-            } else if st.selected == 5 {
+            } else if st.selected == 4 {
                 if confirm
                     && let Some((cls, hash)) = drivecam::current_vehicle_seat()
                     && hash != 0
@@ -2218,7 +2273,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     }
                     st.begin_aim(AimTarget::Camera, now);
                 }
-            } else if st.selected == 6 {
+            } else if st.selected == 5 {
                 if (confirm || dir != 0)
                     && let Some((cls, hash)) = drivecam::current_vehicle_seat()
                     && hash != 0
@@ -2226,7 +2281,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     let own = drivecam::vehicle_eye_override(hash).is_some();
                     drivecam::use_vehicle_eye(cls, hash, !own);
                 }
-            } else if st.selected == 17 {
+            } else if st.selected == 16 {
                 if confirm {
                     let def = DriveCamConfig::default();
                     let pairs = [
@@ -2260,8 +2315,8 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                         &pairs,
                     );
                 }
-            } else if (7..17).contains(&st.selected) && dir != 0 {
-                let ci = st.selected - 7;
+            } else if (6..16).contains(&st.selected) && dir != 0 {
+                let ci = st.selected - 6;
                 let delta = dir as f32 * 0.005;
                 let step = |v: f32| (((v + delta) * 200.0).round() / 200.0).clamp(-0.25, 0.25);
                 let cur = drivecam::config_snapshot();
@@ -2312,30 +2367,10 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     m.visor_angle_deg = (m.visor_angle_deg + dir as f32 * 5.0).clamp(-max, max);
                 });
             }
-            3 => {
-                if confirm {
-                    st.binding = Some(BindTarget::VisorKey);
-                    st.bind_wait_kb_release = true;
-                    st.bind_wait_pad_release = false;
-                }
-            }
-            4 => {
-                if confirm && dir == 0 {
-                    st.binding = Some(BindTarget::VisorPad);
-                    st.bind_wait_pad_release = true;
-                    st.bind_wait_kb_release = false;
-                } else if dir != 0 || confirm {
-                    config::update_live(
-                        |c| c.visor_button = cycle_pad_combo(c.visor_button, step_dir),
-                        false,
-                    );
-                    cfg_dirty = true;
-                }
-            }
-            5..=7 if confirm => {
+            3..=5 if confirm => {
                 let target = match st.selected {
-                    5 => AimMirror::Left,
-                    6 => AimMirror::Right,
+                    3 => AimMirror::Left,
+                    4 => AimMirror::Right,
                     _ => AimMirror::Rear,
                 };
                 if let Some(live) = crate::mirrors::live_status()
@@ -2344,8 +2379,28 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     st.begin_aim(AimTarget::Mirror(target), now);
                 }
             }
-            8 if confirm => {
+            6 if confirm => {
                 crate::mirrors::reset_current();
+            }
+            _ => {}
+        },
+
+        Tab::Controls => match BindTarget::ALL.get(st.selected) {
+            Some(&target) if confirm && (dir == 0 || !target.is_pad()) => st.begin_bind(target),
+            Some(&target) if dir != 0 && target.is_pad() => {
+                config::update_live(|c| target.cycle(c, dir), false);
+                cfg_dirty = true;
+            }
+            None if confirm => {
+                let def = Config::default();
+                config::update_live(
+                    |c| {
+                        for target in BindTarget::ALL {
+                            target.set(c, target.get(&def));
+                        }
+                    },
+                    true,
+                );
             }
             _ => {}
         },
@@ -2411,6 +2466,30 @@ fn fmt_fov(v: f32) -> String {
 
 fn fmt_m(v: f32) -> String {
     format!("{v:+.3} m")
+}
+
+/// The fill button, named after what the current vehicle runs on.
+fn fuel_row(in_vehicle: bool) -> RowRender {
+    let tank = crate::fuel::current();
+    let filled = crate::fuel::filled_recently();
+    let electric = tank.is_some_and(|t| t.electric);
+    RowRender {
+        label: if electric {
+            "Charge Battery".into()
+        } else {
+            "Fill Fuel".into()
+        },
+        value: match tank {
+            Some(_) if filled && electric => "CHARGED!".into(),
+            Some(_) if filled => "FILLED!".into(),
+            Some(t) => format!("{:.0}% [Click / Enter]", t.level * 100.0),
+            None if in_vehicle => "No Tank".into(),
+            None => "(Enter Vehicle)".into(),
+        },
+        swatch: None,
+        bar: None,
+        highlight: tank.is_some(),
+    }
 }
 
 fn build_rows(
@@ -2512,37 +2591,6 @@ fn build_rows(
                     [1.0, 0.78, 0.32, 0.95],
                 )),
                 highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Overlay Hotkey (KB)".into(),
-                value: if st.binding == Some(BindTarget::MenuKey) {
-                    "Press key... (Esc = OFF)".into()
-                } else {
-                    format!(
-                        "[ {} ]",
-                        config::key::name(cfg.menu_key).to_ascii_uppercase()
-                    )
-                },
-                swatch: None,
-                bar: None,
-                highlight: st.binding == Some(BindTarget::MenuKey),
-            });
-            rows.push(RowRender {
-                label: "Overlay Pad Combo".into(),
-                value: if st.binding == Some(BindTarget::MenuPad) {
-                    "Press button... (B/Esc)".into()
-                } else if cfg.menu_button == 0 {
-                    "< OFF >".into()
-                } else {
-                    format!(
-                        "< {}+{} >",
-                        config::button_name(cfg.manual_hands_off),
-                        config::button_name(cfg.menu_button)
-                    )
-                },
-                swatch: None,
-                bar: None,
-                highlight: st.binding == Some(BindTarget::MenuPad),
             });
             rows.push(RowRender {
                 label: "Reset HUD Defaults".into(),
@@ -2902,37 +2950,7 @@ fn build_rows(
                 bar: None,
                 highlight: repaired || cur_seat.is_some(),
             });
-            rows.push(RowRender {
-                label: "Repair Hotkey (KB)".into(),
-                value: if st.binding == Some(BindTarget::RepairKey) {
-                    "Press key... (Esc = OFF)".into()
-                } else {
-                    format!(
-                        "[ {} ]",
-                        config::key::name(cfg.repair_key).to_ascii_uppercase()
-                    )
-                },
-                swatch: None,
-                bar: None,
-                highlight: st.binding == Some(BindTarget::RepairKey),
-            });
-            rows.push(RowRender {
-                label: "Repair Pad Combo".into(),
-                value: if st.binding == Some(BindTarget::RepairPad) {
-                    "Press button... (B/Esc)".into()
-                } else if cfg.repair_button == 0 {
-                    "< OFF >".into()
-                } else {
-                    format!(
-                        "< {}+{} >",
-                        config::button_name(cfg.manual_hands_off),
-                        config::button_name(cfg.repair_button)
-                    )
-                },
-                swatch: None,
-                bar: None,
-                highlight: st.binding == Some(BindTarget::RepairPad),
-            });
+            rows.push(fuel_row(cur_seat.is_some()));
             rows.push(RowRender {
                 label: "Traffic Density".into(),
                 value: format!("{:.1}x", cfg.traffic_density),
@@ -3107,37 +3125,6 @@ fn build_rows(
                 bar: None,
                 highlight: state == Some(true),
             });
-            rows.push(RowRender {
-                label: "Hazards Hotkey (KB)".into(),
-                value: if st.binding == Some(BindTarget::HazardsKey) {
-                    "Press key... (Esc = OFF)".into()
-                } else {
-                    format!(
-                        "[ {} ]",
-                        config::key::name(cfg.hazards_key).to_ascii_uppercase()
-                    )
-                },
-                swatch: None,
-                bar: None,
-                highlight: st.binding == Some(BindTarget::HazardsKey),
-            });
-            rows.push(RowRender {
-                label: "Hazards Pad Combo".into(),
-                value: if st.binding == Some(BindTarget::HazardsPad) {
-                    "Press button... (B/Esc)".into()
-                } else if cfg.hazards_button == 0 {
-                    "< OFF >".into()
-                } else {
-                    format!(
-                        "< {}+{} >",
-                        config::button_name(cfg.manual_hands_off),
-                        config::button_name(cfg.hazards_button)
-                    )
-                },
-                swatch: None,
-                bar: None,
-                highlight: st.binding == Some(BindTarget::HazardsPad),
-            });
             let state = crate::mirrors::windows_down();
             rows.push(RowRender {
                 label: "All Windows".into(),
@@ -3150,37 +3137,6 @@ fn build_rows(
                 swatch: None,
                 bar: None,
                 highlight: state == Some(true),
-            });
-            rows.push(RowRender {
-                label: "Windows Hotkey (KB)".into(),
-                value: if st.binding == Some(BindTarget::WindowsKey) {
-                    "Press key... (Esc = OFF)".into()
-                } else {
-                    format!(
-                        "[ {} ]",
-                        config::key::name(cfg.windows_key).to_ascii_uppercase()
-                    )
-                },
-                swatch: None,
-                bar: None,
-                highlight: st.binding == Some(BindTarget::WindowsKey),
-            });
-            rows.push(RowRender {
-                label: "Windows Pad Combo".into(),
-                value: if st.binding == Some(BindTarget::WindowsPad) {
-                    "Press button... (B/Esc)".into()
-                } else if cfg.windows_button == 0 {
-                    "< OFF >".into()
-                } else {
-                    format!(
-                        "< {}+{} >",
-                        config::button_name(cfg.manual_hands_off),
-                        config::button_name(cfg.windows_button)
-                    )
-                },
-                swatch: None,
-                bar: None,
-                highlight: st.binding == Some(BindTarget::WindowsPad),
             });
         }
 
@@ -3253,37 +3209,6 @@ fn build_rows(
                 )),
                 highlight: false,
             });
-            rows.push(RowRender {
-                label: "Sunvisor Hotkey (KB)".into(),
-                value: if st.binding == Some(BindTarget::VisorKey) {
-                    "Press key... (Esc = OFF)".into()
-                } else {
-                    format!(
-                        "[ {} ]",
-                        config::key::name(cfg.visor_key).to_ascii_uppercase()
-                    )
-                },
-                swatch: None,
-                bar: None,
-                highlight: st.binding == Some(BindTarget::VisorKey),
-            });
-            rows.push(RowRender {
-                label: "Sunvisor Pad Combo".into(),
-                value: if st.binding == Some(BindTarget::VisorPad) {
-                    "Press button... (B/Esc)".into()
-                } else if cfg.visor_button == 0 {
-                    "< OFF >".into()
-                } else {
-                    format!(
-                        "< {}+{} >",
-                        config::button_name(cfg.manual_hands_off),
-                        config::button_name(cfg.visor_button)
-                    )
-                },
-                swatch: None,
-                bar: None,
-                highlight: st.binding == Some(BindTarget::VisorPad),
-            });
             let aim_rows = [
                 ("Adjust Left Mirror", AimMirror::Left),
                 ("Adjust Right Mirror", AimMirror::Right),
@@ -3318,6 +3243,25 @@ fn build_rows(
                 } else {
                     "Default".into()
                 },
+                swatch: None,
+                bar: None,
+                highlight: false,
+            });
+        }
+
+        Tab::Controls => {
+            for target in BindTarget::ALL {
+                rows.push(RowRender {
+                    label: target.label().into(),
+                    value: target.value(cfg, st.binding),
+                    swatch: None,
+                    bar: None,
+                    highlight: st.binding == Some(target),
+                });
+            }
+            rows.push(RowRender {
+                label: "Reset Controls".into(),
+                value: "[Click / Enter]".into(),
                 swatch: None,
                 bar: None,
                 highlight: false,
@@ -3400,7 +3344,7 @@ pub fn draw(ov: &Overlay, _base: usize) {
 
     // Compute layout geometry identically for hit-testing and drawing.
     let s = (ov.height / 1080.0).clamp(0.65, 2.0);
-    let panel_w = (600.0 * s).min(ov.width - 32.0 * s);
+    let panel_w = (700.0 * s).min(ov.width - 32.0 * s);
     let row_h = 40.0 * s;
     let header_h = 84.0 * s;
     let footer_h = 48.0 * s;
@@ -3598,7 +3542,7 @@ pub fn draw(ov: &Overlay, _base: usize) {
     let cfg = config::snapshot();
     let dc = drivecam::config_snapshot();
     let cur_seat = drivecam::current_vehicle_seat();
-    let (tab, selected, scroll, rows, active_swatch_idx) = {
+    let (tab, selected, scroll, rows, active_swatch_idx, binding) = {
         let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
         st.clamp_cursor();
         let rows = build_rows(&st, &cfg, &dc, cur_seat);
@@ -3612,7 +3556,7 @@ pub fn draw(ov: &Overlay, _base: usize) {
         } else {
             None
         };
-        (st.tab, st.selected, st.scroll, rows, swatch_idx)
+        (st.tab, st.selected, st.scroll, rows, swatch_idx, st.binding)
     };
 
     let palette_h = if tab == Tab::Colors { 40.0 * s } else { 0.0 };
@@ -3951,6 +3895,8 @@ pub fn draw(ov: &Overlay, _base: usize) {
         "Click Swatch/Slider  |  WASD: Nav  |  Enter/Click: RGB  |  Q/E: Tabs"
     } else if tab == Tab::Mirrors {
         "Enter / A / Click Mirror: Live Aim (L-Stick/WASD + R-Stick/Mouse Look)"
+    } else if tab == Tab::Controls {
+        "Enter / A: Press to Bind  |  Left/Right: Change Pad Button"
     } else {
         "Mouse: Click & Drag  |  WASD: Move/Adjust  |  Q/E or LB/RB: Tabs"
     };
@@ -3965,10 +3911,11 @@ pub fn draw(ov: &Overlay, _base: usize) {
     );
     let menu_key_label = config::key::name(cfg.menu_key).to_ascii_uppercase();
     let hint2 = if tab == Tab::Mirrors {
-        "Note: Proper crisp mirror reflections require a launcher with full-res reflections."
-            .to_owned()
+        "Note: Crisp mirror reflections need full-resolution reflections.".to_owned()
+    } else if binding.is_some() {
+        "Esc: OFF  |  View / Back / Select: Cancel".to_owned()
     } else {
-        format!("Esc / B / {menu_key_label} / [X]: Close  |  Bind: Press Key (Esc = OFF)")
+        format!("Esc / B / {menu_key_label} / [X]: Close  |  Change Keys: CONTROLS tab")
     };
     draw_text(
         ov,
@@ -4406,17 +4353,16 @@ mod tests {
             let rows = build_rows(&st, &Config::default(), &DriveCamConfig::default(), seat);
             assert_eq!(rows.len(), st.row_count());
             for (i, label) in [
-                (2, "Repair"),
-                (3, "Traffic Density"),
-                (5, "Adjust This Vehicle's Camera"),
-                (6, "Camera Position From"),
-                (7, "Car Seat Height"),
-                (16, "Aircraft Seat Forward"),
-                (17, "Reset All Seat Offsets"),
-                (18, "Hazard Lights"),
-                (20, "Hazards Pad Combo"),
-                (21, "All Windows"),
-                (23, "Windows Pad Combo"),
+                (0, "Repair"),
+                (1, "Fill Fuel"),
+                (2, "Traffic Density"),
+                (4, "Adjust This Vehicle's Camera"),
+                (5, "Camera Position From"),
+                (6, "Car Seat Height"),
+                (15, "Aircraft Seat Forward"),
+                (16, "Reset All Seat Offsets"),
+                (17, "Hazard Lights"),
+                (18, "All Windows"),
             ] {
                 assert!(rows[i].label.starts_with(label), "{i}: {}", rows[i].label);
             }
@@ -4424,5 +4370,143 @@ mod tests {
                 assert_eq!(row.bar.is_some(), is_slider_row(&st, i), "{i}");
             }
         }
+    }
+
+    #[test]
+    fn fill_row_is_named_after_what_the_vehicle_runs_on() {
+        use crate::fuel::{Tank, set_for_test};
+        let _guard = TEST_OVERLAY_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let car = Some((0x1_0000, 1));
+        let shown = |tank: Option<Tank>, in_vehicle| {
+            set_for_test(car.filter(|_| in_vehicle), tank);
+            let row = fuel_row(in_vehicle);
+            (row.label, row.value)
+        };
+        let tank = |level, electric| Some(Tank { level, electric });
+        let row = |label: &str, value: &str| (label.to_owned(), value.to_owned());
+        assert_eq!(
+            shown(tank(0.42, false), true),
+            row("Fill Fuel", "42% [Click / Enter]")
+        );
+        assert_eq!(
+            shown(tank(1.0, true), true),
+            row("Charge Battery", "100% [Click / Enter]")
+        );
+        assert_eq!(shown(None, true), row("Fill Fuel", "No Tank"));
+        assert_eq!(shown(None, false), row("Fill Fuel", "(Enter Vehicle)"));
+        set_for_test(None, None);
+    }
+
+    #[test]
+    fn every_tab_draws_the_rows_it_counts() {
+        let mut st = MenuState::new();
+        for tab in TABS {
+            st.tab = tab;
+            let rows = build_rows(&st, &Config::default(), &DriveCamConfig::default(), None);
+            assert_eq!(rows.len(), st.row_count(), "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn controls_rows_edit_their_own_setting() {
+        for (i, target) in BindTarget::ALL.into_iter().enumerate() {
+            assert_eq!(target as usize, i);
+            let mut c = Config::default();
+            assert_eq!(matches!(target.slot(&mut c), Slot::Pad(_)), target.is_pad());
+            target.set(&mut c, 0x20);
+            let changed = BindTarget::ALL
+                .into_iter()
+                .filter(|t| t.get(&c) != t.get(&Config::default()));
+            assert_eq!(changed.collect::<Vec<_>>(), [target]);
+            // Label and prompt share one line, with 48 characters of room on Windows.
+            assert!(target.label().len() + target.value(&c, Some(target)).len() < 46);
+        }
+    }
+
+    #[test]
+    fn a_new_bind_trades_places_with_the_old_one() {
+        let mut c = Config::default();
+        BindTarget::ShiftUpPad.assign(&mut c, pad::X);
+        assert_eq!((c.manual_up, c.manual_down), (pad::X, pad::B));
+        // The speedometer combo keeps its own B.
+        assert_eq!(c.manual_hud_cycle, pad::B);
+        BindTarget::ShiftDownKey.assign(&mut c, u32::from(b'0'));
+        assert_eq!(c.manual_key_down, b'0');
+        assert_eq!(c.manual_key_hud_cycle, config::key::RBRACKET);
+        BindTarget::HoldPad.assign(&mut c, pad::RB);
+        assert_eq!((c.manual_hands_off, c.menu_button), (pad::RB, pad::DOWN));
+
+        // Left / right skips buttons already in use and can always reach OFF.
+        let mut seen = Vec::new();
+        loop {
+            BindTarget::ClutchPad.cycle(&mut c, 1);
+            if seen.contains(&c.manual_clutch) {
+                break;
+            }
+            seen.push(c.manual_clutch);
+        }
+        assert!(seen.contains(&0) && seen.contains(&pad::LB) && seen.contains(&pad::A));
+        assert!(![pad::X, pad::B, pad::RB].iter().any(|b| seen.contains(b)));
+    }
+
+    #[test]
+    fn a_bind_press_is_not_also_a_menu_press() {
+        let _guard = TEST_OVERLAY_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let press = |buttons: u32, ms: u64| filter_pad(buttons, 0.0, 0.0, (0.0, 0.0), at(ms));
+        let state = || STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = config::snapshot();
+        OPEN.store(true, Relaxed);
+        {
+            let mut st = state();
+            st.reset_inputs();
+            st.tab = Tab::Controls;
+            st.selected = BindTarget::RepairPad as usize;
+            adjust_selected(&mut st, 0, true, start);
+            assert_eq!(st.binding, Some(BindTarget::RepairPad));
+        }
+        // A opened the bind and is still held, then View cancels it.
+        press(pad::A, 16);
+        press(0, 32);
+        press(pad::VIEW, 48);
+        assert_eq!(state().binding, None);
+        assert_eq!(config::snapshot(), before);
+
+        press(0, 52);
+        state().begin_bind(BindTarget::RepairKey);
+        press(pad::VIEW, 56);
+        assert_eq!(state().binding, None);
+
+        // The hold button alone changes nothing; pressed as a combo, the other button is bound.
+        press(0, 64);
+        state().begin_bind(BindTarget::RepairPad);
+        press(0, 80);
+        press(before.manual_hands_off, 88);
+        assert_eq!(state().binding, Some(BindTarget::RepairPad));
+        assert_eq!(config::snapshot(), before);
+        press(before.manual_hands_off | pad::LS, 96);
+        press(before.manual_hands_off | pad::LS, 112);
+        assert_eq!(config::snapshot().repair_button, pad::LS);
+        assert_eq!(config::snapshot().manual_hands_off, before.manual_hands_off);
+
+        // LB binds, and holding it must not change tab.
+        press(0, 128);
+        state().begin_bind(BindTarget::RepairPad);
+        press(0, 144);
+        press(pad::LB, 160);
+        press(pad::LB, 176);
+        assert_eq!(config::snapshot().repair_button, pad::LB);
+        assert_eq!(state().tab, Tab::Controls);
+        assert_eq!(state().binding, None);
+        assert!(is_open());
+
+        config::update_live(|c| *c = before, false);
+        state().tab = Tab::Hud;
+        close_if_open();
     }
 }

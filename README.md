@@ -12,7 +12,7 @@
   <a href="https://ko-fi.com/villaininthisgame"><img src="https://img.shields.io/badge/support%20me-1f1f2e?style=for-the-badge&logo=kofi&logoColor=ff5e5b" alt="Support me on Ko-fi"></a>
   <br>
   <img src="https://img.shields.io/badge/game-1.0.2.1-1f1f2e?style=for-the-badge" alt="Game version 1.0.2.1">
-  <img src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux%20(PengVIn)-1f1f2e?style=for-the-badge" alt="Runs on Windows and Linux (PengVIn)">
+  <img src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux-1f1f2e?style=for-the-badge" alt="Runs on Windows and Linux">
   <img src="https://img.shields.io/badge/exe%20replacement-not%20needed-1f1f2e?style=for-the-badge" alt="No exe replacement needed">
 </p>
 
@@ -35,15 +35,15 @@
 
 **Villain-FPV** adds a first-person view on foot and in vehicles, a 5-layout speedometer with a live in-game settings & colour selector overlay, proper gated manual shifting (ported from `0xAuro/NativeTransmission`), the `fp-drivecam` head and per-vehicle seat dynamics, first-person exposure compensation, and a separate field of view for each of the four gameplay cameras. Everything can be tuned live in-game (`F6` or `Hold D-Pad Down + RB`) or in plain `.ini` files that reload live while you play. It runs natively on both systems:
 
-- **Windows:** one drop-in plugin, **`villain_fpv.dll`**, for VODKA, Tequila, LARP and Jaxe. It loads from the launcher's `mods\` folder; no `.exe` is replaced.
-- **Linux:** a native PengVIn mod, **`villain_fpv.so`**, dropped into the PengVIn `mods/` folder.
+- **Windows:** one drop-in plugin, **`villain_fpv.dll`**, loaded from your `mods\` folder; no `.exe` is replaced.
+- **Linux:** one native drop-in mod, **`villain_fpv.so`**, loaded from your `mods/` folder.
 
 **Download** the **[latest release](https://github.com/Villain-GH/Villain-FPV/releases/latest)**.
 
 | System | File |
 |---|---|
-| Windows | `Villain-FPV-v<version>-VODKA-LARP-plugin-windows-x64.zip` (or the bare `villain_fpv.dll`) |
-| Linux (PengVIn) | `Villain-FPV-v<version>-PengVIn-linux-x64.tar.gz` (or the bare `villain_fpv.so`) |
+| Windows | `Villain-FPV-v<version>-windows-x64.zip` (or the bare `villain_fpv.dll`) |
+| Linux | `Villain-FPV-v<version>-linux-x64.tar.gz` (or the bare `villain_fpv.so`) |
 
 **Author:** Villain ([Villain-GH](https://github.com/Villain-GH))
 **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
@@ -62,13 +62,14 @@
 ## What you can do
 
 ### Live In-Game Settings & Colour Overlay (`F6` / `Hold D-Pad Down + RB`)
-- **No text editing required.** Tune every Villain-FPV option live with instant preview and automatic `.ini` saving across 6 tabs:
-  - **HUD:** layout, units (`mph`/`kmh`/`off`), scale, opacity, X/Y position, demo preview on foot, **Odometer** on/off, **Odometer Counts** (all vehicles or per vehicle), **Realistic Mileage**, Windows HDR paper-white nits, and press-to-bind **Overlay Hotkey** (`menu_key` / `menu_button`).
+- **No text editing required.** Tune every Villain-FPV option live with instant preview and automatic `.ini` saving across 7 tabs:
+  - **HUD:** layout, units (`mph`/`kmh`/`off`), scale, opacity, X/Y position, demo preview on foot, **Odometer** on/off, **Odometer Counts** (all vehicles or per vehicle), **Realistic Mileage**, and Windows HDR paper-white nits.
   - **COLORS:** visual swatch picker (20 vivid presets + expandable fine R/G/B sliders) for all 7 speedometer zones (`low`, `mid`, `redline`, `needle`, `gear`, `nos`, `fuel`).
   - **SHIFTING:** manual/auto toggle, input mode, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, engine wear & scale, and opt-in engine stall.
   - **CAM / FOV:** first person, phone focus fix, **Distant LOD Fix (High FOV)** (keeps far-off textures & LODs sharp at 90°+), **Vehicle Entry Forward Fix** (stops 1P looking behind you when entering a vehicle), 1P Base Exposure & Speed Exposure Value (EV), DriveCam toggles, **Camera Motion** (overall strength of all drivecam movement), **Look Over Crests & Dips**, and all 4 camera FOVs.
-  - **VEHICLE:** one-click **Repair Current Vehicle** + press-to-bind **Repair Hotkey** (`repair_key` / `repair_button`), **Hazard Lights** and **All Windows** down/up, each with its own press-to-bind hotkey, live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`), **Adjust This Vehicle's Camera** (live, saved for each vehicle model), a **Camera Position From** switch between the vehicle's own position and its class one, and per-class seat offsets (`car`, `bike`, `quad`, `boat`, `aircraft`).
-  - **MIRRORS:** live power-mirror aiming for Left, Right, and Rearview mirrors (saved per vehicle) plus animated Driver & Passenger flip-down sunvisors with press-to-bind **Sunvisor Hotkey** (`visor_key` / `visor_button`, off by default).
+  - **VEHICLE:** one-click **Repair Current Vehicle** (also fills the tank or battery) and **Fill Fuel** (**Charge Battery** in an electric vehicle), **Hazard Lights** and **All Windows** down/up, live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`), **Adjust This Vehicle's Camera** (live, saved for each vehicle model), a **Camera Position From** switch between the vehicle's own position and its class one, and per-class seat offsets (`car`, `bike`, `quad`, `boat`, `aircraft`).
+  - **MIRRORS:** live power-mirror aiming for Left, Right, and Rearview mirrors (saved per vehicle) plus animated Driver & Passenger flip-down sunvisors.
+  - **CONTROLS:** every key and gamepad button in one list, press-to-bind: shifting, clutch, manual/auto, speedometer, overlay, repair, fill fuel, sunvisor, hazards and windows, plus a reset.
 
 ### Live First-Person Camera Position (Per Vehicle)
 - **Move your seat while you look:** pick **Adjust This Vehicle's Camera** in the `VEHICLE` tab. The menu collapses to a small bar, then **Left Stick** or **WASD / Arrows** moves the camera left/right and up/down, and `LT`/`RT` or `Q`/`E` moves it back/forward. **Right Stick** and **Mouse Look** stay free.
@@ -77,8 +78,8 @@
 ### Adjustable Vehicle Mirrors & Flip-Down Sunvisors
 - **Live Power-Mirror Aiming:** Pick **Adjust Left / Right / Rearview Mirror** in the `MIRRORS` tab to collapse the menu into a compact bottom HUD bar and aim the mirror smoothly with **Left Stick** or **WASD / Arrows**, while **Right Stick** and **Mouse Look** stay completely free so you can look straight at the mirror as you adjust it. Switch mirrors on the fly with `LB`/`RB` or `Q`/`E`, reset with `X`/`Backspace`, and save with `Enter`/`A`/`B`.
 - **Per-Vehicle Memory:** Every vehicle model remembers its own Left, Right, and Rearview mirror angles and re-applies them automatically whenever you get back in.
-- **Driver & Passenger Sunvisors:** Smoothly flip down the driver (`sunvisor_l`) or passenger (`sunvisor_r`) sunvisor from the `MIRRORS` tab or with your custom **Sunvisor Hotkey** (`visor_key` / `visor_button`, unbound by default) — the hotkey automatically detects whether you are in the driver or front passenger seat and flips your own visor.
-- > **Important — Full-Resolution Reflections Required:** Rotating a mirror steers its real-time ray-traced reflection directly, **but proper, crisp mirror reflections require a launcher that supports full-resolution reflections** (such as PengVIn with full-resolution Ultra reflections enabled). On stock/half-resolution reflection setups, mirror reflections will still angle with the mirror but will remain low-resolution/blurry.
+- **Driver & Passenger Sunvisors:** Smoothly flip down the driver (`sunvisor_l`) or passenger (`sunvisor_r`) sunvisor from the `MIRRORS` tab or with your own sunvisor hotkey (**CONTROLS** tab, off by default) — the hotkey automatically detects whether you are in the driver or front passenger seat and flips your own visor.
+- > **Important — Full-Resolution Reflections Required:** Rotating a mirror steers its real-time ray-traced reflection directly, **but proper, crisp mirror reflections need full-resolution reflections**. On stock/half-resolution reflection setups, mirror reflections will still angle with the mirror but will remain low-resolution/blurry.
 - **Safe with game menus, HDR and Framegen.** Renders through the same HDR-aware compositor as the speedometer (no extra window/ImGui hook), auto-closes whenever Pause, Map, Mod Shop, Cutscene or Photo Studio opens, and only clears dirty pixels.
 
 ### Speedometer & Cycle HUD
@@ -112,19 +113,19 @@
 
 ## Quick install
 
-### Windows (VODKA / Tequila / LARP / Jaxe)
-1. Extract the zip and copy **`villain_fpv.dll`** into your launcher's **`mods\`** folder (beside `vodka.exe`, `tequila.exe` or `larp.exe`, or **Mods -> Open folder** in the VODKA launcher). Do **not** replace your launcher's `.exe`.
-2. **Turn off your launcher's own first-person setting** (VODKA: **Settings -> Effects & Camera -> First-person view**, or `F7` in game). Left on, it forces first person and you can't switch back through the Camera Menu.
+### Windows
+1. Extract the zip and copy **`villain_fpv.dll`** into your **`mods\`** folder. Do **not** replace any `.exe`.
+2. **Turn off any other first-person setting or mod**, including one built into your launcher. Left on, it forces first person and you can't switch back through the Camera Menu.
 3. Start the game. On the first run `villain_fpv.ini` and `villain_fpv.log` appear in `mods\`.
 
-Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works there.
+Running the Windows version under Proton on Linux? The same `villain_fpv.dll` works there.
 
-### Linux (PengVIn)
+### Linux
 1. Close the title.
-2. Extract the archive and copy **`villain_fpv.so`** into your PengVIn **`mods/`** folder (`<pengvin>/mods/`, or the path set in `title.mods` in `config.toml`).
-3. Start the title. PengVIn loads the mod, and `villain_fpv.ini` appears beside it on the first run.
+2. Extract the archive and copy **`villain_fpv.so`** into your **`mods/`** folder.
+3. Start the title. `villain_fpv.ini` appears beside the mod on the first run.
 
-**Updating:** drop the new `villain_fpv.dll` / `villain_fpv.so` into `mods/` — Villain-FPV automatically cleans up any leftover `villain_fps.dll` / `villain_fps.so`, migrates `villain_fps.ini` to `villain_fpv.ini` (and PengVIn's `state.toml` entry), and keeps your `B` up / `X` down shift defaults intact.
+**Updating:** drop the new `villain_fpv.dll` / `villain_fpv.so` into `mods/` — Villain-FPV automatically cleans up any leftover `villain_fps.dll` / `villain_fps.so`, migrates `villain_fps.ini` to `villain_fpv.ini`, and keeps your `B` up / `X` down shift defaults intact.
 
 **Coming from v1.4.7 or older?** On the first launch the mod moves `fp-drivecam.ini` and `mirrors.ini` into `villain_fpv.ini`, then shortens that file to the settings you changed. Your old files stay beside it with `.old` at the end. To go back to an older version, delete the new `villain_fpv.ini` and remove `.old` from the old names.
 
@@ -138,6 +139,7 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 | --- | --- | --- |
 | Open Live Settings Overlay | Hold `D-Pad Down` + `RB` | `F6` (customizable) |
 | Repair Current Vehicle | Hold `D-Pad Down` + `repair_button` (off) | `repair_key` (press-to-bind in overlay / INI) |
+| Fill Fuel / Charge Battery | Hold `D-Pad Down` + `fuel_button` (off) | `fuel_key` (press-to-bind in overlay / INI) |
 | Flip Sunvisor (Your Seat) | Hold `D-Pad Down` + `visor_button` (off) | `visor_key` (press-to-bind in overlay / INI) |
 | Hazard Lights On / Off | Hold `D-Pad Down` + `hazards_button` (off) | `hazards_key` (press-to-bind in overlay / INI) |
 | Roll All Windows Down / Up | Hold `D-Pad Down` + `windows_button` (off) | `windows_key` (press-to-bind in overlay / INI) |
@@ -153,16 +155,16 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 | First Person | `View` / Camera Menu | `V` |
 | DriveCam On / Off (1P in car) | Hold `View` (0.5s) | Hold `V` (0.5s) |
 
-All bindings can be customised live in the overlay (click/Enter/A -> press key, `Esc` unbinds to `off`; LMB disallowed) or in `villain_fpv.ini` (`manual_up`, `manual_down`, `manual_clutch`, `manual_hands_off`, `manual_hud_cycle`, `manual_key_*`, `menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`, `hazards_key`, `hazards_button`, `windows_key`, `windows_button`).
+The shifting, clutch, speedometer, overlay, repair, fuel, sunvisor, hazard and window bindings can be changed live in the overlay's **CONTROLS** tab or in `villain_fpv.ini` (`manual_up`, `manual_down`, `manual_clutch`, `manual_hands_off`, `manual_hud_cycle`, `manual_key_*`, `menu_key`, `menu_button`, `repair_key`, `repair_button`, `fuel_key`, `fuel_button`, `visor_key`, `visor_button`, `hazards_key`, `hazards_button`, `windows_key`, `windows_button`).
 
 ### Changing Hotkeys
-- **In-game:** Open the overlay (`F6` or `Hold D-Pad Down + RB`) -> **HUD** tab -> select **Overlay Hotkey** (keyboard or gamepad) -> click or press `Enter` / `A` -> press your new key or button (`Esc` / `B` clears to `off`). **Repair Hotkey** is under **VEHICLE** and **Sunvisor Hotkey** is under **MIRRORS**.
-- **In `villain_fpv.ini`:** Edit `menu_key = F7` (or `F8`, `HOME`, `INSERT`, `off`, etc.), `menu_button`, `repair_key` / `repair_button`, `visor_key` / `visor_button`, or `manual_*` / `manual_key_*` — changes reload live within about two seconds of saving.
+- **In-game:** Open the overlay (`F6` or `Hold D-Pad Down + RB`) -> **CONTROLS** tab -> select a row (keyboard rows end in `(KB)`, gamepad rows in `(Pad)`) -> click or press `Enter` / `A` -> press your new key or button. `Esc` sets it to `off`; `View` / `Back` / `Select` cancels. If something else already used that key, the two swap.
+- **In `villain_fpv.ini`:** Edit `menu_key = F7` (or `F8`, `HOME`, `INSERT`, `off`, etc.), `menu_button`, `repair_key` / `repair_button`, `fuel_key` / `fuel_button`, `visor_key` / `visor_button`, or `manual_*` / `manual_key_*` — changes reload live within about two seconds of saving.
 
 ## Settings
 Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or edit `villain_fpv.ini` directly (reloaded live within about two seconds of saving, except `[mirrors]`, which loads at launch). All your settings are in that one file. It lists only what you changed; [`all-settings.ini`](all-settings.ini) shows every setting with its default, so to change one that is not in your file, add its line:
 
-- **Main settings:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `speedometer_odometer`, `speedometer_odometer_per_vehicle`, `speedometer_odometer_realism`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay/repair/sunvisor keys (`menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`, `hazards_key`, `hazards_button`, `windows_key`, `windows_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
+- **Main settings:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `speedometer_odometer`, `speedometer_odometer_per_vehicle`, `speedometer_odometer_realism`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay and vehicle keys (`menu_key`, `menu_button`, `repair_key`, `repair_button`, `fuel_key`, `fuel_button`, `visor_key`, `visor_button`, `hazards_key`, `hazards_button`, `windows_key`, `windows_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
 - **`[camera]`:** every drivecam setting, including `motion_scale`, `vertical_look_enabled`, `vertical_look_scale` and the per-class eye offsets (`car_eye_up_m`, `car_eye_fwd_m` and the bike, quad, boat and aircraft pairs), plus the camera position you saved for each vehicle. Camera positions apply with DriveCam motion on or off.
 - **`[mirrors]`:** Left, Right and Rearview mirror angles and sunvisor flip angle for each vehicle (added when you first adjust a vehicle's mirrors). On vehicles that fold their mirrors with the engine off, your angles apply once the mirrors are open, and a folded mirror cannot be aimed.
 
@@ -170,9 +172,9 @@ Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or 
 
 **Your mileage** is in its own file, `odometer.ini`, because it is saved every few seconds while you drive. Edit or copy it only with the game closed.
 
-**On PengVIn**, `.pengvin/data/<mod id>/` in the mods folder holds `odometer.ini` and a backup of `villain_fpv.ini`. If an update replaces the mod's folder, your mileage is still there and your settings are restored at the next launch. To reset to defaults, delete both copies of `villain_fpv.ini` with the game closed. On Windows both files stay beside the DLL.
+**On Linux**, the mod's own folder in the hidden data folder inside `mods/` holds `odometer.ini` and a backup of `villain_fpv.ini`. If an update replaces the mod's folder, your mileage is still there and your settings are restored at the next launch. To reset to defaults, delete both copies of `villain_fpv.ini` with the game closed. On Windows both files stay beside the DLL.
 
-On PengVIn the four FOV rows start at `default`, so PengVIn's own Pause Menu FOV sliders keep working until you set a number.
+On Linux the four FOV rows start at `default`, so any FOV sliders in the Pause Menu keep working until you set a number.
 
 ### Suggested FOV values (horizontal degrees at 16:9)
 
@@ -186,12 +188,12 @@ On PengVIn the four FOV rows start at `default`, so PengVIn's own Pause Menu FOV
 ## Troubleshooting
 - **Stuck in first person, or the Camera Menu won't leave it:** turn off your launcher's own first-person setting (see Quick install), or set `first_person = false` to keep only the launcher's.
 - **Windows Defender or SmartScreen blocks the DLL:** a few scanners flag game hooks as suspicious. Add your `mods\` folder to the Windows Security exclusions, and before extracting right-click the zip, choose **Properties** and tick **Unblock**. You can check every file against `SHA256SUMS.txt` on the release.
-- **Something doesn't work:** post your log with the bug report: `villain_fpv.log` in `mods\` on Windows, or the mod's log in the PengVIn Launcher on Linux. Lines start with the part they come from, such as `transmission:`, `overlay:`, `fp-drivecam:` or `speedometer:`.
+- **Something doesn't work:** post your log with the bug report: `villain_fpv.log` in `mods\` on Windows, or the mod's log on Linux. Lines start with the part they come from, such as `transmission:`, `overlay:`, `fp-drivecam:` or `speedometer:`.
 - **Linux:** close the title before replacing `villain_fpv.so`; copying over it while the game runs can crash it.
 
 ## Building from source
 ```bash
-# Linux (PengVIn native .so)
+# Linux (native .so)
 cargo build --release
 cp target/release/libvillain_fpv.so target/release/villain_fpv.so
 

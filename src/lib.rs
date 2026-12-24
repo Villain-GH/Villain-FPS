@@ -15,6 +15,7 @@ mod dial;
 mod drivecam;
 mod exposure;
 mod fov;
+mod fuel;
 mod manual_gearbox;
 mod mileage;
 mod mirror_lod;

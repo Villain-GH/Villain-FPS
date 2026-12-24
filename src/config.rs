@@ -328,6 +328,8 @@ pub struct Config {
     pub menu_button: u32,
     pub repair_key: u8,
     pub repair_button: u32,
+    pub fuel_key: u8,
+    pub fuel_button: u32,
     pub visor_key: u8,
     pub visor_button: u32,
     pub hazards_key: u8,
@@ -400,6 +402,8 @@ impl Default for Config {
             menu_button: pad::RB,
             repair_key: 0,
             repair_button: 0,
+            fuel_key: 0,
+            fuel_button: 0,
             visor_key: 0,
             visor_button: 0,
             hazards_key: 0,
@@ -576,6 +580,16 @@ impl Config {
                         cfg.repair_button = b;
                     }
                 }
+                "fuel_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.fuel_key = vk;
+                    }
+                }
+                "fuel_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.fuel_button = b;
+                    }
+                }
                 "visor_key" => {
                     if let Some(vk) = key::parse(val) {
                         cfg.visor_key = vk;
@@ -623,12 +637,12 @@ impl Config {
                     _ => {}
                 },
                 "manual_up" | "shift_up" => {
-                    if let Some(b) = pad::named(val) {
+                    if let Some(b) = parse_pad_or_off(val) {
                         cfg.manual_up = b;
                     }
                 }
                 "manual_down" | "shift_down" => {
-                    if let Some(b) = pad::named(val) {
+                    if let Some(b) = parse_pad_or_off(val) {
                         cfg.manual_down = b;
                     }
                 }
@@ -833,7 +847,7 @@ impl Config {
                 _ => {}
             }
         }
-        if cfg.manual_up == cfg.manual_down {
+        if cfg.manual_up == cfg.manual_down && cfg.manual_up != 0 {
             cfg.manual_up = pad::B;
             cfg.manual_down = pad::X;
         }
@@ -900,6 +914,8 @@ impl Config {
             ("menu_button", button_name(cfg.menu_button).to_owned()),
             ("repair_key", key::name(cfg.repair_key)),
             ("repair_button", button_name(cfg.repair_button).to_owned()),
+            ("fuel_key", key::name(cfg.fuel_key)),
+            ("fuel_button", button_name(cfg.fuel_button).to_owned()),
             ("visor_key", key::name(cfg.visor_key)),
             ("visor_button", button_name(cfg.visor_button).to_owned()),
             ("hazards_key", key::name(cfg.hazards_key)),
@@ -909,6 +925,22 @@ impl Config {
             ("manual_enabled", cfg.manual_enabled.to_string()),
             ("manual_start_on", cfg.manual_start_on.to_string()),
             ("manual_input", cfg.manual_input.as_ini().to_owned()),
+            ("manual_up", button_name(cfg.manual_up).to_owned()),
+            ("manual_down", button_name(cfg.manual_down).to_owned()),
+            ("manual_clutch", button_name(cfg.manual_clutch).to_owned()),
+            (
+                "manual_hands_off",
+                button_name(cfg.manual_hands_off).to_owned(),
+            ),
+            (
+                "manual_hud_cycle",
+                button_name(cfg.manual_hud_cycle).to_owned(),
+            ),
+            ("manual_key_up", key::name(cfg.manual_key_up)),
+            ("manual_key_down", key::name(cfg.manual_key_down)),
+            ("manual_key_clutch", key::name(cfg.manual_key_clutch)),
+            ("manual_key_toggle", key::name(cfg.manual_key_toggle)),
+            ("manual_key_hud_cycle", key::name(cfg.manual_key_hud_cycle)),
             ("manual_idle_creep", cfg.manual_idle_creep.to_string()),
             (
                 "manual_creep_strength",
@@ -939,7 +971,10 @@ impl Config {
             ("mirror_lod_enabled", cfg.mirror_lod_enabled.to_string()),
             ("mirror_globe_m", format!("{:.1}", cfg.mirror_globe_m)),
             ("mirror_cone_m", format!("{:.1}", cfg.mirror_cone_m)),
-            ("mirror_cone_angle_deg", format!("{:.1}", cfg.mirror_cone_angle_deg)),
+            (
+                "mirror_cone_angle_deg",
+                format!("{:.1}", cfg.mirror_cone_angle_deg),
+            ),
             (
                 "vehicle_entry_forward",
                 cfg.vehicle_entry_forward.to_string(),
@@ -1152,6 +1187,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         menu_button: pad::RB,
         repair_key: 0,
         repair_button: 0,
+        fuel_key: 0,
+        fuel_button: 0,
         visor_key: 0,
         visor_button: 0,
         hazards_key: 0,
@@ -1424,7 +1461,7 @@ pub fn cleanup_legacy_install(mod_dir: &Path, self_filename: Option<&str>) {
         && let Some(updated) = migrate_pengvin_state_toml(&text)
         && fs::write(&state_path, updated).is_ok()
     {
-        crate::log("villain-fpv: migrated PengVIn state.toml entry from villain_fps");
+        crate::log("villain-fpv: migrated state.toml entry from villain_fps");
     }
 }
 
@@ -1555,7 +1592,10 @@ mod tests {
 
     #[test]
     fn saving_lists_only_changed_settings() {
-        let mut cfg = Config::default();
+        let mut cfg = Config {
+            manual_hands_off: pad::LB,
+            ..Config::default()
+        };
         let start = "# mine\nmanual_hands_off = LB\nspeed_unit = kmh\n";
         // An old name for a setting must not win over the value now in use.
         let text = Config::update_ini_text(start, &cfg);
@@ -1565,7 +1605,23 @@ mod tests {
         assert_eq!(changed, format!("{text}speedometer = kmh\n"));
         cfg.speedometer = SpeedoUnits::Mph;
         assert_eq!(Config::update_ini_text(&changed, &cfg), text);
-        assert_eq!(Config::update_ini_text("", &cfg), "");
+        assert_eq!(Config::update_ini_text("", &Config::default()), "");
+    }
+
+    #[test]
+    fn every_key_and_button_survives_a_save() {
+        let mut cfg = Config::default();
+        for (up, down) in [(pad::X, pad::B), (pad::LEFT, pad::VIEW), (0, 0)] {
+            (cfg.manual_up, cfg.manual_down) = (up, down);
+            let text = Config::update_ini_text("shift_up = RB\n", &cfg);
+            assert_eq!(Config::parse(&text), cfg, "{text}");
+        }
+        for vk in (0..=u8::MAX).filter(|&vk| key::parse(&key::name(vk)) == Some(vk)) {
+            cfg.manual_key_up = vk;
+            cfg.manual_key_toggle = vk;
+            let text = Config::update_ini_text("", &cfg);
+            assert_eq!(Config::parse(&text), cfg, "{text}");
+        }
     }
 
     #[test]

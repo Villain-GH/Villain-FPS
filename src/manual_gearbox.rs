@@ -142,6 +142,7 @@ static KEY_REPAIR_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_VISOR_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_HAZARDS_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_WINDOWS_BTN: AtomicU32 = AtomicU32::new(0);
+static KEY_FUEL_BTN: AtomicU32 = AtomicU32::new(0);
 
 static KB_UP: AtomicU32 = AtomicU32::new(crate::config::key::LBRACKET as u32);
 static KB_DOWN: AtomicU32 = AtomicU32::new(crate::config::key::RBRACKET as u32);
@@ -298,6 +299,7 @@ pub fn apply_config(cfg: &Config, initial: bool) {
     KEY_VISOR_BTN.store(cfg.visor_button, Relaxed);
     KEY_HAZARDS_BTN.store(cfg.hazards_button, Relaxed);
     KEY_WINDOWS_BTN.store(cfg.windows_button, Relaxed);
+    KEY_FUEL_BTN.store(cfg.fuel_button, Relaxed);
 
     KB_UP.store(u32::from(cfg.manual_key_up), Relaxed);
     KB_DOWN.store(u32::from(cfg.manual_key_down), Relaxed);
@@ -632,9 +634,9 @@ struct PadSide {
     repair_ours: bool,
     visor_was_down: bool,
     visor_ours: bool,
-    /// Hazards, windows.
-    extra_was_down: [bool; 2],
-    extra_ours: [bool; 2],
+    /// Hazards, windows, fuel.
+    extra_was_down: [bool; 3],
+    extra_ours: [bool; 3],
 }
 
 impl PadSide {
@@ -653,8 +655,8 @@ impl PadSide {
             repair_ours: false,
             visor_was_down: false,
             visor_ours: false,
-            extra_was_down: [false; 2],
-            extra_ours: [false; 2],
+            extra_was_down: [false; 3],
+            extra_ours: [false; 3],
         }
     }
 }
@@ -668,8 +670,8 @@ struct StepOut {
     menu_toggled: bool,
     repair_triggered: bool,
     visor_toggled: bool,
-    /// Hazards, windows.
-    extra: [bool; 2],
+    /// Hazards, windows, fuel.
+    extra: [bool; 3],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -688,7 +690,7 @@ fn step(
     menu_btn_mask: u32,
     repair_btn_mask: u32,
     visor_btn_mask: u32,
-    extra_masks: [u32; 2],
+    extra_masks: [u32; 3],
     can_open_menu: bool,
 ) -> StepOut {
     let masks = [keys.0, keys.1];
@@ -700,7 +702,7 @@ fn step(
     let mut menu_toggled = false;
     let mut repair_triggered = false;
     let mut visor_toggled = false;
-    let mut extra = [false; 2];
+    let mut extra = [false; 3];
 
     let hands_off = hands_off_mask != 0 && (buttons & hands_off_mask != 0);
     if hands_off {
@@ -974,7 +976,7 @@ pub fn filter_pad(
         menu_btn_mask,
         repair_btn_mask,
         visor_btn_mask,
-        [KEY_HAZARDS_BTN.load(Relaxed), KEY_WINDOWS_BTN.load(Relaxed)],
+        [&KEY_HAZARDS_BTN, &KEY_WINDOWS_BTN, &KEY_FUEL_BTN].map(|b| b.load(Relaxed)),
         !menu,
     );
     drop(side);
@@ -996,6 +998,9 @@ pub fn filter_pad(
     }
     if so.extra[1] {
         crate::mirrors::request_windows();
+    }
+    if so.extra[2] {
+        crate::fuel::request_fill();
     }
 
     let mut out_buttons = so.buttons;
@@ -2156,6 +2161,7 @@ pub fn main_thread_tick(base: usize) {
     }
     unsafe {
         crate::mirrors::tick_controls(base, veh_opt.as_ref().map(|v| (v.ptr, v.handle)));
+        crate::fuel::tick(base, veh_opt.as_ref().map(|v| (v.ptr, v.handle)));
     }
     let land_veh = veh_opt.filter(|v| v.is_land_geared);
     let in_land = land_veh.is_some();
@@ -2472,7 +2478,7 @@ mod tests {
                 pad::RB,
                 pad::Y,
                 pad::LB,
-                [pad::RS, pad::LS],
+                [pad::RS, pad::LS, pad::UP],
                 true,
             )
         };
@@ -2509,17 +2515,17 @@ mod tests {
         assert_eq!(v2.buttons & pad::LB, 0);
         let _ = call(&mut side, 0, 200);
 
-        // Same latch for hazards (DOWN + RS) and windows (DOWN + LS).
-        for (i, btn) in [pad::RS, pad::LS].into_iter().enumerate() {
+        // Same latch for hazards (DOWN + RS), windows (DOWN + LS) and fuel (DOWN + UP).
+        for (i, btn) in [pad::RS, pad::LS, pad::UP].into_iter().enumerate() {
             let at = 220 + 100 * i as u64;
             let _ = call(&mut side, pad::DOWN, at);
             let e1 = call(&mut side, pad::DOWN | btn, at + 20);
-            assert_eq!(e1.extra, [i == 0, i == 1]);
+            assert_eq!(e1.extra, [i == 0, i == 1, i == 2]);
             assert_eq!(e1.buttons & btn, 0);
             let e2 = call(&mut side, pad::DOWN | btn, at + 40);
-            assert_eq!(e2.extra, [false; 2]);
+            assert_eq!(e2.extra, [false; 3]);
             let e3 = call(&mut side, btn, at + 60);
-            assert_eq!((e3.extra, e3.buttons & btn), ([false; 2], 0));
+            assert_eq!((e3.extra, e3.buttons & btn), ([false; 3], 0));
             let _ = call(&mut side, 0, at + 80);
         }
     }

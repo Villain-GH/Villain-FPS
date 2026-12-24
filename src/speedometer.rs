@@ -12,6 +12,7 @@ use crate::config::{Config, SpeedoLayout, SpeedoUnits};
 use crate::dial::{
     self, Colors as DialColors, Dial, Kind as GaugeKind, Level as GaugeLevel, Style as DialStyle,
 };
+use crate::fuel::Tank;
 use crate::manual_gearbox::{self, GEAR_PARK, GEAR_REVERSE, GearboxShown};
 
 const ABOARD: usize = 0x856_87f7;
@@ -19,10 +20,6 @@ const SPEED: usize = 0x9e2_a960;
 const VELOCITY: usize = 0x9e2_a954;
 const HEADING: usize = 0x856_8800;
 const NOS: usize = 0x74d_fc8c;
-const FUEL: usize = 0x74d_fc80;
-const ENGINE: usize = 0x74d_fc9c;
-const ENGINE_ELECTRIC: u8 = 4;
-const AT_WHEEL: usize = 0x74e_1760;
 
 const MAX_SPEED: f32 = 150.0;
 const MOVING: f32 = 0.1;
@@ -44,7 +41,7 @@ struct Reading {
     gearbox: Option<GearboxShown>,
     reversing: bool,
     nos: Option<f32>,
-    fuel: Option<(f32, bool)>,
+    fuel: Option<Tank>,
 }
 
 const DEMO: Reading = Reading {
@@ -60,7 +57,10 @@ const DEMO: Reading = Reading {
     }),
     reversing: false,
     nos: Some(0.64),
-    fuel: Some((0.38, false)),
+    fuel: Some(Tank {
+        level: 0.38,
+        electric: false,
+    }),
 };
 
 /// The odometer as the Manual 6 layout draws it.
@@ -100,8 +100,6 @@ struct State {
     gearbox: Option<GearboxShown>,
     reading: Option<Reading>,
     nos_seen: bool,
-    fuel_start: Option<f32>,
-    fuel_seen: bool,
     canvas: Option<CanvasCache>,
     odo_strip: Option<OdoStrip>,
     painter: dial::Painter,
@@ -134,8 +132,6 @@ static STATE: Mutex<State> = Mutex::new(State {
     gearbox: None,
     reading: None,
     nos_seen: false,
-    fuel_start: None,
-    fuel_seen: false,
     canvas: None,
     odo_strip: None,
     painter: dial::Painter::new(),
@@ -321,8 +317,6 @@ impl State {
         let Some(speed) = speed else {
             self.gearbox = None;
             self.nos_seen = false;
-            self.fuel_start = None;
-            self.fuel_seen = false;
             if self.demo || menu_open {
                 return Some(DEMO);
             }
@@ -337,19 +331,6 @@ impl State {
             .filter(|l| l.is_finite())
             .map_or(0.0, |l| l.clamp(0.0, 1.0));
         self.nos_seen |= nos > 0.0;
-        let fuel = (crate::read_mem::<u8>(base + AT_WHEEL) == Some(1))
-            .then(|| crate::read_mem::<f32>(base + FUEL))
-            .flatten()
-            .filter(|l| l.is_finite())
-            .map(|l| l.clamp(0.0, 1.0))
-            .and_then(|level| {
-                let start = *self.fuel_start.get_or_insert(level);
-                self.fuel_seen |= (level - start).abs() > 1e-4;
-                self.fuel_seen.then_some((
-                    level,
-                    crate::read_mem::<u8>(base + ENGINE) == Some(ENGINE_ELECTRIC),
-                ))
-            });
         let gearbox = if manual_gearbox::non_land_vehicle() {
             self.gearbox = None;
             None
@@ -371,7 +352,7 @@ impl State {
             gearbox,
             reversing: manual_gearbox::brake_held(),
             nos: self.nos_seen.then_some(nos),
-            fuel,
+            fuel: crate::fuel::current(),
         })
     }
 }
@@ -489,14 +470,14 @@ fn draw_dial_canvas(
             percent: (nos.clamp(0.0, 1.0) * 100.0).round() as u8,
         });
     }
-    if let Some((fuel, electric)) = r.fuel {
+    if let Some(tank) = r.fuel {
         gauges.push(GaugeLevel {
-            kind: if electric {
+            kind: if tank.electric {
                 GaugeKind::Charge
             } else {
                 GaugeKind::Fuel
             },
-            percent: (fuel.clamp(0.0, 1.0) * 100.0).round() as u8,
+            percent: (tank.level * 100.0).round() as u8,
         });
     }
     let d = Dial {
@@ -944,15 +925,15 @@ fn draw_man6(
     if let Some(nos) = r.nos {
         draw_bar("NOS", nos, rgb_f(colors.nos, [0.47, 0.75, 1.0, 0.95]));
     }
-    if let Some((fuel, electric)) = r.fuel {
-        let def = if electric {
+    if let Some(tank) = r.fuel {
+        let def = if tank.electric {
             [0.36, 0.87, 0.51, 0.95]
         } else {
             [1.0, 0.77, 0.36, 0.95]
         };
         draw_bar(
-            if electric { "CHARGE" } else { "FUEL" },
-            fuel,
+            if tank.electric { "CHARGE" } else { "FUEL" },
+            tank.level,
             rgb_f(colors.fuel, def),
         );
     }
