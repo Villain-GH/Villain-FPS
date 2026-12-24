@@ -72,7 +72,7 @@
 
 ### Live First-Person Camera Position (Per Vehicle)
 - **Move your seat while you look:** pick **Adjust This Vehicle's Camera** in the `VEHICLE` tab. The menu collapses to a small bar, then **Left Stick** or **WASD / Arrows** moves the camera left/right and up/down, and `LT`/`RT` or `Q`/`E` moves it back/forward. **Right Stick** and **Mouse Look** stay free.
-- **Saved per vehicle model** in `villain_fpv.ini`, up to 25 cm each way. `X`/`Backspace` returns to the default for that vehicle type. Needs DriveCam on.
+- **Saved per vehicle model** in `villain_fpv.ini`, up to 25 cm each way. `X`/`Backspace` returns to the default for that vehicle type. Works with DriveCam motion on or off.
 
 ### Adjustable Vehicle Mirrors & Flip-Down Sunvisors
 - **Live Power-Mirror Aiming:** Pick **Adjust Left / Right / Rearview Mirror** in the `MIRRORS` tab to collapse the menu into a compact bottom HUD bar and aim the mirror smoothly with **Left Stick** or **WASD / Arrows**, while **Right Stick** and **Mouse Look** stay completely free so you can look straight at the mirror as you adjust it. Switch mirrors on the fly with `LB`/`RB` or `Q`/`E`, reset with `X`/`Backspace`, and save with `Enter`/`A`/`B`.
