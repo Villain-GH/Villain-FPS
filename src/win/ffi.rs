@@ -163,6 +163,9 @@ unsafe extern "system" {
     pub fn DisableThreadLibraryCalls(h_lib_module: *mut c_void) -> i32;
 }
 
+/// Held while stopping threads: two of our own threads must never stop each other.
+static TURN: Mutex<()> = Mutex::new(());
+
 /// Every other thread of the game, stopped until this is dropped.
 struct Frozen(Vec<*mut c_void>);
 
@@ -255,13 +258,12 @@ pub struct Writable {
     len: usize,
     old: u32,
     _frozen: Frozen,
-    /// Two of our own threads must never stop each other. Released last.
+    /// Released last.
     _turn: MutexGuard<'static, ()>,
 }
 
 impl Writable {
     fn new(addr: usize, len: usize, protect: u32) -> Option<Self> {
-        static TURN: Mutex<()> = Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let frozen = Frozen::outside(&(addr..addr + len));
         let mut old = 0u32;
@@ -380,6 +382,7 @@ mod tests {
                     std::hint::spin_loop();
                 }
             });
+            let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
             let frozen = Frozen::suspend(&other_thread_ids());
             let anywhere = frozen.any_inside(&(0x1_0000..usize::MAX));
             let nowhere = frozen.any_inside(&(0..1));
