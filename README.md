@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/Villain-GH/Villain-FPV/releases/latest"><img src="https://img.shields.io/github/v/release/Villain-GH/Villain-FPV?style=for-the-badge&label=stable&color=b91c1c" alt="Latest stable release"></a>
-  <a href="https://github.com/Villain-GH/Villain-FPV/releases"><img src="https://img.shields.io/github/downloads/Villain-GH/Villain-FPV/total?style=for-the-badge&label=downloads&color=2f855a" alt="Downloads"></a>
+  <a href="https://github.com/Villain-GH/Villain-FPV/releases"><img src="https://raw.githubusercontent.com/Villain-GH/Villain-FPV/badges/downloads.svg" alt="Downloads"></a>
   <a href="https://github.com/Villain-GH/Villain-FPV/stargazers"><img src="https://img.shields.io/github/stars/Villain-GH/Villain-FPV?style=for-the-badge&color=ffd678" alt="Stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-8a5cff?style=for-the-badge" alt="License: GPL-3.0-or-later"></a>
   <br>
