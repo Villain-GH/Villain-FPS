@@ -926,6 +926,8 @@ pub mod veh_controls {
     const SET_DETAIL_PRO: [u8; 8] = [0x89, 0x91, 0xa8, 0x04, 0x00, 0x00, 0x45, 0x00];
     const DRAW_ENTITY_OFF: u64 = 0x08;
     const DRAW_FORCED_DETAIL_OFF: u64 = 0x4a8;
+    /// The title's own ASCII copy of the plate text, the one it keeps with a stored vehicle.
+    const DRAW_PLATE_OFF: u64 = 0x508;
     const DRAW_CURRENT_DETAIL_OFF: u64 = 0x4ac;
     const DETAIL_AUTO: i32 = -1;
 
@@ -1013,6 +1015,17 @@ pub mod veh_controls {
             let (comp, _) = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_DRAW)?;
             let owner = read::<u64>(comp + DRAW_ENTITY_OFF)? & !0xf;
             (owner == veh_ptr).then_some(comp)
+        }
+    }
+
+    /// The vehicle's plate text, all zero when it has no plate.
+    pub unsafe fn plate_text(base: usize, veh_ptr: u64, veh_handle: u32) -> Option<[u8; 8]> {
+        if base == 0 || !ptr_ok(veh_ptr) {
+            return None;
+        }
+        unsafe {
+            let comp = draw_comp(base, veh_ptr, veh_handle)?;
+            read::<u64>(comp + DRAW_PLATE_OFF).map(u64::to_le_bytes)
         }
     }
 

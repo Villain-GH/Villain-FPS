@@ -90,6 +90,8 @@ struct State {
     pos_y: f32,
     demo: bool,
     odometer: bool,
+    odometer_per_vehicle: bool,
+    odometer_realism: bool,
     colors: DialColors,
     last: Option<Instant>,
     last_draw: Option<Instant>,
@@ -114,6 +116,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     pos_y: 84.0,
     demo: false,
     odometer: true,
+    odometer_per_vehicle: false,
+    odometer_realism: false,
     colors: DialColors {
         low: None,
         mid: None,
@@ -147,6 +151,8 @@ pub fn apply_config(cfg: &Config) {
     s.pos_y = cfg.speedometer_y;
     s.demo = cfg.speedometer_demo;
     s.odometer = cfg.speedometer_odometer;
+    s.odometer_per_vehicle = cfg.speedometer_odometer_per_vehicle;
+    s.odometer_realism = cfg.speedometer_odometer_realism;
     s.colors = cfg.dial_colors;
 }
 
@@ -268,7 +274,9 @@ fn gear_text(r: &Reading) -> String {
 
 impl State {
     fn odometer(&self) -> Option<dial::Odometer> {
-        self.odometer.then(|| crate::odometer::reading(self.units))
+        self.odometer.then(|| {
+            crate::odometer::reading(self.units, self.odometer_per_vehicle, self.odometer_realism)
+        })
     }
 
     /// Brings the odometer's canvas up to date, or returns `None` when it is off.

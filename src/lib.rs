@@ -16,6 +16,7 @@ mod drivecam;
 mod exposure;
 mod fov;
 mod manual_gearbox;
+mod mileage;
 mod mirrors;
 mod odometer;
 mod overlay_menu;

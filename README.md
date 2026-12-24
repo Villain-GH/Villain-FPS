@@ -62,7 +62,7 @@
 
 ### Live In-Game Settings & Colour Overlay (`F6` / `Hold D-Pad Down + RB`)
 - **No text editing required.** Tune every Villain-FPV option live with instant preview and automatic `.ini` saving across 6 tabs:
-  - **HUD:** layout, units (`mph`/`kmh`/`off`), scale, opacity, X/Y position, demo preview on foot, **Odometer** on/off, Windows HDR paper-white nits, and press-to-bind **Overlay Hotkey** (`menu_key` / `menu_button`).
+  - **HUD:** layout, units (`mph`/`kmh`/`off`), scale, opacity, X/Y position, demo preview on foot, **Odometer** on/off, **Odometer Counts** (all vehicles or per vehicle), **Realistic Mileage**, Windows HDR paper-white nits, and press-to-bind **Overlay Hotkey** (`menu_key` / `menu_button`).
   - **COLORS:** visual swatch picker (20 vivid presets + expandable fine R/G/B sliders) for all 7 speedometer zones (`low`, `mid`, `redline`, `needle`, `gear`, `nos`, `fuel`).
   - **SHIFTING:** manual/auto toggle, input mode, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, engine wear & scale, and opt-in engine stall.
   - **CAM / FOV:** first person, phone focus fix, **Distant LOD Fix (High FOV)** (keeps far-off textures & LODs sharp at 90°+), **Vehicle Entry Forward Fix** (stops 1P looking behind you when entering a vehicle), 1P Base Exposure & Speed Exposure Value (EV), DriveCam toggles, and all 4 camera FOVs.
@@ -82,7 +82,8 @@
 
 ### Speedometer & Cycle HUD
 - **Five looks + Off:** `dial` (classic round dial with eased needle, gear ring, `MAN`/`AUTO`, NOS and fuel/charge bars), `forza` (sweeping tach arc and gear badge), `nfs` (segmented neon RPM blocks with a shift light), `man6` (compact digital box), `gear` (minimal gear-only badge with RPM strip) and `off`.
-- **Rolling odometer:** one running total across every vehicle, in miles or km to match your speed units. The number wheels roll like a real one as you drive. It shows on the `dial`, `forza`, `nfs` and `man6` layouts and keeps counting while hidden. Turn it off in the **HUD** tab or with `speedometer_odometer = false`.
+- **Rolling odometer:** one running total across every vehicle, or each vehicle's own distance (**Odometer Counts**, `speedometer_odometer_per_vehicle`), in miles or km to match your speed units. The number wheels roll like a real one as you drive. It shows on the `dial`, `forza`, `nfs` and `man6` layouts and keeps counting while hidden. Turn it off in the **HUD** tab or with `speedometer_odometer = false`.
+- **Realistic mileage (optional):** with per-vehicle counting, every vehicle starts with a random mileage. Newer and nicer vehicles tend to have few miles, older and rougher ones many. Turn it on with **Realistic Mileage** or `speedometer_odometer_realism = true`. Vehicles are told apart by model and plate, so ones without a plate share a distance per model.
 
   <img src="docs/odometer.gif" alt="Close-up of the odometer wheels rolling from 9999.9 to 10000.0 miles" width="420">
 
@@ -154,9 +155,9 @@ All bindings can be customised live in the overlay (click/Enter/A -> press key, 
 ## Settings
 Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or edit the `.ini` files directly (reloaded live every second):
 
-- **`villain_fpv.ini`:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `speedometer_odometer`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay/repair/sunvisor keys (`menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
+- **`villain_fpv.ini`:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `speedometer_odometer`, `speedometer_odometer_per_vehicle`, `speedometer_odometer_realism`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay/repair/sunvisor keys (`menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
 - **`fp-drivecam.ini`:** every drivecam setting, including the per-class eye offsets (`car_eye_up_m`, `car_eye_fwd_m` and the bike, quad, boat and aircraft pairs).
-- **`odometer.ini`:** total distance travelled in all vehicles, saved every few seconds while you drive. Edit it only with the game closed.
+- **`odometer.ini`:** distance travelled in all vehicles and in each one, saved every few seconds while you drive. Edit it only with the game closed.
 - **`mirrors.ini`:** per-vehicle saved Left, Right, and Rearview mirror yaw/pitch angles and sunvisor flip angle (created automatically when you adjust a vehicle's mirrors).
 
 On PengVIn the four FOV rows start at `default`, so PengVIn's own Pause Menu FOV sliders keep working until you set a number.

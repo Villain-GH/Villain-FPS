@@ -294,6 +294,8 @@ pub struct Config {
     pub speedometer_y: f32,
     pub speedometer_demo: bool,
     pub speedometer_odometer: bool,
+    pub speedometer_odometer_per_vehicle: bool,
+    pub speedometer_odometer_realism: bool,
     pub hdr_paper_white_nits: f32,
     pub dial_colors: DialColors,
 
@@ -358,6 +360,8 @@ impl Default for Config {
             speedometer_y: 84.0,
             speedometer_demo: false,
             speedometer_odometer: true,
+            speedometer_odometer_per_vehicle: false,
+            speedometer_odometer_realism: false,
             hdr_paper_white_nits: 250.0,
             dial_colors: DialColors::default(),
 
@@ -434,8 +438,13 @@ impl Config {
             "speedometer_y = 84.0\n",
             "# demo: show speedometer on foot with sample values (true | false)\n",
             "speedometer_demo = false\n",
-            "# odometer: show the total distance travelled in all vehicles (true | false)\n",
+            "# odometer: show the distance travelled (true | false)\n",
             "speedometer_odometer = true\n",
+            "# per_vehicle: true = each vehicle's own distance, false = one total for all vehicles\n",
+            "speedometer_odometer_per_vehicle = false\n",
+            "# realism: vehicles start with random mileage, low on new ones and high on old ones\n",
+            "# (true | false, needs speedometer_odometer_per_vehicle = true)\n",
+            "speedometer_odometer_realism = false\n",
             "# hdr_paper_white_nits: Windows HDR overlay brightness in nits (80 to 1000, default 250)\n",
             "hdr_paper_white_nits = 250\n",
             "\n",
@@ -622,6 +631,16 @@ impl Config {
                 "speedometer_odometer" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.speedometer_odometer = b;
+                    }
+                }
+                "speedometer_odometer_per_vehicle" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.speedometer_odometer_per_vehicle = b;
+                    }
+                }
+                "speedometer_odometer_realism" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.speedometer_odometer_realism = b;
                     }
                 }
                 "menu_key" => {
@@ -897,6 +916,14 @@ impl Config {
             ("speedometer_demo", cfg.speedometer_demo.to_string()),
             ("speedometer_odometer", cfg.speedometer_odometer.to_string()),
             (
+                "speedometer_odometer_per_vehicle",
+                cfg.speedometer_odometer_per_vehicle.to_string(),
+            ),
+            (
+                "speedometer_odometer_realism",
+                cfg.speedometer_odometer_realism.to_string(),
+            ),
+            (
                 "hdr_paper_white_nits",
                 format!("{:.0}", cfg.hdr_paper_white_nits),
             ),
@@ -1119,6 +1146,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         speedometer_y: 84.0,
         speedometer_demo: false,
         speedometer_odometer: true,
+        speedometer_odometer_per_vehicle: false,
+        speedometer_odometer_realism: false,
         hdr_paper_white_nits: 250.0,
         dial_colors: DialColors {
             low: None,

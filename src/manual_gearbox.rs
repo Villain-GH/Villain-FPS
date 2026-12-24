@@ -1935,6 +1935,7 @@ struct ProbeState {
     brake_veh_handle: u32,
     /// Vehicle (`ptr`, `handle`) this mod locked to its highest detail level.
     detail_veh: Option<(u64, u32)>,
+    odometer_veh: Option<((u64, u32), u32, [u8; 8])>,
     redline_sec: f32,
     accum_damage_hp: f32,
     stall_sec: f32,
@@ -1951,6 +1952,7 @@ impl ProbeState {
             brake_veh_ptr: 0,
             brake_veh_handle: 0,
             detail_veh: None,
+            odometer_veh: None,
             redline_sec: 0.0,
             accum_damage_hp: 0.0,
             stall_sec: 0.0,
@@ -1975,6 +1977,22 @@ impl ProbeState {
             }
             self.detail_veh = veh;
         }
+    }
+
+    /// Tells the odometer which vehicle the player is in, when that or its plate changes.
+    fn track_odometer(&mut self, base: usize, veh: Option<(u64, u32)>) {
+        let seen = veh.map(|(ptr, handle)| {
+            let model = unsafe { crate::drivecam::vehicle_model_hash(ptr) }.unwrap_or(0);
+            let plate = unsafe { veh_controls::plate_text(base, ptr, handle) }.unwrap_or_default();
+            ((ptr, handle), model, plate)
+        });
+        if let Some((id, model, plate)) = seen
+            && self.odometer_veh != seen
+        {
+            let same = self.odometer_veh.is_some_and(|(old, ..)| old == id);
+            crate::odometer::enter(crate::odometer::Vehicle::new(model, plate), same);
+        }
+        self.odometer_veh = seen;
     }
 
     fn release_brake_hold(&mut self, base: usize) {
@@ -2067,6 +2085,7 @@ pub fn main_thread_tick(base: usize) {
     let veh_opt = crate::drivecam::player_veh_info(base);
     IN_ANY_VEH.store(i8::from(veh_opt.is_some()), Relaxed);
     st.hold_detail(base, veh_opt.as_ref().map(|v| (v.ptr, v.handle)));
+    st.track_odometer(base, veh_opt.as_ref().map(|v| (v.ptr, v.handle)));
     if veh_opt.is_some() {
         crate::odometer::add(speed, dt);
     }
