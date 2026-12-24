@@ -86,8 +86,8 @@ const SETTLE_SECS: f32 = 0.3;
 const UNFOLD_SECS: f32 = 3.0;
 /// Hands off the mirrors after the engine starts or stops, so the game can move them.
 const ENGINE_HOLD_SECS: f32 = 1.0;
-/// Time to turn from the open position to the saved angles.
-const EASE_SECS: f32 = 0.25;
+/// Time to turn from wherever the game left the mirror to the saved angles.
+const EASE_SECS: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoneKind {
@@ -194,6 +194,10 @@ struct MirrorTrack {
     still_secs: f32,
     /// Somewhere other than its open position and not because of us.
     away: bool,
+    away_secs: f32,
+    /// Where the mirror was when we took it over, and how far it has turned from there (0 to 1).
+    from: Option<[f32; 4]>,
+    ease: f32,
 }
 
 impl MirrorTrack {
@@ -204,7 +208,39 @@ impl MirrorTrack {
         }
     }
 
+    /// The pose to send now on the way to `target`. It starts where the mirror is, so that taking
+    /// it over never makes it jump.
+    fn glide(&mut self, live: [f32; 4], target: [f32; 4], dt: f32) -> [f32; 4] {
+        let from = *self.from.get_or_insert(live);
+        self.ease = (self.ease + dt / EASE_SECS).min(1.0);
+        if self.ease >= 1.0 {
+            return target;
+        }
+        let t = smooth(self.ease);
+        let dot: f32 = from.iter().zip(target).map(|(a, b)| a * b).sum();
+        let sign = if dot < 0.0 { -1.0 } else { 1.0 };
+        quat_normalize(std::array::from_fn(|i| {
+            from[i] * (1.0 - t) + target[i] * sign * t
+        }))
+    }
+
     fn step(
+        &mut self,
+        live: [f32; 4],
+        open: Option<[f32; 4]>,
+        engine_on: bool,
+        hold: bool,
+        dt: f32,
+    ) -> MirrorStep {
+        let step = self.judge(live, open, engine_on, hold, dt);
+        if step == MirrorStep::Wait {
+            self.from = None;
+            self.ease = 0.0;
+        }
+        step
+    }
+
+    fn judge(
         &mut self,
         live: [f32; 4],
         open: Option<[f32; 4]>,
@@ -226,6 +262,11 @@ impl MirrorTrack {
         }
         let near = angle_deg(open.unwrap_or(NO_TURN), live) < NEAR_DEG;
         self.away = !ours && !near;
+        self.away_secs = if self.away { self.away_secs + dt } else { 0.0 };
+        if self.away_secs > SETTLE_SECS {
+            // The game has it now. A mirror swinging past our old pose is still the game's.
+            self.sent = [None; 8];
+        }
         if hold {
             self.still_secs = 0.0;
             return MirrorStep::Wait;
@@ -262,7 +303,6 @@ struct BoneSlot {
     /// `base_q` is the open position, not just the first one seen.
     known: bool,
     track: MirrorTrack,
-    ease: f32,
 }
 
 impl BoneSlot {
@@ -283,8 +323,10 @@ impl BoneSlot {
             seen: None,
             still_secs: 0.0,
             away: false,
+            away_secs: 0.0,
+            from: None,
+            ease: 0.0,
         },
-        ease: 1.0,
     };
 }
 
@@ -1114,7 +1156,6 @@ unsafe fn apply_bones(
     }
 
     let remap_base = buf + (active_slots as usize) * (TRANSFORM_STRIDE * 2) + 0x30;
-    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
     let adj = st.current_adjust();
     let targets: [(f32, f32); 5] = [
         (adj.left_yaw_deg, adj.left_pitch_deg),
@@ -1146,6 +1187,7 @@ unsafe fn apply_bones(
             bs.applied = false;
             continue;
         }
+        let mut live_mirror = NO_TURN;
         if i < 3 {
             let local_ptr = buf + (bs.slot as usize) * TRANSFORM_STRIDE;
             let (Some(q), Some(pos), Some(scale)) = (
@@ -1170,12 +1212,7 @@ unsafe fn apply_bones(
                 ));
             }
             match step {
-                MirrorStep::Wait => {
-                    if bs.track.away {
-                        bs.ease = 0.0;
-                    }
-                    continue;
-                }
+                MirrorStep::Wait => continue,
                 MirrorStep::Turn => {}
                 MirrorStep::Learn => {
                     (bs.base_q, bs.base_pos, bs.base_scale) = (live, pos, scale);
@@ -1188,10 +1225,9 @@ unsafe fn apply_bones(
                     ));
                 }
             }
-            bs.ease = (bs.ease + dt / EASE_SECS).min(1.0);
+            live_mirror = live;
         }
-        let ease = smooth(bs.ease);
-        let (yaw_deg, pitch_deg) = (targets[i].0 * ease, targets[i].1 * ease);
+        let (yaw_deg, pitch_deg) = targets[i];
         let nonzero = yaw_deg.abs() > 1e-3 || pitch_deg.abs() > 1e-3;
         if !nonzero && !bs.applied && bs.reset_frames == 0 {
             continue;
@@ -1215,12 +1251,13 @@ unsafe fn apply_bones(
                 } else {
                     (bs.parent_obj_q, bs.base_obj_q)
                 };
-                mirror_local_quat(
+                let target = mirror_local_quat(
                     cur_parent_obj_q,
                     cur_base_obj_q,
                     yaw_deg.to_radians(),
                     pitch_deg.to_radians(),
-                )
+                );
+                bs.track.glide(live_mirror, target, dt)
             } else {
                 // Sunvisors: hinge around their bone-local X axis along the roof header.
                 let q_delta = quat_axis_angle([1.0, 0.0, 0.0], pitch_deg.to_radians());
@@ -1292,6 +1329,10 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 
 fn quat_conj(q: [f32; 4]) -> [f32; 4] {
     [-q[0], -q[1], -q[2], q[3]]
+}
+
+fn smooth(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn angle_deg(a: [f32; 4], b: [f32; 4]) -> f32 {
@@ -1501,6 +1542,8 @@ mod tests {
         live: [f32; 4],
         saved_deg: f32,
         hold: f32,
+        /// The most we turned it in one frame.
+        jump: f32,
     }
 
     impl Sim {
@@ -1511,6 +1554,7 @@ mod tests {
                 live: yaw(live_deg),
                 saved_deg: 15.0,
                 hold: 0.0,
+                jump: 0.0,
             }
         }
 
@@ -1527,8 +1571,11 @@ mod tests {
                     self.open = Some(self.live);
                 }
                 if step != MirrorStep::Wait {
-                    self.live = quat_mul(yaw(self.saved_deg), self.open.unwrap());
-                    self.track.sent(self.live);
+                    let target = quat_mul(yaw(self.saved_deg), self.open.unwrap());
+                    let q = self.track.glide(self.live, target, TICK);
+                    self.jump = self.jump.max(angle_deg(self.live, q));
+                    self.live = q;
+                    self.track.sent(q);
                 }
             }
         }
@@ -1575,9 +1622,31 @@ mod tests {
     }
 
     #[test]
+    fn taking_a_mirror_over_never_makes_it_jump() {
+        // Getting back in while it still shows our pose.
+        let mut m = Sim::new(15.0, Some(0.0));
+        m.run(5.0, true, |_| None);
+        assert!(m.is_at(15.0) && m.jump < 0.1, "{}", m.jump);
+
+        // The game puts it back to its open position when the engine starts.
+        m.hold = ENGINE_HOLD_SECS;
+        m.run(3.0, true, |t| (t < 0.5).then_some(0.0));
+        assert!(m.is_at(15.0) && m.jump < 1.5, "{}", m.jump);
+
+        // It folds, then opens slowly past the saved angle. We must not grab it on the way.
+        m.hold = ENGINE_HOLD_SECS;
+        m.run(6.0, false, |t| {
+            (0.2..=1.7).contains(&t).then_some(94.0 * (t - 0.2) / 1.5)
+        });
+        m.hold = ENGINE_HOLD_SECS;
+        m.run(4.0, true, |t| (t <= 3.0).then_some(94.0 * (1.0 - t / 3.0)));
+        assert!(m.is_at(15.0) && m.jump < 1.5, "{}", m.jump);
+    }
+
+    #[test]
     fn ordinary_mirrors_turn_at_once_and_never_drift() {
         let mut m = Sim::new(0.0, None);
-        m.run(0.5, false, |_| None);
+        m.run(1.0, false, |_| None);
         assert!(m.is_at(15.0));
         for engine_on in [true, false, true] {
             m.hold = ENGINE_HOLD_SECS;
