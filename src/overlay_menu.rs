@@ -119,13 +119,13 @@ enum AimTarget {
     Camera,
 }
 
-/// Camera travel at full stick, and with a key or shoulder button held, in m/s.
+/// Camera travel at full stick or trigger, and with a key held, in m/s.
 const CAMERA_STICK_M_PER_SEC: f32 = 0.12;
 const CAMERA_KEY_M_PER_SEC: f32 = 0.08;
 /// Camera travel per D-Pad press, in metres.
 const CAMERA_DPAD_STEP_M: f32 = 0.005;
 
-/// Left Stick response in `-1.0..=1.0`: axial deadzone (0.18 per axis) so pure horizontal or
+/// Stick and trigger response in `-1.0..=1.0`: axial deadzone (0.18 per axis) so pure horizontal or
 /// vertical pushes don't drift on the other axis, plus cubic fine curve.
 fn stick_curve(v: f32) -> f32 {
     let av = v.abs();
@@ -141,12 +141,12 @@ fn axis(neg: bool, pos: bool) -> f32 {
     f32::from(i8::from(pos) - i8::from(neg))
 }
 
-/// Camera travel for one pad poll: Left Stick left/right and up/down, LB/RB back/forward.
-fn camera_pad_delta(buttons: u32, left_x: f32, left_y: f32, dt: f32) -> EyeOffset {
+/// Camera travel for one pad poll: Left Stick left/right and up/down, LT/RT back/forward.
+fn camera_pad_delta(left_x: f32, left_y: f32, (lt, rt): (f32, f32), dt: f32) -> EyeOffset {
     EyeOffset {
         side: stick_curve(left_x) * CAMERA_STICK_M_PER_SEC * dt,
         up: stick_curve(left_y) * CAMERA_STICK_M_PER_SEC * dt,
-        fwd: axis(buttons & pad::LB != 0, buttons & pad::RB != 0) * CAMERA_KEY_M_PER_SEC * dt,
+        fwd: (stick_curve(rt) - stick_curve(lt)) * CAMERA_STICK_M_PER_SEC * dt,
     }
 }
 
@@ -624,6 +624,7 @@ impl MenuState {
             AimTarget::Camera => AIM_CAMERA,
         };
         AIM_MODE.store(mode, Relaxed);
+        crate::log(&format!("overlay: live adjust started ({target:?})"));
     }
 
     fn row_count(&self) -> usize {
@@ -638,7 +639,7 @@ impl MenuState {
             }
             Tab::Shifting => 13,
             Tab::CamFov => 20,
-            Tab::Seats => 27,
+            Tab::Seats => 24,
             Tab::Mirrors => 9,
         }
     }
@@ -838,7 +839,14 @@ fn pick_active_mirror(start: AimMirror, dir: i32) -> Option<AimMirror> {
 /// are consumed; `MENU` (Start) passes through so pausing immediately opens the game Pause Menu.
 /// In Mirror Aim Mode, Left Stick smoothly aims the selected mirror (zeroed to the game) while
 /// Right Stick passes straight through so you can look at the mirror.
-pub fn filter_pad(buttons: u32, left_x: f32, left_y: f32, now: Instant) -> (u32, f32, f32) {
+/// `triggers` (left, right) move the camera back/forward while its position is being adjusted.
+pub fn filter_pad(
+    buttons: u32,
+    left_x: f32,
+    left_y: f32,
+    triggers: (f32, f32),
+    now: Instant,
+) -> (u32, f32, f32) {
     if !is_open() {
         return (buttons, left_x, left_y);
     }
@@ -945,7 +953,7 @@ pub fn filter_pad(buttons: u32, left_x: f32, left_y: f32, now: Instant) -> (u32,
                 }
                 st.aim_pad_x_held = x_down;
 
-                nudge_camera(camera_pad_delta(buttons, left_x, left_y, dt));
+                nudge_camera(camera_pad_delta(left_x, left_y, triggers, dt));
 
                 // D-Pad 5 mm precision nudges.
                 let up = st.pad_keys[0].step(buttons & pad::UP != 0, now, true);
@@ -1443,15 +1451,6 @@ fn adjust_fov(cur: f32, dir: i32) -> f32 {
     }
 }
 
-/// The `VEHICLE` tab's three "This Vehicle" sliders, top to bottom.
-fn camera_row_value(eye: &mut EyeOffset, row: usize) -> &mut f32 {
-    match row {
-        6 => &mut eye.up,
-        7 => &mut eye.side,
-        _ => &mut eye.fwd,
-    }
-}
-
 /// True when `(st.tab, row)` is a draggable slider row.
 fn is_slider_row(st: &MenuState, row: usize) -> bool {
     match st.tab {
@@ -1459,11 +1458,7 @@ fn is_slider_row(st: &MenuState, row: usize) -> bool {
         Tab::Colors => matches!(color_row_kind(st, row), ColorRow::Rgb(_, _)),
         Tab::Shifting => matches!(row, 5 | 7 | 9 | 11),
         Tab::CamFov => matches!(row, 4 | 5 | 8 | 11 | 13 | 14 | 16..=19),
-        Tab::Seats => {
-            matches!(row, 3 | 4 | 10..=19)
-                || (matches!(row, 6..=8)
-                    && drivecam::current_vehicle_seat().is_some_and(|(_, h)| h != 0))
-        }
+        Tab::Seats => matches!(row, 3 | 4 | 7..=16),
         Tab::Mirrors => row == 2 && crate::mirrors::live_status().is_some(),
     }
 }
@@ -1619,19 +1614,8 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
                 let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
                 config::update_live(|c| c.parked_density = v, false);
                 cfg_dirty = true;
-            } else if (6..=8).contains(&row) {
-                if let Some((cls, hash)) = drivecam::current_vehicle_seat()
-                    && hash != 0
-                {
-                    let mut eye = drivecam::vehicle_eye(cls, hash);
-                    let v = (((-0.25 + f * 0.50) * 200.0).round() / 200.0).clamp(-0.25, 0.25);
-                    *camera_row_value(&mut eye, row) = v;
-                    drivecam::set_vehicle_eye_override(hash, Some(eye));
-                } else {
-                    handled = false;
-                }
-            } else if (10..20).contains(&row) {
-                let ci = row - 10;
+            } else if (7..17).contains(&row) {
+                let ci = row - 7;
                 let v = (((-0.25 + f * 0.50) * 200.0).round() / 200.0).clamp(-0.25, 0.25);
                 let key = match ci {
                     0 => "car_eye_up_m",
@@ -2160,17 +2144,17 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     );
                     cfg_dirty = true;
                 }
-            } else if st.selected == 21 {
+            } else if st.selected == 18 {
                 if confirm {
                     crate::mirrors::request_hazards();
                 }
-            } else if st.selected == 22 {
+            } else if st.selected == 19 {
                 if confirm {
                     st.binding = Some(BindTarget::HazardsKey);
                     st.bind_wait_kb_release = true;
                     st.bind_wait_pad_release = false;
                 }
-            } else if st.selected == 23 {
+            } else if st.selected == 20 {
                 if confirm && dir == 0 {
                     st.binding = Some(BindTarget::HazardsPad);
                     st.bind_wait_pad_release = true;
@@ -2182,17 +2166,17 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     );
                     cfg_dirty = true;
                 }
-            } else if st.selected == 24 {
+            } else if st.selected == 21 {
                 if confirm {
                     crate::mirrors::request_windows();
                 }
-            } else if st.selected == 25 {
+            } else if st.selected == 22 {
                 if confirm {
                     st.binding = Some(BindTarget::WindowsKey);
                     st.bind_wait_kb_release = true;
                     st.bind_wait_pad_release = false;
                 }
-            } else if st.selected == 26 {
+            } else if st.selected == 23 {
                 if confirm && dir == 0 {
                     st.binding = Some(BindTarget::WindowsPad);
                     st.bind_wait_pad_release = true;
@@ -2228,24 +2212,14 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 if confirm && drivecam::current_vehicle_seat().is_some_and(|(_, h)| h != 0) {
                     st.begin_aim(AimTarget::Camera, now);
                 }
-            } else if (6..=8).contains(&st.selected) {
-                if dir != 0
-                    && let Some((cls, hash)) = drivecam::current_vehicle_seat()
-                    && hash != 0
-                {
-                    let mut eye = drivecam::vehicle_eye(cls, hash);
-                    let v = camera_row_value(&mut eye, st.selected);
-                    *v = (((*v + dir as f32 * 0.005) * 200.0).round() / 200.0).clamp(-0.25, 0.25);
-                    drivecam::set_vehicle_eye_override(hash, Some(eye));
-                }
-            } else if st.selected == 9 {
+            } else if st.selected == 6 {
                 if confirm
                     && let Some((_, hash)) = drivecam::current_vehicle_seat()
                     && hash != 0
                 {
                     drivecam::set_vehicle_eye_override(hash, None);
                 }
-            } else if st.selected == 20 {
+            } else if st.selected == 17 {
                 if confirm {
                     let def = DriveCamConfig::default();
                     let pairs = [
@@ -2279,8 +2253,8 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                         &pairs,
                     );
                 }
-            } else if (10..20).contains(&st.selected) && dir != 0 {
-                let ci = st.selected - 10;
+            } else if (7..17).contains(&st.selected) && dir != 0 {
+                let ci = st.selected - 7;
                 let delta = dir as f32 * 0.005;
                 let step = |v: f32| (((v + delta) * 200.0).round() / 200.0).clamp(-0.25, 0.25);
                 let cur = drivecam::config_snapshot();
@@ -2966,66 +2940,35 @@ fn build_rows(
                 bar: Some((cfg.parked_density / 3.0, [0.35, 0.85, 0.55, 0.95])),
                 highlight: false,
             });
-            if let Some((cls, hash)) = cur_seat
-                && hash != 0
-            {
-                let saved = drivecam::vehicle_eye_override(hash).is_some();
-                let eye = drivecam::vehicle_eye(cls, hash);
-                let tag = if saved { "SAVED" } else { "CLASS" };
-                rows.push(RowRender {
-                    label: format!("Adjust Camera Live ({tag})"),
-                    value: "[Click / Enter]".into(),
-                    swatch: None,
-                    bar: None,
-                    highlight: true,
-                });
-                for (label, v) in [
-                    ("This Vehicle Up/Down", eye.up),
-                    ("This Vehicle Left/Right", eye.side),
-                    ("This Vehicle Forward/Back", eye.fwd),
-                ] {
-                    rows.push(RowRender {
-                        label: label.into(),
-                        value: fmt_m(v),
-                        swatch: None,
-                        bar: Some(((v + 0.25) / 0.50, [1.0, 0.78, 0.28, 0.98])),
-                        highlight: true,
-                    });
-                }
-                rows.push(RowRender {
-                    label: "Clear This Vehicle Override".into(),
-                    value: if saved {
-                        "[Click / Enter]".into()
-                    } else {
-                        "Using Class".into()
+            let eye = cur_seat
+                .filter(|&(_, hash)| hash != 0)
+                .map(|(cls, hash)| drivecam::vehicle_eye(cls, hash));
+            let saved = cur_seat.is_some_and(|(_, h)| drivecam::vehicle_eye_override(h).is_some());
+            rows.push(RowRender {
+                label: "Adjust This Vehicle's Camera".into(),
+                value: eye.map_or_else(
+                    || "(Enter Vehicle)".into(),
+                    |e| {
+                        let cm = |v: f32| v * 100.0;
+                        format!(
+                            "S:{:+.0} U:{:+.0} F:{:+.0} [Aim]",
+                            cm(e.side),
+                            cm(e.up),
+                            cm(e.fwd)
+                        )
                     },
-                    swatch: None,
-                    bar: None,
-                    highlight: false,
-                });
-            } else {
-                for label in [
-                    "Adjust Camera Live",
-                    "This Vehicle Up/Down",
-                    "This Vehicle Left/Right",
-                    "This Vehicle Forward/Back",
-                ] {
-                    rows.push(RowRender {
-                        label: label.into(),
-                        value: "(Enter Vehicle)".into(),
-                        swatch: None,
-                        bar: None,
-                        highlight: false,
-                    });
-                }
-                rows.push(RowRender {
-                    label: "Clear This Vehicle Override".into(),
-                    value: "--".into(),
-                    swatch: None,
-                    bar: None,
-                    highlight: false,
-                });
-            }
+                ),
+                swatch: None,
+                bar: None,
+                highlight: saved,
+            });
+            rows.push(RowRender {
+                label: "Reset This Vehicle's Camera".into(),
+                value: if saved { "[Click / Enter]" } else { "Default" }.into(),
+                swatch: None,
+                bar: None,
+                highlight: false,
+            });
             let is_cur = |c: VehicleClass| cur_class == Some(c);
             let air_cur = matches!(
                 cur_class,
@@ -4062,7 +4005,7 @@ fn draw_aim_hud(ov: &Overlay, target: AimMirror, adj: crate::mirrors::MirrorAdju
 fn draw_camera_hud(ov: &Overlay, eye: EyeOffset) {
     let dc = drivecam::config_snapshot();
     let help = if dc.enabled {
-        "L-Stick / WASD: Move   |   R-Stick / Mouse: Look   |   LB/RB or Q/E: Back / Forward"
+        "L-Stick / WASD: Move   |   R-Stick / Mouse: Look   |   LT/RT or Q/E: Back / Forward"
     } else {
         "Turn on DriveCam Enabled in the CAM/FOV tab to see camera changes"
     };
@@ -4260,7 +4203,7 @@ mod tests {
         }
 
         // Idle gamepad polls first: clears aim_wait_pad_release only, NOT aim_wait_kb_release.
-        let (_, lx, ly) = filter_pad(0, 0.5, -0.5, now + Duration::from_millis(16));
+        let (_, lx, ly) = filter_pad(0, 0.5, -0.5, (0.0, 0.0), now + Duration::from_millis(16));
         assert_eq!((lx, ly), (0.0, 0.0));
         assert!(is_aiming_mirror());
 
@@ -4286,7 +4229,13 @@ mod tests {
         // Keyboard idle poll must NOT clear bind_wait_pad_release.
         let _ = filter_keyboard(&[], false, now + Duration::from_millis(64));
         // Gamepad still holding A must wait for release instead of immediately auto-binding A.
-        let (_, lx2, ly2) = filter_pad(pad::A, 0.8, 0.8, now + Duration::from_millis(80));
+        let (_, lx2, ly2) = filter_pad(
+            pad::A,
+            0.8,
+            0.8,
+            (0.0, 0.0),
+            now + Duration::from_millis(80),
+        );
         assert_eq!((lx2, ly2), (0.0, 0.0));
         {
             let st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -4352,20 +4301,24 @@ mod tests {
             (a.side - side).abs() < 1e-5 && (a.up - up).abs() < 1e-5 && (a.fwd - fwd).abs() < 1e-5
         };
         // Stick right / up move right / up; inside the deadzone nothing moves.
-        assert!(near(camera_pad_delta(0, 1.0, 0.1, 0.05), 0.006, 0.0, 0.0));
-        assert!(near(camera_pad_delta(0, 0.1, -1.0, 0.05), 0.0, -0.006, 0.0));
         assert!(near(
-            camera_pad_delta(pad::RB, 0.0, 0.0, 0.05),
+            camera_pad_delta(1.0, 0.1, (0.0, 0.0), 0.05),
+            0.006,
             0.0,
-            0.0,
-            0.004
+            0.0
         ));
         assert!(near(
-            camera_pad_delta(pad::LB, 0.0, 0.0, 0.05),
+            camera_pad_delta(0.1, -1.0, (0.0, 0.0), 0.05),
             0.0,
-            0.0,
-            -0.004
+            -0.006,
+            0.0
         ));
+        // RT moves forward, LT back; a light touch does nothing and both together cancel out.
+        let triggers = |lt: f32, rt: f32| camera_pad_delta(0.0, 0.0, (lt, rt), 0.05);
+        assert!(near(triggers(0.0, 1.0), 0.0, 0.0, 0.006));
+        assert!(near(triggers(1.0, 0.0), 0.0, 0.0, -0.006));
+        assert!(near(triggers(0.1, 0.1), 0.0, 0.0, 0.0));
+        assert!(near(triggers(1.0, 1.0), 0.0, 0.0, 0.0));
         assert!(near(
             camera_key_delta(|k| k == b'A', 0.05),
             -0.004,
@@ -4388,14 +4341,32 @@ mod tests {
 
         // Entered with A still held: stays in until A is released and pressed again.
         start(now);
-        let _ = filter_pad(pad::A, 0.0, 0.0, now + Duration::from_millis(16));
+        let _ = filter_pad(
+            pad::A,
+            0.0,
+            0.0,
+            (0.0, 0.0),
+            now + Duration::from_millis(16),
+        );
         assert!(is_aiming() && !is_aiming_mirror());
-        let _ = filter_pad(0, 0.0, 0.0, now + Duration::from_millis(32));
-        // LB/RB move the camera here; they must not switch to a mirror.
-        let (b, lx, ly) = filter_pad(pad::RB, 0.9, 0.9, now + Duration::from_millis(48));
+        let _ = filter_pad(0, 0.0, 0.0, (0.0, 0.0), now + Duration::from_millis(32));
+        // LB/RB must not switch to a mirror here.
+        let (b, lx, ly) = filter_pad(
+            pad::RB,
+            0.9,
+            0.9,
+            (0.0, 1.0),
+            now + Duration::from_millis(48),
+        );
         assert_eq!((b, lx, ly), (0, 0.0, 0.0));
         assert!(is_aiming() && !is_aiming_mirror());
-        let _ = filter_pad(pad::A, 0.0, 0.0, now + Duration::from_millis(64));
+        let _ = filter_pad(
+            pad::A,
+            0.0,
+            0.0,
+            (0.0, 0.0),
+            now + Duration::from_millis(64),
+        );
         assert!(!is_aiming() && is_open());
 
         // Keyboard: Q/E keep the mode, Esc leaves it without closing the menu.
@@ -4408,5 +4379,33 @@ mod tests {
         assert!(!is_aiming() && is_open());
 
         close_if_open();
+    }
+
+    #[test]
+    fn vehicle_tab_rows_match_their_numbers() {
+        let mut st = MenuState::new();
+        st.tab = Tab::Seats;
+        for seat in [None, Some((VehicleClass::Car, 0xD3E3_CCE2))] {
+            let rows = build_rows(&st, &Config::default(), &DriveCamConfig::default(), seat);
+            assert_eq!(rows.len(), st.row_count());
+            for (i, label) in [
+                (2, "Repair"),
+                (3, "Traffic Density"),
+                (5, "Adjust This Vehicle's Camera"),
+                (6, "Reset This Vehicle's Camera"),
+                (7, "Car Seat Height"),
+                (16, "Aircraft Seat Forward"),
+                (17, "Reset All Seat Offsets"),
+                (18, "Hazard Lights"),
+                (20, "Hazards Pad Combo"),
+                (21, "All Windows"),
+                (23, "Windows Pad Combo"),
+            ] {
+                assert!(rows[i].label.starts_with(label), "{i}: {}", rows[i].label);
+            }
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(row.bar.is_some(), is_slider_row(&st, i), "{i}");
+            }
+        }
     }
 }
