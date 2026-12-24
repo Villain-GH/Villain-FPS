@@ -2596,6 +2596,10 @@ mod tests {
 
     #[test]
     fn boat_and_aircraft_allow_repair_and_hud_cycle_hotkeys() {
+        // Cycling the layout saves, so this must not run alongside the ini watcher test.
+        let _guard = crate::overlay_menu::TEST_OVERLAY_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let prev_any = IN_ANY_VEH.swap(1, Relaxed);
         let prev_land = IN_LAND_VEH.swap(0, Relaxed);
         let prev_rep = KB_REPAIR.swap(b'R' as u32, Relaxed);

@@ -15,7 +15,7 @@ Running VODKA / LARP under Proton? Use the Windows `villain_fpv.dll`.
 
 **Updating:** drop the new `villain_fpv.dll` / `villain_fpv.so` into `mods/` — Villain-FPV automatically removes any old `villain_fps.dll` / `villain_fps.so` install and migrates `villain_fps.ini` (and PengVIn `state.toml`) to `villain_fpv`.
 
-**Coming from v1.4.7 or older?** On the first launch the mod moves `fp-drivecam.ini` and `mirrors.ini` into `villain_fpv.ini` and renames the old files to `.old`, so keep them in the same folder until then. To go back to an older version, remove `.old` from their names.
+**Coming from v1.4.7 or older?** On the first launch the mod moves `fp-drivecam.ini` and `mirrors.ini` into `villain_fpv.ini`, then shortens that file to the settings you changed. Your old files stay beside it with `.old` at the end. To go back to an older version, delete the new `villain_fpv.ini` and remove `.old` from the old names.
 
 **Moving to another PC or mod folder:** copy `villain_fpv.ini` beside the mod before the first launch there. Your mileage is in `odometer.ini`: beside the DLL on Windows, in `.pengvin/data/<mod id>/` on PengVIn.
 

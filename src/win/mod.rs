@@ -296,7 +296,6 @@ mod runtime {
 
         let ini_path = mod_dir.join("villain_fpv.ini");
         let mut watcher = IniWatcher::new(ini_path.clone());
-        crate::settings_file::import_old(&ini_path);
         crate::apply_all(&watcher.current, true);
 
         // Hook XInputGetState and DXGI immediately so we catch swapchain creation.

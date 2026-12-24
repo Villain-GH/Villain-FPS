@@ -424,126 +424,16 @@ impl Default for Config {
 }
 
 impl Config {
+    #[cfg(test)]
     pub fn default_ini() -> &'static str {
-        concat!(
-            "# Villain-FPV v1.4.2 configuration (edits reload live within about 2 seconds, or press F6 / D-Pad Down+RB in-game)\n",
-            "# All settings are in this file, with [camera] and [mirrors] at the end. Copy it to move them.\n",
-            "# Bundle: Speedometer (dial / forza / nfs / man6 / gear + live overlay & color selector),\n",
-            "#         Gated Manual Shifting (ported from 0xAuro/NativeTransmission v0.2.1),\n",
-            "#         fp-drivecam v0.6.3 (Stygia) + per-vehicle seat offsets, exposure ramp, and 4-camera FOV.\n",
-            "\n",
-            "# --- Speedometer ---\n",
-            "# units: mph | kmh | off\n",
-            "speedometer = mph\n",
-            "# layout: dial | forza | nfs | man6 | gear | off\n",
-            "# Hold D-Pad Down + press B (or press 0 on keyboard) in a vehicle to cycle layouts.\n",
-            "speedometer_layout = dial\n",
-            "# scale: HUD size multiplier (0.5 to 2.5)\n",
-            "speedometer_scale = 1.0\n",
-            "# opacity: HUD opacity (0.1 to 1.0; default 0.80)\n",
-            "speedometer_opacity = 0.80\n",
-            "# position: screen placement in percent (0 = left/top, 50 = center, 100 = right/bottom)\n",
-            "speedometer_x = 98.0\n",
-            "speedometer_y = 84.0\n",
-            "# demo: show speedometer on foot with sample values (true | false)\n",
-            "speedometer_demo = false\n",
-            "# odometer: show the distance travelled (true | false)\n",
-            "speedometer_odometer = true\n",
-            "# per_vehicle: true = each vehicle's own distance, false = one total for all vehicles\n",
-            "speedometer_odometer_per_vehicle = false\n",
-            "# realism: vehicles start with random mileage, low on new ones and high on old ones\n",
-            "# (true | false, needs speedometer_odometer_per_vehicle = true)\n",
-            "speedometer_odometer_realism = false\n",
-            "# hdr_paper_white_nits: Windows HDR overlay brightness in nits (80 to 1000, default 250)\n",
-            "hdr_paper_white_nits = 250\n",
-            "\n",
-            "# --- Custom Speedometer Color Zones (#RRGGBB hex or \"default\"; editable live via F6 / Down+RB) ---\n",
-            "dial_color_low = default\n",
-            "dial_color_mid = default\n",
-            "dial_color_redline = default\n",
-            "dial_color_needle = default\n",
-            "dial_color_gear = default\n",
-            "dial_color_nos = default\n",
-            "dial_color_fuel = default\n",
-            "\n",
-            "# --- In-Game Settings Overlay ---\n",
-            "# Open live HUD, Color Selector, Gearbox, Camera, and Vehicle overlay during gameplay.\n",
-            "# menu_key: keyboard toggle (F1-F24, INSERT, HOME, END, PGUP, PGDN, TAB, BACKTICK, A-Z, 0-9, NUM0-NUM9, 0xNN, or off)\n",
-            "# menu_button: gamepad button pressed while holding manual_hands_off (default RB -> Down+RB, or off)\n",
-            "menu_key = F6\n",
-            "menu_button = RB\n",
-            "# repair_key: keyboard hotkey to instantly repair your current vehicle (same key names as menu_key, or off)\n",
-            "# repair_button: gamepad button pressed while holding manual_hands_off (e.g. Y -> Down+Y, or off)\n",
-            "repair_key = off\n",
-            "repair_button = off\n",
-            "# visor_key: keyboard hotkey to flip the driver sunvisor down/up in a vehicle (same key names as menu_key, or off)\n",
-            "# visor_button: gamepad button pressed while holding manual_hands_off (e.g. X -> Down+X, or off)\n",
-            "visor_key = off\n",
-            "visor_button = off\n",
-            "# hazards_key / hazards_button: turn the hazard lights on or off (button is pressed while holding manual_hands_off)\n",
-            "hazards_key = off\n",
-            "hazards_button = off\n",
-            "# windows_key / windows_button: roll all windows down or up (button is pressed while holding manual_hands_off)\n",
-            "windows_key = off\n",
-            "windows_button = off\n",
-            "\n",
-            "# --- NativeTransmission Gearbox (ported from 0xAuro/NativeTransmission v0.2.1) ---\n",
-            "# Tap manual_up / manual_down to shift (1st <-> R); hold manual_down ~1.2s while stopped for Park (P).\n",
-            "# Press manual_up + manual_down together in a vehicle to toggle MANUAL / AUTO.\n",
-            "# RT accelerates in forward AND reverse; LT brakes in all gears.\n",
-            "# Button names: A B X Y LB RB LS RS UP DOWN LEFT RIGHT VIEW (or CROSS CIRCLE SQUARE TRIANGLE L1 R1 L3 R3 CREATE; or off)\n",
-            "manual_enabled = true\n",
-            "manual_start_on = false\n",
-            "manual_input = auto\n",
-            "manual_up = B\n",
-            "manual_down = X\n",
-            "manual_clutch = LB\n",
-            "manual_hands_off = DOWN\n",
-            "manual_hud_cycle = B\n",
-            "# Keyboard bindings (active when manual_input = auto or keyboard): A-Z, 0-9, F1-F24, - = [ ] \\ ' , . / ` or off\n",
-            "manual_key_up = [\n",
-            "manual_key_down = ]\n",
-            "manual_key_clutch = -\n",
-            "manual_key_toggle = =\n",
-            "manual_key_hud_cycle = 0\n",
-            "# Driving feel & realism\n",
-            "manual_idle_creep = true\n",
-            "manual_creep_strength = 1.0\n",
-            "manual_shift_throttle_cut = true\n",
-            "manual_shift_throttle_cut_ms = 120\n",
-            "manual_auto_clutch_when_armed = true\n",
-            "manual_over_rev_limit = 1.15\n",
-            "manual_engine_damage = true\n",
-            "manual_engine_damage_scale = 1.0\n",
-            "manual_stall_engine = false\n",
-            "\n",
-            "# --- First Person (View's 4th step, Windows VODKA/Tequila/Jaxe/LARP) ---\n",
-            "first_person = true\n",
-            "# phone_focus: keep the world sharp during first-person phone calls (true | false)\n",
-            "phone_focus = true\n",
-            "# fov_lod_fix: keep distant textures and LODs sharp at high FOV (90+) while driving (true | false)\n",
-            "fov_lod_fix = true\n",
-            "# vehicle_entry_forward: re-center 1P camera forward when entering a vehicle (true | false)\n",
-            "vehicle_entry_forward = true\n",
-            "# First-person vehicle exposure compensation (EV, -4.0 to 2.0; 0 = off)\n",
-            "fp_vehicle_exposure_ev = 0.0\n",
-            "fp_vehicle_speed_exposure_ev = -1.5\n",
-            "\n",
-            "# --- World Traffic Density (0.0 = empty, 1.0 = default, up to 3.0 = heavy) ---\n",
-            "traffic_density = 1.00\n",
-            "parked_density = 1.00\n",
-            "\n",
-            "# --- First-Person Driving Camera (fp-drivecam v0.6.3 by Stygia) ---\n",
-            "# Fine-tune all camera physics in the [camera] section below.\n",
-            "drivecam_enabled = true\n",
-            "\n",
-            "# --- Gameplay Camera FOV (horizontal degrees at 16:9) ---\n",
-            "fov_enabled = true\n",
-            "third_person_foot = default\n",
-            "third_person_vehicle = default\n",
-            "first_person_foot = default\n",
-            "first_person_vehicle = default\n",
-        )
+        Part::Main
+            .text(include_str!("../all-settings.ini"))
+            .unwrap()
+    }
+
+    /// `text` with only the settings that differ from the defaults.
+    pub fn condense(text: &str, notes: bool) -> String {
+        settings_file::condense(text, notes, ini_key_val, Self::parse)
     }
 
     pub fn parse(text: &str) -> Self {
@@ -916,8 +806,8 @@ impl Config {
         cfg
     }
 
-    /// Updates editable HUD, color, and gearbox keys inside existing INI text, preserving
-    /// comments, ordering, and untouched sections (FOV, drivecam, exposure, custom binds).
+    /// Puts `cfg` into existing INI text, keeping its comments and the settings that the menu does
+    /// not change. Settings at their default are left out.
     pub fn update_ini_text(existing: &str, cfg: &Config) -> String {
         let fmt_color = |c: Option<[u8; 3]>| match c {
             Some([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
@@ -941,13 +831,16 @@ impl Config {
                 "speedometer_layout",
                 cfg.speedometer_layout.as_ini().to_owned(),
             ),
-            ("speedometer_scale", format!("{:.2}", cfg.speedometer_scale)),
+            (
+                "speedometer_scale",
+                settings_file::num(cfg.speedometer_scale, 2),
+            ),
             (
                 "speedometer_opacity",
-                format!("{:.2}", cfg.speedometer_opacity),
+                settings_file::num(cfg.speedometer_opacity, 2),
             ),
-            ("speedometer_x", format!("{:.1}", cfg.speedometer_x)),
-            ("speedometer_y", format!("{:.1}", cfg.speedometer_y)),
+            ("speedometer_x", settings_file::num(cfg.speedometer_x, 1)),
+            ("speedometer_y", settings_file::num(cfg.speedometer_y, 1)),
             ("speedometer_demo", cfg.speedometer_demo.to_string()),
             ("speedometer_odometer", cfg.speedometer_odometer.to_string()),
             (
@@ -960,7 +853,7 @@ impl Config {
             ),
             (
                 "hdr_paper_white_nits",
-                format!("{:.0}", cfg.hdr_paper_white_nits),
+                settings_file::num(cfg.hdr_paper_white_nits, 0),
             ),
             ("dial_color_low", fmt_color(cfg.dial_colors.low)),
             ("dial_color_mid", fmt_color(cfg.dial_colors.mid)),
@@ -985,7 +878,7 @@ impl Config {
             ("manual_idle_creep", cfg.manual_idle_creep.to_string()),
             (
                 "manual_creep_strength",
-                format!("{:.2}", cfg.manual_creep_strength),
+                settings_file::num(cfg.manual_creep_strength, 2),
             ),
             (
                 "manual_shift_throttle_cut",
@@ -1003,7 +896,7 @@ impl Config {
             ("manual_engine_damage", cfg.manual_engine_damage.to_string()),
             (
                 "manual_engine_damage_scale",
-                format!("{:.2}", cfg.manual_engine_damage_scale),
+                settings_file::num(cfg.manual_engine_damage_scale, 2),
             ),
             ("manual_stall_engine", cfg.manual_stall_engine.to_string()),
             ("first_person", cfg.first_person.to_string()),
@@ -1013,15 +906,18 @@ impl Config {
                 "vehicle_entry_forward",
                 cfg.vehicle_entry_forward.to_string(),
             ),
-            ("traffic_density", format!("{:.2}", cfg.traffic_density)),
-            ("parked_density", format!("{:.2}", cfg.parked_density)),
+            (
+                "traffic_density",
+                settings_file::num(cfg.traffic_density, 2),
+            ),
+            ("parked_density", settings_file::num(cfg.parked_density, 2)),
             (
                 "fp_vehicle_exposure_ev",
-                format!("{:.2}", cfg.fp_vehicle_exposure_ev),
+                settings_file::num(cfg.fp_vehicle_exposure_ev, 2),
             ),
             (
                 "fp_vehicle_speed_exposure_ev",
-                format!("{:.2}", cfg.fp_vehicle_speed_exposure_ev),
+                settings_file::num(cfg.fp_vehicle_speed_exposure_ev, 2),
             ),
             ("drivecam_enabled", cfg.drivecam_enabled.to_string()),
             ("fov_enabled", cfg.fov_enabled.to_string()),
@@ -1060,17 +956,11 @@ impl Config {
                 missing.push(format!("{k} = {v}"));
             }
         }
-        if !missing.is_empty() {
-            if out_lines.last().is_some_and(|l| !l.trim().is_empty()) {
-                out_lines.push(String::new());
-            }
-            out_lines.push("# --- Added by Villain-FPV v1.4.2 ---".to_owned());
-            out_lines.extend(missing);
-        }
+        out_lines.extend(missing);
 
         let mut out = out_lines.join(newline);
         out.push_str(newline);
-        out
+        Self::condense(&out, true)
     }
 }
 
@@ -1323,7 +1213,7 @@ impl IniWatcher {
             if let Some(old) = migrated {
                 let _ = fs::write(&path, old);
             } else {
-                let _ = fs::write(&path, Config::default_ini());
+                let _ = fs::write(&path, format!("{}\n", settings_file::HEADER));
             }
         }
         if let Some(dir) = path.parent() {
@@ -1332,6 +1222,8 @@ impl IniWatcher {
                 let _ = fs::remove_file(&legacy_ini);
             }
         }
+        settings_file::import_old(&path);
+        settings_file::shorten_old(&path);
         let mut w = Self {
             path: path.clone(),
             stamp: None,
@@ -1360,9 +1252,10 @@ impl IniWatcher {
             self.unsettled = None;
             return false;
         }
-        let Ok(text) = settings_file::read_part(&self.path, Part::Main) else {
+        let Ok(file) = settings_file::read(&self.path) else {
             return false;
         };
+        let text = Part::Main.text(&file).unwrap_or_default().to_owned();
         if !force {
             let (ours, shared_current) = {
                 let g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1382,7 +1275,7 @@ impl IniWatcher {
                 return false;
             }
             // An editor may still be writing the file, so wait until two reads in a row match.
-            if text.trim().is_empty() || self.unsettled.as_ref() != Some(&text) {
+            if file.trim().is_empty() || self.unsettled.as_ref() != Some(&text) {
                 self.unsettled = Some(text);
                 return false;
             }
@@ -1608,7 +1501,6 @@ mod tests {
         };
         cfg.dial_colors.low = Some([0x11, 0x22, 0x33]);
         let updated = Config::update_ini_text(Config::default_ini(), &cfg);
-        assert!(updated.contains("# --- Speedometer ---"));
         assert!(updated.contains("dial_color_low = #112233"));
         assert!(updated.contains("manual_over_rev_limit = off"));
         let parsed = Config::parse(&updated);
@@ -1617,6 +1509,21 @@ mod tests {
         assert_eq!(parsed.dial_colors.low, Some([0x11, 0x22, 0x33]));
         assert!(!parsed.manual_idle_creep);
         assert_eq!(parsed.manual_over_rev_limit, 0.0);
+    }
+
+    #[test]
+    fn saving_lists_only_changed_settings() {
+        let mut cfg = Config::default();
+        let start = "# mine\nmanual_hands_off = LB\nspeed_unit = kmh\n";
+        // An old name for a setting must not win over the value now in use.
+        let text = Config::update_ini_text(start, &cfg);
+        assert_eq!(text, "# mine\nmanual_hands_off = LB\n");
+        cfg.speedometer = SpeedoUnits::Kmh;
+        let changed = Config::update_ini_text(&text, &cfg);
+        assert_eq!(changed, format!("{text}speedometer = kmh\n"));
+        cfg.speedometer = SpeedoUnits::Mph;
+        assert_eq!(Config::update_ini_text(&changed, &cfg), text);
+        assert_eq!(Config::update_ini_text("", &cfg), "");
     }
 
     #[test]

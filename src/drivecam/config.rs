@@ -4,7 +4,7 @@
 // Copyright (c) 2026 reqlay
 // SPDX-License-Identifier: MIT
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -675,248 +675,43 @@ impl DriveCamConfig {
         EyeOffset { fwd, up, side: 0.0 }
     }
 
+    #[cfg(test)]
     pub fn default_ini() -> &'static str {
-        concat!(
-            "# fp-drivecam configuration (edits reload live in-game within 0.5 s)\n",
-            "enabled = true\n",
-            "drivecam_active = true\n",
-            "motion_scale = 1.0 # overall strength, 0 to 1 (horizon leveling stays full until 0)\n",
-            "\n",
-            "# Look-ahead and drift tracking\n",
-            "drift_look_strength = 0.72\n",
-            "steer_look_deg_per_rads = 12.0\n",
-            "max_yaw_deg = 28.0\n",
-            "min_speed_mps = 3.0\n",
-            "full_speed_mps = 11.0\n",
-            "vertical_look_enabled = true # crests, dips and jumps (not on boats or aircraft)\n",
-            "vertical_look_scale = 1.0\n",
-            "\n",
-            "# G-force pitch, roll, head shift, terrain, bumps, and impacts\n",
-            "brake_accel_pitch_deg_per_g = 1.5\n",
-            "brake_accel_shift_m_per_g = 0.018\n",
-            "brake_stop_rebound = 0.5\n",
-            "lateral_roll_deg_per_g = -0.5\n",
-            "lateral_shift_m_per_g = 0.020\n",
-            "terrain_pitch_scale = 0.0\n",
-            "camber_roll_level = 0.25\n",
-            "bump_shift_m_per_g = 0.010\n",
-            "impact_pitch_deg = 3.5\n",
-            "impact_front_shift_m = 0.060\n",
-            "impact_rear_shift_m = 0.030\n",
-            "impact_side_shift_m = 0.045\n",
-            "impact_side_roll_deg = 4.0\n",
-            "impact_vertical_shift_m = 0.055\n",
-            "impact_rebound = 0.35\n",
-            "\n",
-            "# Safety clamps and spring response\n",
-            "max_pitch_deg = 5.5\n",
-            "max_roll_deg = 5.5\n",
-            "max_pos_offset_m = 0.040\n",
-            "yaw_attack_secs = 0.12\n",
-            "yaw_release_secs = 0.35\n",
-            "gforce_smooth_secs = 0.18\n",
-            "freelook_fade_start_deg = 10.0\n",
-            "freelook_fade_end_deg = 35.0\n",
-            "phone_motion_scale = 0.5\n",
-            "\n",
-            "# Bike and quad horizon leveling, cornering lean, and wheelie peek\n",
-            "bike_wheelie_level = 0.72\n",
-            "bike_stoppie_level = 0.35\n",
-            "bike_horizon_deadzone_deg = 6.0\n",
-            "bike_horizon_max_deg = 32.0\n",
-            "bike_roll_level = 0.55\n",
-            "bike_roll_max_deg = 22.0\n",
-            "bike_lean_shift_m = 0.055\n",
-            "bike_lean_drop_m = 0.020\n",
-            "bike_wheelie_peek_m = 0.250\n",
-            "bike_wheelie_peek_roll_deg = 6.0\n",
-            "bike_wheelie_peek_side = lean # lean, left or right\n",
-            "quad_lean_shift_m = 0.065\n",
-            "quad_lean_drop_m = 0.020\n",
-            "quad_lean_roll_deg = 4.5\n",
-            "\n",
-            "# Boats and watercraft\n",
-            "boat_pitch_level = 0.45\n",
-            "boat_roll_level = 0.50\n",
-            "boat_lean_shift_m = 0.040\n",
-            "boat_bump_scale = 1.6\n",
-            "\n",
-            "# Aircraft (planes and helicopters)\n",
-            "aircraft_enabled = true\n",
-            "aircraft_g_sink_m_per_g = 0.015\n",
-            "aircraft_look_strength = 0.60\n",
-            "aircraft_roll_inertia = 0.60\n",
-            "plane_horizon_level = 0.16\n",
-            "heli_horizon_level = 0.20\n",
-            "\n",
-            "# First-person vehicle field of view (degrees at the title's own 43 deg view; not on aircraft)\n",
-            "speed_fov_enabled = true\n",
-            "speed_fov_deg = 6.0\n",
-            "speed_fov_start_mps = 15.0\n",
-            "speed_fov_full_mps = 70.0\n",
-            "speed_fov_smooth_secs = 0.8\n",
-            "accel_fov_enabled = true\n",
-            "accel_fov_deg_per_g = 3.0\n",
-            "accel_fov_max_deg = 3.0\n",
-            "accel_fov_smooth_secs = 0.25\n",
-            "brake_fov_scale = 0.8\n",
-            "\n",
-            "# Gear-shift head nod and push-back (cars, motorbikes and quads)\n",
-            "shift_jolt_enabled = true\n",
-            "shift_jolt_scale = 1.0\n",
-            "\n",
-            "# First-person camera offsets in metres (up/down and forward/back)\n",
-            "car_eye_up_m = 0.000\n",
-            "car_eye_fwd_m = 0.000\n",
-            "bike_eye_up_m = 0.075\n",
-            "bike_eye_fwd_m = 0.025\n",
-            "quad_eye_up_m = 0.075\n",
-            "quad_eye_fwd_m = 0.000\n",
-            "boat_eye_up_m = 0.050\n",
-            "boat_eye_fwd_m = 0.020\n",
-            "aircraft_eye_up_m = 0.000\n",
-            "aircraft_eye_fwd_m = 0.000\n",
-            "\n",
-            "# Diagnostic telemetry in fp-drivecam.log / fp-drivecam-trace.csv\n",
-            "debug_log = false\n",
-            "trace_csv = false\n",
-        )
+        Part::Camera
+            .text(include_str!("../../all-settings.ini"))
+            .unwrap()
     }
 
-    pub fn migrate_ini(existing: &str) -> Option<String> {
-        Self::migrate_ini_with_template(existing, Self::default_ini())
+    /// `text` with only the settings that differ from the defaults, and every saved vehicle.
+    pub fn condense(text: &str, notes: bool) -> String {
+        settings_file::condense(text, notes, ini_key_val, |t| {
+            (Self::parse(t), parse_vehicle_eye_overrides(t))
+        })
     }
 
-    fn migrate_ini_with_template(existing: &str, template: &str) -> Option<String> {
-        let mut present: HashSet<String> = HashSet::new();
-        for key in existing.lines().filter_map(ini_key) {
-            present.insert(key.to_string());
-            match key {
-                "yaw_smooth_secs" => {
-                    present.insert("yaw_attack_secs".to_string());
-                }
-                "bike_horizon_level" => {
-                    present.insert("bike_wheelie_level".to_string());
-                    present.insert("bike_stoppie_level".to_string());
-                }
-                _ => {}
+    /// Gives a full file from before v0.5.0 the two defaults that changed since, unless edited.
+    pub fn upgrade_v0_4(text: &str) -> String {
+        let has = |key: &str| text.lines().any(|l| ini_key(l) == Some(key));
+        if has("brake_stop_rebound") || !has("enabled") || !has("min_speed_mps") {
+            return text.to_owned();
+        }
+        let mut text = text.to_owned();
+        for (key, old, new) in [
+            ("lateral_roll_deg_per_g", 0.8, "-0.5"),
+            ("terrain_pitch_scale", 0.16, "0.0"),
+        ] {
+            let unchanged = text
+                .lines()
+                .filter_map(ini_key_val)
+                .rfind(|(k, _)| *k == key)
+                .and_then(|(_, v)| v.parse::<f32>().ok())
+                .is_some_and(|v| (v - old).abs() < 1e-4);
+            if unchanged {
+                text = set_or_add_ini_value(&text, key, new);
             }
         }
-
-        let sections = parse_template_sections(template);
-        let eol = if existing.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        let mut lines: Vec<String> = existing.lines().map(String::from).collect();
-        let mut changed = false;
-
-        // One-time default update when upgrading a pre-v0.5.0 INI; leaves user-edited values and v0.5.0+ INIs alone
-        let upgrading_to_v05 = !present.contains("brake_stop_rebound")
-            && sections
-                .iter()
-                .any(|s| s.entries.iter().any(|(k, _)| *k == "brake_stop_rebound"));
-        if upgrading_to_v05 {
-            const V05_UPGRADES: [(&str, f32, &str); 2] = [
-                (
-                    "lateral_roll_deg_per_g",
-                    0.8,
-                    "lateral_roll_deg_per_g = -0.5",
-                ),
-                ("terrain_pitch_scale", 0.16, "terrain_pitch_scale = 0.0"),
-            ];
-            for line in &mut lines {
-                if line.contains('#') || line.contains(';') {
-                    continue;
-                }
-                let Some((k, v)) = ini_key_val(line) else {
-                    continue;
-                };
-                let Ok(num) = v.parse::<f32>() else { continue };
-                if let Some(&(_, _, replacement)) = V05_UPGRADES
-                    .iter()
-                    .find(|&&(uk, old, _)| uk == k && (num - old).abs() < 1e-4)
-                {
-                    *line = replacement.to_string();
-                    changed = true;
-                }
-            }
-        }
-
-        for (sec_idx, sec) in sections.iter().enumerate() {
-            let missing: Vec<(&str, &str)> = sec
-                .entries
-                .iter()
-                .copied()
-                .filter(|(k, _)| !present.contains(*k))
-                .collect();
-            if missing.is_empty() {
-                continue;
-            }
-            changed = true;
-
-            let sec_keys: HashSet<&str> = sec.entries.iter().map(|(k, _)| *k).collect();
-            if let Some(last_idx) = lines
-                .iter()
-                .rposition(|l| ini_key(l).is_some_and(|k| sec_keys.contains(k)))
-            {
-                let insert_at = last_idx + 1;
-                for (offset, (_, line)) in missing.iter().enumerate() {
-                    lines.insert(insert_at + offset, (*line).to_string());
-                }
-            } else {
-                let mut block: Vec<String> = Vec::with_capacity(missing.len() + 1);
-                if let Some(hdr) = sec.header {
-                    block.push(hdr.to_string());
-                }
-                block.extend(missing.iter().map(|(_, line)| (*line).to_string()));
-
-                let prev_keys: HashSet<&str> = sections[..sec_idx]
-                    .iter()
-                    .flat_map(|s| s.entries.iter().map(|(k, _)| *k))
-                    .collect();
-                if let Some(prev_idx) = lines
-                    .iter()
-                    .rposition(|l| ini_key(l).is_some_and(|k| prev_keys.contains(k)))
-                {
-                    let mut insert_at = prev_idx + 1;
-                    lines.insert(insert_at, String::new());
-                    insert_at += 1;
-                    for line in block {
-                        lines.insert(insert_at, line);
-                        insert_at += 1;
-                    }
-                    if insert_at < lines.len() && !lines[insert_at].trim().is_empty() {
-                        lines.insert(insert_at, String::new());
-                    }
-                } else {
-                    if let Some(last) = lines.last()
-                        && !last.trim().is_empty()
-                    {
-                        lines.push(String::new());
-                    }
-                    lines.extend(block);
-                }
-            }
-
-            for (k, _) in missing {
-                present.insert(k.to_string());
-            }
-        }
-
-        if !changed {
-            return None;
-        }
-        let mut out = lines.join(eol);
-        out.push_str(eol);
-        Some(out)
+        text
     }
-}
-
-struct IniSection<'a> {
-    header: Option<&'a str>,
-    entries: Vec<(&'a str, &'a str)>,
 }
 
 fn ini_key_val(raw: &str) -> Option<(&str, &str)> {
@@ -951,36 +746,6 @@ fn set_ini_value(text: &str, key: &str, value: &str) -> Option<String> {
     Some(out)
 }
 
-fn parse_template_sections(template: &str) -> Vec<IniSection<'_>> {
-    let mut sections = Vec::new();
-    let mut cur = IniSection {
-        header: None,
-        entries: Vec::new(),
-    };
-    for line in template.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            if cur.header.is_some() || !cur.entries.is_empty() {
-                sections.push(cur);
-                cur = IniSection {
-                    header: None,
-                    entries: Vec::new(),
-                };
-            }
-            continue;
-        }
-        if let Some(key) = ini_key(line) {
-            cur.entries.push((key, line));
-        } else if cur.header.is_none() && cur.entries.is_empty() {
-            cur.header = Some(line);
-        }
-    }
-    if cur.header.is_some() || !cur.entries.is_empty() {
-        sections.push(cur);
-    }
-    sections
-}
-
 /// Seat eye offset in metres along the vehicle's forward, up and right axes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EyeOffset {
@@ -1006,7 +771,9 @@ impl EyeOffset {
     /// Value of a `veh_eye_*` key. Side comes last so versions before it still read the entry.
     fn ini_value(self) -> String {
         let o = self.clamped();
-        format!("{:.3}, {:.3}, {:.3}", o.up, o.fwd, o.side)
+        [o.up, o.fwd, o.side]
+            .map(|v| settings_file::num(v, 3))
+            .join(",")
     }
 }
 
@@ -1019,7 +786,7 @@ pub struct SavedEye {
 
 impl SavedEye {
     fn ini_value(self) -> String {
-        let off = if self.on { "" } else { ", off" };
+        let off = if self.on { "" } else { ",off" };
         format!("{}{off}", self.eye.ini_value())
     }
 }
@@ -1075,9 +842,6 @@ fn upsert_or_remove_ini_key(text: &str, key: &str, value: Option<&str>) -> Strin
             lines.remove(idx);
         }
         (None, Some(val)) => {
-            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
-                lines.push(String::new());
-            }
             lines.push(format!("{key} = {val}"));
         }
         (None, None) => return text.to_owned(),
@@ -1109,7 +873,7 @@ pub fn persist_batch_to_disk(
                 text = upsert_or_remove_ini_key(&text, &key, val.as_deref());
             }
         }
-        text
+        DriveCamConfig::condense(&text, true)
     })
 }
 
@@ -1137,13 +901,8 @@ pub struct ConfigWatcher {
 
 impl ConfigWatcher {
     pub fn new(ini_path: PathBuf) -> Self {
-        settings_file::update(&ini_path, Part::Camera, |old| {
-            if old.trim().is_empty() {
-                DriveCamConfig::default_ini().to_owned()
-            } else {
-                DriveCamConfig::migrate_ini(old).unwrap_or_else(|| old.to_owned())
-            }
-        });
+        // Adds the section when it is missing, so files of an older version are not moved in again.
+        settings_file::update(&ini_path, Part::Camera, str::to_owned);
         let mut w = Self {
             path: ini_path,
             mtime: None,
@@ -1171,7 +930,8 @@ impl ConfigWatcher {
     pub fn persist_drivecam_active(&mut self, active: bool) -> bool {
         self.current.drivecam_active = active;
         let saved = settings_file::update(&self.path, Part::Camera, |old| {
-            set_or_add_ini_value(old, "drivecam_active", &active.to_string())
+            let text = set_or_add_ini_value(old, "drivecam_active", &active.to_string());
+            DriveCamConfig::condense(&text, true)
         });
         let ok = saved.is_some();
         if let Some(saved) = saved {
@@ -1201,9 +961,11 @@ impl ConfigWatcher {
             self.unsettled = None;
             return false;
         }
-        let Ok(text) = settings_file::read_part(&self.path, Part::Camera) else {
+        let Ok(file) = settings_file::read(&self.path) else {
             return false;
         };
+        let section = Part::Camera.text(&file);
+        let text = section.unwrap_or_default().to_owned();
         if !force {
             let same = settings_file::same_text(&text, &self.seen);
             // An editor may still be writing the file, so wait until two reads in a row match.
@@ -1212,7 +974,7 @@ impl ConfigWatcher {
                 return false;
             }
             // Without a [camera] section the current settings stay.
-            if same || text.trim().is_empty() {
+            if same || section.is_none() {
                 self.unsettled = None;
                 self.mtime = Some(mtime);
                 return false;
@@ -1234,10 +996,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vehicle_eye_overrides_roundtrip_and_survive_migrate() {
+    fn vehicle_eye_overrides_roundtrip() {
         let base = DriveCamConfig::default_ini();
         let with_car = upsert_or_remove_ini_key(base, "veh_eye_1a2b3c4d", Some("0.045, -0.020"));
-        assert!(DriveCamConfig::migrate_ini(&with_car).is_none());
         let parsed = parse_vehicle_eye_overrides(&with_car);
         // Entry written before the sideways value existed: camera stays centred.
         let old = EyeOffset {
@@ -1264,135 +1025,6 @@ mod tests {
         }
         let cleared = upsert_or_remove_ini_key(&with_car, "veh_eye_1a2b3c4d", None);
         assert!(parse_vehicle_eye_overrides(&cleared).is_empty());
-    }
-
-    #[test]
-    fn migrate_returns_none_when_all_keys_present() {
-        assert_eq!(
-            DriveCamConfig::migrate_ini(DriveCamConfig::default_ini()),
-            None
-        );
-    }
-
-    #[test]
-    fn migrate_inserts_missing_keys_into_matching_section_and_preserves_values() {
-        let v01 = concat!(
-            "# fp-drivecam configuration\r\n",
-            "enabled = true\r\n",
-            "\r\n",
-            "# Look-ahead and drift tracking\r\n",
-            "drift_look_strength = 0.50\r\n",
-            "steer_look_deg_per_rads = 12.0\r\n",
-            "max_yaw_deg = 22.0 # personal preference\r\n",
-            "min_speed_mps = 3.0\r\n",
-            "full_speed_mps = 11.0\r\n",
-            "\r\n",
-            "# G-force pitch, roll, head shift, terrain, bumps, and impacts\r\n",
-            "brake_accel_pitch_deg_per_g = 1.5\r\n",
-            "brake_accel_shift_m_per_g = 0.018\r\n",
-            "lateral_roll_deg_per_g = 0.8\r\n",
-            "lateral_shift_m_per_g = 0.020\r\n",
-            "terrain_pitch_scale = 0.16\r\n",
-            "bump_shift_m_per_g = 0.010\r\n",
-            "impact_pitch_deg = 3.5\r\n",
-            "impact_front_shift_m = 0.060\r\n",
-            "impact_rear_shift_m = 0.030\r\n",
-            "impact_side_shift_m = 0.045\r\n",
-            "impact_side_roll_deg = 4.0\r\n",
-            "impact_rebound = 0.35\r\n",
-            "\r\n",
-            "# Safety clamps and spring response\r\n",
-            "max_pitch_deg = 5.5\r\n",
-            "max_roll_deg = 5.5\r\n",
-            "max_pos_offset_m = 0.040\r\n",
-            "yaw_attack_secs = 0.12\r\n",
-            "yaw_release_secs = 0.35\r\n",
-            "gforce_smooth_secs = 0.18\r\n",
-            "freelook_fade_start_deg = 10.0\r\n",
-            "freelook_fade_end_deg = 35.0\r\n",
-            "\r\n",
-            "# Bike horizon leveling\r\n",
-            "bike_wheelie_level = 0.80\r\n",
-            "bike_stoppie_level = 0.35\r\n",
-            "bike_horizon_deadzone_deg = 6.0\r\n",
-            "bike_horizon_max_deg = 32.0\r\n",
-            "\r\n",
-            "# Diagnostic telemetry in fp-drivecam.log / fp-drivecam-trace.csv\r\n",
-            "debug_log = false\r\n",
-            "trace_csv = false\r\n",
-        );
-
-        let migrated = DriveCamConfig::migrate_ini(v01).expect("expected migration");
-        assert!(migrated.contains("\r\n"), "should preserve CRLF");
-        assert!(migrated.contains("max_yaw_deg = 22.0 # personal preference"));
-        assert!(migrated.contains("# Bike horizon leveling\r\n"));
-
-        let horizon_pos = migrated.find("bike_horizon_max_deg = 32.0").unwrap();
-        let peek_pos = migrated.find("bike_wheelie_peek_m = 0.250").unwrap();
-        let quad_pos = migrated.find("quad_lean_roll_deg = 4.5").unwrap();
-        let diag_pos = migrated.find("# Diagnostic telemetry").unwrap();
-        assert!(horizon_pos < peek_pos && peek_pos < quad_pos && quad_pos < diag_pos);
-
-        let parsed = DriveCamConfig::parse(&migrated);
-        assert!((parsed.drift_look_strength - 0.50).abs() < 1e-4);
-        assert!((parsed.max_yaw_deg - 22.0).abs() < 1e-4);
-        assert!((parsed.bike_wheelie_level - 0.80).abs() < 1e-4);
-        assert!((parsed.quad_lean_shift_m - 0.065).abs() < 1e-4);
-
-        assert_eq!(DriveCamConfig::migrate_ini(&migrated), None);
-    }
-
-    #[test]
-    fn migrate_inserts_new_section_before_following_section() {
-        let template = concat!(
-            "# Core\n",
-            "enabled = true\n",
-            "\n",
-            "# Boats\n",
-            "boat_wave_level = 0.5\n",
-            "\n",
-            "# Diagnostics\n",
-            "debug_log = false\n",
-        );
-        let existing = concat!(
-            "# Core\n",
-            "enabled = true\n",
-            "\n",
-            "# Diagnostics\n",
-            "debug_log = true\n",
-        );
-        let migrated = DriveCamConfig::migrate_ini_with_template(existing, template)
-            .expect("expected migration");
-        let expected = concat!(
-            "# Core\n",
-            "enabled = true\n",
-            "\n",
-            "# Boats\n",
-            "boat_wave_level = 0.5\n",
-            "\n",
-            "# Diagnostics\n",
-            "debug_log = true\n",
-        );
-        assert_eq!(migrated, expected);
-        assert_eq!(
-            DriveCamConfig::migrate_ini_with_template(&migrated, template),
-            None
-        );
-    }
-
-    #[test]
-    fn migrate_adds_the_brake_fov_and_gear_shift_keys_to_a_v0_5_1_ini() {
-        let section = concat!(
-            "# Gear-shift head nod and push-back (cars, motorbikes and quads)\n",
-            "shift_jolt_enabled = true\n",
-            "shift_jolt_scale = 1.0\n",
-            "\n",
-        );
-        let v051 = DriveCamConfig::default_ini()
-            .replace(section, "")
-            .replace("brake_fov_scale = 0.8\n", "");
-        let migrated = DriveCamConfig::migrate_ini(&v051).expect("expected migration");
-        assert_eq!(migrated, DriveCamConfig::default_ini());
     }
 
     #[test]
@@ -1431,17 +1063,6 @@ mod tests {
         assert_eq!(all("9", "on", "9"), (1.0, true, 3.0));
         assert_eq!(all("-1", "on", "-1"), (0.0, true, 0.0));
         assert_eq!(read(DriveCamConfig::default_ini()), (1.0, true, 1.0));
-    }
-
-    #[test]
-    fn migrate_adds_the_motion_scale_and_vertical_look_keys() {
-        let full = DriveCamConfig::default_ini();
-        let old: String = full
-            .split_inclusive('\n')
-            .filter(|l| !l.starts_with("motion_scale") && !l.starts_with("vertical_look_"))
-            .collect();
-        assert_ne!(old, full);
-        assert_eq!(DriveCamConfig::migrate_ini(&old).as_deref(), Some(full));
     }
 
     #[test]
@@ -1492,47 +1113,10 @@ mod tests {
     }
 
     #[test]
-    fn migrate_adds_the_phone_motion_scale_key_to_a_v0_5_2_ini() {
-        let v052 = DriveCamConfig::default_ini().replace("phone_motion_scale = 0.5\n", "");
-        let migrated = DriveCamConfig::migrate_ini(&v052).expect("expected migration");
-        assert_eq!(migrated, DriveCamConfig::default_ini());
-    }
-
-    #[test]
-    fn migrate_respects_legacy_aliases() {
-        let existing = concat!("yaw_smooth_secs = 0.25\n", "bike_horizon_level = 0.50\n",);
-        let migrated = DriveCamConfig::migrate_ini(existing).expect("expected migration");
-        assert!(!migrated.contains("yaw_attack_secs ="));
-        assert!(!migrated.contains("bike_wheelie_level ="));
-        assert!(!migrated.contains("bike_stoppie_level ="));
-        let parsed = DriveCamConfig::parse(&migrated);
-        assert!((parsed.yaw_attack_secs - 0.25).abs() < 1e-4);
-        assert!((parsed.bike_wheelie_level - 0.50).abs() < 1e-4);
-        assert!((parsed.bike_stoppie_level - 0.50).abs() < 1e-4);
-        assert_eq!(DriveCamConfig::migrate_ini(&migrated), None);
-    }
-
-    #[test]
     fn drivecam_active_parses_overrides_and_ignores_invalid_values() {
         assert!(DriveCamConfig::default().drivecam_active);
         assert!(!DriveCamConfig::parse("drivecam_active = no\n").drivecam_active);
         assert!(DriveCamConfig::parse("drivecam_active = 2\n").drivecam_active);
-    }
-
-    #[test]
-    fn migrate_v0_5_0_ini_adds_drivecam_active_after_enabled() {
-        let v05 = DriveCamConfig::default_ini()
-            .replace("drivecam_active = true\n", "")
-            .replace("motion_scale = 1.0 # overall strength, 0 to 1 (horizon leveling stays full until 0)\n", "");
-        let migrated = DriveCamConfig::migrate_ini(&v05).expect("expected v0.5.0 migration");
-        assert!(migrated.starts_with(concat!(
-            "# fp-drivecam configuration (edits reload live in-game within 0.5 s)\n",
-            "enabled = true\n",
-            "drivecam_active = true\n",
-            "motion_scale = 1.0 # overall strength, 0 to 1 (horizon leveling stays full until 0)\n",
-            "\n",
-        )));
-        assert_eq!(migrated, DriveCamConfig::default_ini());
     }
 
     #[test]
@@ -1551,95 +1135,31 @@ mod tests {
     }
 
     #[test]
-    fn migrate_v0_4_0_ini_adds_new_keys_and_updates_unchanged_defaults() {
-        let v04 = concat!(
-            "# fp-drivecam configuration (edits reload live in-game within 0.5 s)\n",
-            "enabled = true\n",
-            "\n",
-            "# Look-ahead and drift tracking\n",
-            "drift_look_strength = 0.72\n",
-            "steer_look_deg_per_rads = 12.0\n",
-            "max_yaw_deg = 28.0\n",
-            "min_speed_mps = 3.0\n",
-            "full_speed_mps = 11.0\n",
-            "\n",
-            "# G-force pitch, roll, head shift, terrain, bumps, and impacts\n",
-            "brake_accel_pitch_deg_per_g = 1.5\n",
-            "brake_accel_shift_m_per_g = 0.018\n",
+    fn a_v0_4_file_gets_the_new_defaults_unless_edited() {
+        let v04 = "enabled = true\nmin_speed_mps = 3.0\nlateral_roll_deg_per_g = 0.8\nterrain_pitch_scale = 0.16\n";
+        let upgrade = |text: &str| DriveCamConfig::parse(&DriveCamConfig::upgrade_v0_4(text));
+        assert_eq!(upgrade(v04), DriveCamConfig::default());
+        let edited = upgrade(&v04.replace("0.8", "0.4"));
+        assert_eq!(edited.lateral_roll_deg_per_g, 0.4);
+        assert_eq!(edited.terrain_pitch_scale, 0.0);
+        // The same values in a newer or a short file are the player's choice.
+        for text in [
+            &format!("{v04}brake_stop_rebound = 0.5\n"),
             "lateral_roll_deg_per_g = 0.8\n",
-            "lateral_shift_m_per_g = 0.020\n",
-            "terrain_pitch_scale = 0.16\n",
-            "bump_shift_m_per_g = 0.010\n",
-            "impact_pitch_deg = 3.5\n",
-            "impact_front_shift_m = 0.060\n",
-            "impact_rear_shift_m = 0.030\n",
-            "impact_side_shift_m = 0.045\n",
-            "impact_side_roll_deg = 4.0\n",
-            "impact_vertical_shift_m = 0.055\n",
-            "impact_rebound = 0.35\n",
-            "\n",
-            "# Safety clamps and spring response\n",
-            "max_pitch_deg = 5.5\n",
-            "max_roll_deg = 5.5\n",
-            "max_pos_offset_m = 0.040\n",
-            "yaw_attack_secs = 0.12\n",
-            "yaw_release_secs = 0.35\n",
-            "gforce_smooth_secs = 0.18\n",
-            "freelook_fade_start_deg = 10.0\n",
-            "freelook_fade_end_deg = 35.0\n",
-            "\n",
-            "# Bike and quad horizon leveling, cornering lean, and wheelie peek\n",
-            "bike_wheelie_level = 0.72\n",
-            "bike_stoppie_level = 0.35\n",
-            "bike_horizon_deadzone_deg = 6.0\n",
-            "bike_horizon_max_deg = 32.0\n",
-            "bike_roll_level = 0.55\n",
-            "bike_roll_max_deg = 22.0\n",
-            "bike_lean_shift_m = 0.055\n",
-            "bike_lean_drop_m = 0.020\n",
-            "bike_wheelie_peek_m = 0.250\n",
-            "bike_wheelie_peek_roll_deg = 6.0\n",
-            "quad_lean_shift_m = 0.065\n",
-            "quad_lean_drop_m = 0.020\n",
-            "quad_lean_roll_deg = 4.5\n",
-            "\n",
-            "# Boats and watercraft\n",
-            "boat_pitch_level = 0.45\n",
-            "boat_roll_level = 0.50\n",
-            "boat_lean_shift_m = 0.040\n",
-            "boat_bump_scale = 1.6\n",
-            "\n",
-            "# Aircraft (planes and helicopters)\n",
-            "aircraft_enabled = true\n",
-            "aircraft_g_sink_m_per_g = 0.015\n",
-            "aircraft_look_strength = 0.60\n",
-            "aircraft_roll_inertia = 0.60\n",
-            "heli_horizon_level = 0.20\n",
-            "\n",
-            "# Diagnostic telemetry in fp-drivecam.log / fp-drivecam-trace.csv\n",
-            "debug_log = false\n",
-            "trace_csv = false\n",
-        );
-        let migrated = DriveCamConfig::migrate_ini(v04).expect("expected v0.4.0 migration");
-        assert_eq!(DriveCamConfig::parse(&migrated), DriveCamConfig::default());
-        assert_eq!(DriveCamConfig::migrate_ini(&migrated), None);
+        ] {
+            assert_eq!(DriveCamConfig::upgrade_v0_4(text), text);
+        }
+    }
 
-        // User-customized values in v0.4.0 stay untouched
-        let v04_custom = v04.replace(
-            "lateral_roll_deg_per_g = 0.8",
-            "lateral_roll_deg_per_g = 0.4",
+    #[test]
+    fn condensing_keeps_old_names_and_every_saved_vehicle() {
+        let text = "yaw_smooth_secs = 0.25\nmax_yaw_deg = 28.0\nveh_eye_00000001 = 0,0,0\n";
+        let short = DriveCamConfig::condense(text, false);
+        assert_eq!(short, "yaw_smooth_secs = 0.25\nveh_eye_00000001 = 0,0,0\n");
+        assert_eq!(
+            DriveCamConfig::condense(DriveCamConfig::default_ini(), false),
+            ""
         );
-        let migrated_custom = DriveCamConfig::migrate_ini(&v04_custom).expect("expected migration");
-        let parsed_custom = DriveCamConfig::parse(&migrated_custom);
-        assert!((parsed_custom.lateral_roll_deg_per_g - 0.4).abs() < 1e-4);
-        assert!((parsed_custom.terrain_pitch_scale - 0.0).abs() < 1e-4);
-
-        // Intentionally setting 0.8 on an already-migrated v0.5.0 INI is never overwritten
-        let v05_manual_08 = migrated.replace(
-            "lateral_roll_deg_per_g = -0.5",
-            "lateral_roll_deg_per_g = 0.8",
-        );
-        assert_eq!(DriveCamConfig::migrate_ini(&v05_manual_08), None);
     }
 
     #[test]
@@ -1658,6 +1178,8 @@ mod tests {
             fs::write(&ini, main.replace('\n', eol)).unwrap();
             fs::write(dir.join("fp-drivecam.ini"), format!("\u{feff}{old}")).unwrap();
             settings_file::import_old(&ini);
+            settings_file::shorten_old(&ini);
+            fs::remove_file(dir.join("villain_fpv.ini.old")).unwrap();
 
             let moved = ConfigWatcher::new(ini.clone());
             assert_ne!(moved.current, DriveCamConfig::default());
@@ -1689,7 +1211,7 @@ mod tests {
 
         let text = fs::read_to_string(&ini_path).expect("ini should exist");
         assert!(!DriveCamConfig::parse(&text).drivecam_active);
-        assert!(text.starts_with("menu_key = F7\n\n[camera]\n"));
+        assert_eq!(text, "menu_key = F7\n[camera]\ndrivecam_active = false\n");
 
         // Another part saving to the same file keeps live seat edits that are not saved yet.
         let edited = EyeOffset {
@@ -1750,7 +1272,7 @@ mod tests {
     }
 
     #[test]
-    fn eye_offsets_parse_clamp_map_by_class_and_migrate() {
+    fn eye_offsets_parse_clamp_and_map_by_class() {
         let def = DriveCamConfig::default();
         assert!((def.bike_eye_up_m - 0.075).abs() < 1e-6);
         assert_eq!(
@@ -1800,23 +1322,5 @@ mod tests {
         assert!((parsed.quad_eye_fwd_m + 0.25).abs() < 1e-6);
         assert!((parsed.boat_eye_up_m - 0.25).abs() < 1e-6);
         assert!((parsed.aircraft_eye_fwd_m + 0.25).abs() < 1e-6);
-
-        let eye_section = concat!(
-            "# First-person camera offsets in metres (up/down and forward/back)\n",
-            "car_eye_up_m = 0.000\n",
-            "car_eye_fwd_m = 0.000\n",
-            "bike_eye_up_m = 0.075\n",
-            "bike_eye_fwd_m = 0.025\n",
-            "quad_eye_up_m = 0.075\n",
-            "quad_eye_fwd_m = 0.000\n",
-            "boat_eye_up_m = 0.050\n",
-            "boat_eye_fwd_m = 0.020\n",
-            "aircraft_eye_up_m = 0.000\n",
-            "aircraft_eye_fwd_m = 0.000\n",
-            "\n",
-        );
-        let v053 = DriveCamConfig::default_ini().replace(eye_section, "");
-        let migrated = DriveCamConfig::migrate_ini(&v053).expect("expected eye offset migration");
-        assert_eq!(migrated, DriveCamConfig::default_ini());
     }
 }

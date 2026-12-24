@@ -502,7 +502,6 @@ pub unsafe extern "C" fn pengvin_mod_v2(
         let _ = BACKUP.set(Mutex::new(backup));
     }
     let watcher = IniWatcher::new(ini.clone());
-    settings_file::import_old(&ini);
     apply_all(&watcher.current, true);
     let _ = INI.set(Mutex::new(watcher));
 

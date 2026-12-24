@@ -365,31 +365,39 @@ impl MirrorState {
 /// The `[mirrors]` section with every vehicle rewritten and all other lines kept.
 fn mirrors_text(old: &str, saved: &BTreeMap<u32, MirrorAdjust>) -> String {
     let mut out = String::new();
-    for line in old.trim_end().lines().filter(|l| parse_ini(l).is_empty()) {
-        out.push_str(line);
-        out.push('\n');
-    }
-    if out.trim().is_empty() {
-        out = "# Mirrors and sunvisor of each vehicle, saved when you adjust them\n\
-               # 0xMODELHASH = left_yaw,left_pitch,right_yaw,right_pitch,rear_yaw,rear_pitch,visor_angle\n"
-            .to_owned();
+    for line in old.lines() {
+        if !line.trim().is_empty() && parse_ini(line).is_empty() {
+            out.push_str(line);
+            out.push('\n');
+        }
     }
     for (&hash, adj) in saved {
         if adj.is_default_all() {
             continue;
         }
-        out.push_str(&format!(
-            "0x{hash:08X} = {:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1}\n",
+        let mut angles = vec![
             adj.left_yaw_deg,
             adj.left_pitch_deg,
             adj.right_yaw_deg,
             adj.right_pitch_deg,
             adj.rear_yaw_deg,
             adj.rear_pitch_deg,
-            adj.visor_angle_deg,
-        ));
+        ];
+        if adj.visor_angle_deg != DEFAULT_VISOR_ANGLE_DEG {
+            angles.push(adj.visor_angle_deg);
+        }
+        let angles: Vec<String> = angles
+            .into_iter()
+            .map(|v| settings_file::num(v, 1))
+            .collect();
+        out.push_str(&format!("0x{hash:08X} = {}\n", angles.join(",")));
     }
     out
+}
+
+/// The shortest text with the same saved vehicles. Comments stay with `notes`.
+pub fn condense(text: &str, notes: bool) -> String {
+    mirrors_text(if notes { text } else { "" }, &parse_ini(text))
 }
 
 fn parse_ini(text: &str) -> BTreeMap<u32, MirrorAdjust> {
@@ -1345,10 +1353,10 @@ mod tests {
 
     #[test]
     fn saving_mirrors_rewrites_vehicles_and_keeps_other_lines() {
-        let entry = "0x0000ABCD = 1.0,2.0,3.0,4.0,5.0,6.0,7.0\n";
+        let entry = "0x0000ABCD = 1,2,3,4,5,6,7\n";
         let saved = parse_ini(entry);
         let first = mirrors_text("", &saved);
-        assert!(first.starts_with("# Mirrors") && first.ends_with(entry));
+        assert_eq!(first, entry);
         assert_eq!(mirrors_text(&first, &saved), first);
         let old = "menu_key = F7\n0x0000ABCD = 9,9,9,9,9,9,9\n0x00000001 = 1,1,1,1,1,1,1\n\n";
         assert_eq!(mirrors_text(old, &saved), format!("menu_key = F7\n{entry}"));
@@ -1555,14 +1563,14 @@ mod tests {
 
         // Getting in while they are halfway open.
         let mut m = Sim::new(55.0, None);
-        m.run(5.0, true, |t| (t <= 1.0).then(|| 55.0 * (1.0 - t)));
+        m.run(5.0, true, |t| (t <= 1.0).then_some(55.0 * (1.0 - t)));
         assert!(angle_deg(m.live, yaw(15.0)) < 1.5);
 
         // They open later than we waited for: the real position replaces the folded one.
         let mut m = Sim::new(65.0, None);
         m.run(4.0, true, |_| None);
         assert!(m.is_at(80.0));
-        m.run(5.0, true, |t| (t <= 1.0).then(|| 65.0 * (1.0 - t)));
+        m.run(5.0, true, |t| (t <= 1.0).then_some(65.0 * (1.0 - t)));
         assert!(angle_deg(m.live, yaw(15.0)) < 1.5);
     }
 

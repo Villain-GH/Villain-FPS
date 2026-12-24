@@ -13,6 +13,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use crate::config::{Config, write_file_atomic};
+use crate::drivecam::DriveCamConfig;
+
+/// First line of the file, which lists only what differs from the defaults.
+pub const HEADER: &str = "# Only what you changed. All settings: https://github.com/Villain-GH/Villain-FPV/blob/main/all-settings.ini";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -72,15 +76,8 @@ impl Part {
     /// The file with this part's text replaced, adding its section when missing.
     fn replaced(self, file: &str, text: &str) -> String {
         let eol = if file.contains("\r\n") { "\r\n" } else { "\n" };
-        let blank_line_after = |out: &mut String| {
+        let end_line = |out: &mut String| {
             if !out.is_empty() && !out.ends_with('\n') {
-                out.push_str(eol);
-            }
-            if out
-                .lines()
-                .next_back()
-                .is_some_and(|l| !l.trim().is_empty())
-            {
                 out.push_str(eol);
             }
         };
@@ -88,12 +85,12 @@ impl Part {
         if let Some(range) = self.range(file) {
             out = format!("{}{text}", &file[..range.start]);
             if range.end < file.len() {
-                blank_line_after(&mut out);
+                end_line(&mut out);
                 out.push_str(&file[range.end..]);
             }
         } else {
             out = file.to_owned();
-            blank_line_after(&mut out);
+            end_line(&mut out);
             for (part, header) in Self::SECTIONS {
                 if part == self {
                     out.push_str(header);
@@ -142,7 +139,7 @@ pub fn update(path: &Path, part: Part, edit: impl FnOnce(&str) -> String) -> Opt
         Ok(file) if file.trim().is_empty() && part != Part::Main => return None,
         Ok(file) => (file, false),
         Err(e) if e.kind() == ErrorKind::NotFound && part == Part::Main => {
-            (Config::default_ini().to_owned(), true)
+            (format!("{HEADER}\n"), true)
         }
         // Writing without knowing the other parts would erase them.
         Err(_) => return None,
@@ -181,12 +178,6 @@ pub fn import_old(ini: &Path) {
         }
         crate::log(&format!("settings: moved {name} into {}", ini.display()));
         if part == Part::Camera {
-            update(ini, Part::Main, |main| {
-                main.replace(
-                    "in fp-drivecam.ini beside the mod.",
-                    "in the [camera] section below.",
-                )
-            });
             // The standalone fp-drivecam mod reads the same file name.
             let standalone = ["fp_drivecam.dll", "fp_drivecam.asi", "libfp_drivecam.so"];
             if standalone.iter().any(|f| ini.with_file_name(f).exists()) {
@@ -198,6 +189,92 @@ pub fn import_old(ini: &Path) {
                 "settings: cannot rename {name} to {name}.old: {e}"
             ));
         }
+    }
+}
+
+/// `v` with up to `places` decimals and no trailing zeros.
+pub fn num(v: f32, places: usize) -> String {
+    let text = format!("{v:.places$}");
+    let text = if places == 0 {
+        &text
+    } else {
+        text.trim_end_matches('0').trim_end_matches('.')
+    };
+    if text == "-0" { "0" } else { text }.to_owned()
+}
+
+/// `text` without blank lines and without settings that change nothing. Comments stay with `notes`.
+pub fn condense<T: PartialEq>(
+    text: &str,
+    notes: bool,
+    key_val: impl Fn(&str) -> Option<(&str, &str)>,
+    parse: impl Fn(&str) -> T,
+) -> String {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let join = |lines: &[String]| {
+        lines
+            .iter()
+            .map(|l| format!("{l}{eol}"))
+            .collect::<String>()
+    };
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| match key_val(l) {
+            _ if notes => Some(l.to_owned()),
+            Some((k, v)) => Some(format!("{k} = {v}")),
+            None => None,
+        })
+        .collect();
+    let all = parse(text);
+    if parse(&join(&lines)) != all {
+        return text.to_owned();
+    }
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines.remove(i);
+        if key_val(&line).is_none() || parse(&join(&lines)) != all {
+            lines.insert(i, line);
+            i += 1;
+        }
+    }
+    join(&lines)
+}
+
+/// Shortens a file from v1.4.7 or older, which listed every setting with its comments. That file
+/// stays beside the new one as `.old`.
+pub fn shorten_old(ini: &Path) {
+    let _io = lock();
+    let Ok(file) = read(ini) else { return };
+    if file.trim().is_empty() || file.lines().any(|l| l.trim() == HEADER) {
+        return;
+    }
+    let mut name = ini.file_name().unwrap_or_default().to_owned();
+    name.push(".old");
+    let old = ini.with_file_name(name);
+    // Shortened before, so any comments in it are the player's own.
+    let notes = old.exists();
+    if !notes && let Err(e) = fs::copy(ini, &old) {
+        crate::log(&format!("settings: cannot keep {}: {e}", old.display()));
+        return;
+    }
+    let file = file.trim_start_matches('\u{feff}');
+    let eol = if file.contains("\r\n") { "\r\n" } else { "\n" };
+    let main = Part::Main.text(file).unwrap_or_default();
+    let mut new = format!("{HEADER}{eol}{}", Config::condense(main, notes));
+    if let Some(text) = Part::Camera.text(file) {
+        let text = DriveCamConfig::upgrade_v0_4(text);
+        new = Part::Camera.replaced(&new, &DriveCamConfig::condense(&text, notes));
+    }
+    if let Some(text) = Part::Mirrors.text(file) {
+        new = Part::Mirrors.replaced(&new, &crate::mirrors::condense(text, notes));
+    }
+    match write_file_atomic(ini, &new) {
+        Ok(()) => crate::log(&format!(
+            "settings: shortened {} to the changed settings",
+            ini.display()
+        )),
+        Err(e) => crate::log(&format!("settings: cannot shorten {}: {e}", ini.display())),
     }
 }
 
@@ -286,7 +363,7 @@ mod tests {
                 assert_eq!(part.replaced(&file, part.text(&file).unwrap()), file);
             }
             let new = Part::Mirrors.replaced(&file, "0x1 = 9");
-            assert_eq!(text(Part::Mirrors, &new).unwrap(), "0x1 = 9\n\n");
+            assert_eq!(text(Part::Mirrors, &new).unwrap(), "0x1 = 9\n");
             assert_eq!(text(Part::Main, &new).unwrap(), "a = 1\n\n");
             assert_eq!(text(Part::Camera, &new).unwrap(), camera);
         }
@@ -296,10 +373,10 @@ mod tests {
     fn a_missing_section_is_added_at_the_end() {
         assert_eq!(Part::Camera.text("a = 1"), None);
         let file = Part::Camera.replaced("a = 1", "b = 2\n");
-        assert_eq!(file, "a = 1\n\n[camera]\nb = 2\n");
+        assert_eq!(file, "a = 1\n[camera]\nb = 2\n");
         let file = Part::Mirrors.replaced(&file, "c = 3\n");
-        assert_eq!(file, "a = 1\n\n[camera]\nb = 2\n\n[mirrors]\nc = 3\n");
-        assert_eq!(Part::Main.replaced(&file, "a = 1\n\n"), file);
+        assert_eq!(file, "a = 1\n[camera]\nb = 2\n[mirrors]\nc = 3\n");
+        assert_eq!(Part::Main.replaced(&file, "a = 1"), file);
     }
 
     #[test]
@@ -307,8 +384,7 @@ mod tests {
         let dir = folder("import");
         let ini = dir.join("villain_fpv.ini");
         let (camera, mirrors) = (dir.join("fp-drivecam.ini"), dir.join("mirrors.ini"));
-        let main =
-            "# Fine-tune all camera physics in fp-drivecam.ini beside the mod.\nmenu_key = F7\n";
+        let main = "menu_key = F7\n";
         fs::write(&ini, main).unwrap();
         fs::write(
             &camera,
@@ -319,7 +395,7 @@ mod tests {
         import_old(&ini);
 
         let part = |part| read_part(&ini, part).unwrap();
-        assert!(part(Part::Main).contains("in the [camera] section below.\nmenu_key = F7\n"));
+        assert_eq!(part(Part::Main), main);
         assert!(part(Part::Camera).starts_with("enabled = false\nveh_eye_0000abcd = 0.1, 0.2\n"));
         assert_eq!(part(Part::Mirrors), "0x0000ABCD = 1,2,3,4,5,6,7\n");
         // `enabled` is also an old name for the FOV switch, which must not see the camera's.
@@ -394,6 +470,67 @@ mod tests {
         fs::write(&ini, "menu_key = F8\n").unwrap();
         assert!(Backup::restore(&ini, &data).is_some());
         assert_eq!(read(&ini).unwrap(), "menu_key = F8\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_full_file_shrinks_to_the_changed_settings() {
+        let dir = folder("shorten");
+        let ini = dir.join("villain_fpv.ini");
+        let old = dir.join("villain_fpv.ini.old");
+        for eol in ["\n", "\r\n"] {
+            let full = include_str!("../all-settings.ini")
+                .replace(
+                    "dial_color_low = default",
+                    "dial_color_low = #3D5AFE # blue",
+                )
+                .replace(
+                    "first_person_vehicle = default",
+                    "first_person_vehicle = 96.5",
+                )
+                .replace("manual_up = B", "manual_up = X")
+                .replace("manual_down = X", "manual_down = B")
+                .replace("drivecam_active = true", "drivecam_active = false")
+                .replace("max_yaw_deg = 28.0", "max_yaw_deg = 22.0 # mine")
+                .replace(
+                    "\n[mirrors]\n",
+                    "veh_eye_0000abcd = 0.100, -0.050, 0.020, off\n\n[mirrors]\n",
+                )
+                + "0x0000ABCD = 1.0,-0.0,3.5,4.0,5.0,6.0,-105.0\n0x0000ABCE = 0.0,0.0,0.0,0.0,0.0,0.0,170.0\n";
+            let full = format!("\u{feff}{}", full.replace('\n', eol));
+            fs::write(&ini, &full).unwrap();
+            shorten_old(&ini);
+            let short = read(&ini).unwrap();
+            let expected = [
+                HEADER,
+                "dial_color_low = #3D5AFE",
+                "manual_up = X",
+                "manual_down = B",
+                "first_person_vehicle = 96.5",
+                "[camera]",
+                "drivecam_active = false",
+                "max_yaw_deg = 22.0",
+                "veh_eye_0000abcd = 0.100, -0.050, 0.020, off",
+                "[mirrors]",
+                "0x0000ABCD = 1,0,3.5,4,5,6",
+                "0x0000ABCE = 0,0,0,0,0,0,170",
+            ];
+            assert_eq!(short.lines().collect::<Vec<_>>(), expected);
+            assert_eq!(read(&old).unwrap(), full);
+            shorten_old(&ini);
+            assert_eq!(read(&ini).unwrap(), short);
+            fs::remove_file(&old).unwrap();
+        }
+
+        // Without our first line, comments may be the player's own when `.old` is already there.
+        fs::write(&old, "first").unwrap();
+        fs::write(&ini, "# mine\n\nmenu_key = F7\nspeedometer = mph\n").unwrap();
+        shorten_old(&ini);
+        assert_eq!(
+            read(&ini).unwrap(),
+            format!("{HEADER}\n# mine\nmenu_key = F7\n")
+        );
+        assert_eq!(read(&old).unwrap(), "first");
         let _ = fs::remove_dir_all(&dir);
     }
 }

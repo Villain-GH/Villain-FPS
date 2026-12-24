@@ -124,7 +124,7 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 
 **Updating:** drop the new `villain_fpv.dll` / `villain_fpv.so` into `mods/` — Villain-FPV automatically cleans up any leftover `villain_fps.dll` / `villain_fps.so`, migrates `villain_fps.ini` to `villain_fpv.ini` (and PengVIn's `state.toml` entry), and keeps your `B` up / `X` down shift defaults intact.
 
-**Coming from v1.4.7 or older?** On the first launch the mod moves `fp-drivecam.ini` and `mirrors.ini` into `villain_fpv.ini` and renames the old files to `.old`, so keep them in the same folder until then. To go back to an older version, remove `.old` from their names.
+**Coming from v1.4.7 or older?** On the first launch the mod moves `fp-drivecam.ini` and `mirrors.ini` into `villain_fpv.ini`, then shortens that file to the settings you changed. Your old files stay beside it with `.old` at the end. To go back to an older version, delete the new `villain_fpv.ini` and remove `.old` from the old names.
 
 ## Controls
 
@@ -158,11 +158,11 @@ All bindings can be customised live in the overlay (click/Enter/A -> press key, 
 - **In `villain_fpv.ini`:** Edit `menu_key = F7` (or `F8`, `HOME`, `INSERT`, `off`, etc.), `menu_button`, `repair_key` / `repair_button`, `visor_key` / `visor_button`, or `manual_*` / `manual_key_*` — changes reload live within about two seconds of saving.
 
 ## Settings
-Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or edit `villain_fpv.ini` directly (reloaded live within about two seconds of saving, except `[mirrors]`, which loads at launch). All your settings are in that one file:
+Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or edit `villain_fpv.ini` directly (reloaded live within about two seconds of saving, except `[mirrors]`, which loads at launch). All your settings are in that one file. It lists only what you changed; [`all-settings.ini`](all-settings.ini) shows every setting with its default, so to change one that is not in your file, add its line:
 
 - **Main settings:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `speedometer_odometer`, `speedometer_odometer_per_vehicle`, `speedometer_odometer_realism`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay/repair/sunvisor keys (`menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`, `hazards_key`, `hazards_button`, `windows_key`, `windows_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
 - **`[camera]`:** every drivecam setting, including `motion_scale`, `vertical_look_enabled`, `vertical_look_scale` and the per-class eye offsets (`car_eye_up_m`, `car_eye_fwd_m` and the bike, quad, boat and aircraft pairs), plus the camera position you saved for each vehicle. Camera positions apply with DriveCam motion on or off.
-- **`[mirrors]`:** Left, Right and Rearview mirror angles and sunvisor flip angle for each vehicle (added when you first adjust a vehicle's mirrors).
+- **`[mirrors]`:** Left, Right and Rearview mirror angles and sunvisor flip angle for each vehicle (added when you first adjust a vehicle's mirrors). On vehicles that fold their mirrors with the engine off, your angles apply once the mirrors are open, and a folded mirror cannot be aimed.
 
 **Moving to another PC or mod folder:** copy `villain_fpv.ini` beside the mod before the first launch there.
 
