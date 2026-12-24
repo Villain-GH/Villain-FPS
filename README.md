@@ -9,6 +9,7 @@
   <a href="https://github.com/Villain-GH/Villain-FPV/releases"><img src="https://raw.githubusercontent.com/Villain-GH/Villain-FPV/badges/downloads.svg" alt="Downloads"></a>
   <a href="https://github.com/Villain-GH/Villain-FPV/stargazers"><img src="https://img.shields.io/github/stars/Villain-GH/Villain-FPV?style=for-the-badge&color=ffd678" alt="Stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-8a5cff?style=for-the-badge" alt="License: GPL-3.0-or-later"></a>
+  <a href="https://ko-fi.com/villaininthisgame"><img src="https://img.shields.io/badge/support%20me-1f1f2e?style=for-the-badge&logo=kofi&logoColor=ff5e5b" alt="Support me on Ko-fi"></a>
   <br>
   <img src="https://img.shields.io/badge/game-1.0.2.1-1f1f2e?style=for-the-badge" alt="Game version 1.0.2.1">
   <img src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux%20(PengVIn)-1f1f2e?style=for-the-badge" alt="Runs on Windows and Linux (PengVIn)">
