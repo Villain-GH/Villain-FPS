@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::manual_gearbox::pad;
-use crate::win::ffi::{make_rw, restore_protect};
+use crate::win::ffi::make_rw;
 use crate::win::iat::{find_iat_slot, hook_iat};
 
 // Standard Win32 XINPUT_GAMEPAD button bitmasks.
@@ -318,11 +318,9 @@ unsafe fn patch_reading_vtable_slot(
         return true;
     }
     orig_store.store(cur, Ordering::SeqCst);
-    if let Some(old_prot) = unsafe { make_rw(slot_addr, size_of::<usize>()) } {
-        unsafe {
-            std::ptr::write_volatile(slot_addr as *mut usize, hook_addr);
-            restore_protect(slot_addr, size_of::<usize>(), old_prot);
-        }
+    if let Some(writable) = unsafe { make_rw(slot_addr, size_of::<usize>()) } {
+        unsafe { std::ptr::write_volatile(slot_addr as *mut usize, hook_addr) };
+        drop(writable);
         flag.store(true, Ordering::Release);
         crate::log(&format!("pad: hooked {label} at {slot_addr:#x}"));
         true

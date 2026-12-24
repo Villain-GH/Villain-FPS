@@ -1,4 +1,4 @@
-//! First-person driving camera dynamics by Stygia (fp-drivecam v0.5.3,
+//! First-person driving camera dynamics by Stygia (fp-drivecam v0.6.3,
 //! github.com/reqlay/fp-drivecam, MIT, Copyright (c) 2026 reqlay).
 // Copyright (c) 2026 reqlay
 // SPDX-License-Identifier: MIT
@@ -37,8 +37,15 @@ const GEAR_MIN_THROTTLE: f32 = 0.05;
 const GEAR_HOLD_SECS: f32 = 0.25;
 const GEAR_FADE_SECS: f32 = 0.3;
 const GEAR_SHIFT_MAX_SECS: f32 = 2.0;
-/// The title's first-person vehicle view at rest, vertical degrees.
+const SLOPE_REF_SECS: f32 = 0.5;
+const SLOPE_REF_LANDED_SECS: f32 = 0.05;
+// Times SLOPE_REF_SECS, this gives about the default steer_look_deg_per_rads
+const VERTICAL_LOOK: f32 = 0.42;
+const TURN_HOLD_SECS: f32 = 1.0;
+const TURN_FADE_START: f32 = 0.15;
+const TURN_FADE_FULL: f32 = 0.5;
 const FOV_BASE_DEG: f32 = 43.0;
+const FOV_GATE_SECS: f32 = 0.25;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vec3 {
@@ -99,28 +106,23 @@ pub struct Pose {
     pub sector: [i16; 2],
 }
 
-/// Holds one frame's gearbox state and engine speed.
 #[derive(Clone, Copy, Debug)]
 pub struct Gearbox {
     pub gear: i32,
-    /// Gear being shifted into; equals `gear` outside a shift.
     pub next: i32,
     pub first: i32,
-    /// Driver throttle, 0..1; the gearbox holds it at 0 during a shift.
+    /// The gearbox holds it at 0 during a shift.
     pub throttle: f32,
     /// Engine angular velocity in rad/s.
     pub engine_speed: f32,
 }
 
-/// Records the forward acceleration a gear change will produce and the drive it cut.
 #[derive(Clone, Copy, Debug)]
 struct GearShift {
     expect_g: f32,
     drive_g: f32,
-    /// Engine speed before the cut.
     engine_speed: f32,
     secs: f32,
-    /// Time since the new gear engaged.
     engaged_secs: Option<f32>,
 }
 
@@ -156,7 +158,7 @@ pub struct CameraOffset {
     pub pitch_rad: f32,
     /// Positive right-ear down.
     pub roll_rad: f32,
-    /// Local `[right, forward, up]` in metres.
+    /// Local [right, forward, up] in metres.
     pub shift_local: Vec3,
 }
 
@@ -195,7 +197,6 @@ const EYE_SPRING_SECS: f32 = 0.09;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EyeOffsetState {
-    veh_id: Option<u64>,
     fwd: Spring1D,
     up: Spring1D,
     side: Spring1D,
@@ -203,7 +204,6 @@ pub struct EyeOffsetState {
 
 impl EyeOffsetState {
     pub fn reset(&mut self) {
-        self.veh_id = None;
         self.fwd.reset();
         self.up.reset();
         self.side.reset();
@@ -218,14 +218,13 @@ impl EyeOffsetState {
         }
     }
 
-    /// Advances the seat eye offset for one frame, snapping on vehicle entry or gaps.
-    pub fn step(&mut self, veh_id: u64, base: EyeOffset, keep: f32, dt_wall: f32) -> EyeOffset {
+    /// Advances the seat eye offset for one frame, snapping only after a gap in the camera.
+    pub fn step(&mut self, base: EyeOffset, keep: f32, dt_wall: f32) -> EyeOffset {
         if !base.is_finite() || !keep.is_finite() || !dt_wall.is_finite() {
             return self.current();
         }
         let keep = keep.clamp(0.0, 1.0);
-        if dt_wall > RESET_GAP_SECS || self.veh_id != Some(veh_id) {
-            self.veh_id = Some(veh_id);
+        if dt_wall > RESET_GAP_SECS {
             self.fwd.set(base.fwd * keep);
             self.up.set(base.up * keep);
             self.side.set(base.side * keep);
@@ -334,7 +333,12 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Subtracts expected centripetal acceleration only when it aligns with `raw`,
+/// Returns 1 while the look should follow the horizon, easing to 0 between 60 and 70 deg of tilt.
+fn horizon_weight(up_z: f32) -> f32 {
+    smoothstep(0.342, 0.5, up_z)
+}
+
+/// Subtracts expected centripetal acceleration only when it aligns with raw,
 /// clamping at zero so opposite-sign yaw or pitch lag does not add phantom acceleration.
 fn remove_centripetal(raw: f32, expected: f32) -> f32 {
     if raw * expected <= 0.0 {
@@ -346,8 +350,6 @@ fn remove_centripetal(raw: f32, expected: f32) -> f32 {
     }
 }
 
-/// Maps a motorbike's main chassis collision half-width to a wheelie
-/// side-peek scale so slim bikes peek less than wide faired bikes.
 pub fn bike_peek_scale_from_chassis_width(half_w: f32) -> f32 {
     let t = ((half_w - 0.23) / (0.33 - 0.23)).clamp(0.0, 1.0);
     (0.55 + 0.45 * t).clamp(0.55, 1.00)
@@ -388,6 +390,7 @@ pub struct DriveCamState {
     pitch: Spring1D,
     bike_horizon: Spring1D,
     bike_roll: Spring1D,
+    pull_look: Spring1D,
     lean_sx: Spring1D,
     lean_sz: Spring1D,
     bike_peek_sy: Spring1D,
@@ -395,11 +398,14 @@ pub struct DriveCamState {
     bike_peek_side: f32,
     bike_peek_scale: f32,
     ground_pitch_deg: Option<f32>,
+    slope_ref_deg: Option<f32>,
+    turn_held: f32,
     roll: Spring1D,
     shift_x: Spring1D,
     shift_y: Spring1D,
     shift_z: Spring1D,
     blend: Spring1D,
+    level_blend: Spring1D,
     speed_fov: Spring1D,
     accel_fov: Spring1D,
     fov_gate: Spring1D,
@@ -411,9 +417,7 @@ pub struct DriveCamState {
     gear_shift: Option<GearShift>,
     gear_shown: Spring1D,
     gear_neck: ImpulseSpring1D,
-    /// Multiplier on the tangent of the half field of view; 1 leaves the title's view as it is.
     pub fov_scale: f32,
-    /// Seat eye-offset keep factor in `0..=1`; drops to `0` on free-look or aiming, stays `1` on phone.
     pub eye_keep: f32,
     pub last_speed_mps: f32,
     pub last_slip_deg: f32,
@@ -452,6 +456,7 @@ impl Default for DriveCamState {
             pitch: Spring1D::default(),
             bike_horizon: Spring1D::default(),
             bike_roll: Spring1D::default(),
+            pull_look: Spring1D::default(),
             lean_sx: Spring1D::default(),
             lean_sz: Spring1D::default(),
             bike_peek_sy: Spring1D::default(),
@@ -459,11 +464,14 @@ impl Default for DriveCamState {
             bike_peek_side: -1.0,
             bike_peek_scale: 1.0,
             ground_pitch_deg: None,
+            slope_ref_deg: None,
+            turn_held: 0.0,
             roll: Spring1D::default(),
             shift_x: Spring1D::default(),
             shift_y: Spring1D::default(),
             shift_z: Spring1D::default(),
             blend: Spring1D::default(),
+            level_blend: Spring1D::default(),
             speed_fov: Spring1D::default(),
             accel_fov: Spring1D::default(),
             fov_gate: Spring1D::default(),
@@ -515,8 +523,6 @@ impl DriveCamState {
         self.looked_recently = looked;
     }
 
-    /// Moves the head to the acceleration a gear change is about to produce, before the measured motion shows it.
-    /// Returns the head's lead over the g-force pitch and shift, in g of forward acceleration.
     fn gear_lead_g(
         &mut self,
         a_fwd_g: f32,
@@ -525,7 +531,6 @@ impl DriveCamState {
         dt: f32,
         cfg: &DriveCamConfig,
     ) -> f32 {
-        // Tracks the acceleration the g-force pitch and shift springs currently show
         let shown_g = self.gear_shown.step(a_fwd_g, cfg.gforce_smooth_secs, dt);
         let now = self
             .gearbox
@@ -623,17 +628,21 @@ impl DriveCamState {
         self.pitch.reset();
         self.bike_horizon.reset();
         self.bike_roll.reset();
+        self.pull_look.reset();
         self.lean_sx.reset();
         self.lean_sz.reset();
         self.bike_peek_sy.reset();
         self.lean_roll.reset();
         self.bike_peek_side = -1.0;
         self.ground_pitch_deg = None;
+        self.slope_ref_deg = None;
+        self.turn_held = 0.0;
         self.roll.reset();
         self.shift_x.reset();
         self.shift_y.reset();
         self.shift_z.reset();
         self.blend.reset();
+        self.level_blend.reset();
         self.speed_fov.reset();
         self.accel_fov.reset();
         self.fov_gate.reset();
@@ -647,6 +656,21 @@ impl DriveCamState {
         self.last_slip_deg = 0.0;
         self.last_yaw_deg = 0.0;
         self.last_offset = None;
+    }
+
+    /// Resets everything but the widened view, which eases back over the following calls.
+    pub fn leave_vehicle(&mut self, gap_secs: Option<f32>) {
+        let (speed_fov, accel_fov, mut fov_gate) = (self.speed_fov, self.accel_fov, self.fov_gate);
+        self.reset();
+        let Some(dt) = gap_secs.filter(|&gap| gap <= RESET_GAP_SECS) else {
+            return;
+        };
+        if fov_gate.step(0.0, FOV_GATE_SECS, dt.clamp(MIN_DT, MAX_DT)) > 1e-3 {
+            self.fov_scale = fov_tan_scale((speed_fov.val + accel_fov.val) * fov_gate.val.min(1.0));
+            self.speed_fov = speed_fov;
+            self.accel_fov = accel_fov;
+            self.fov_gate = fov_gate;
+        }
     }
 
     fn push_hist(&mut self, t: f64, pos: [f64; 3], vel: Vec3) {
@@ -1003,20 +1027,25 @@ impl DriveCamState {
         };
         let slip_deg = slip_rad.to_degrees();
 
-        let raw_steer_yaw = self.yaw_rate_filt * cfg.steer_look_deg_per_rads * speed_weight;
+        // Yaw rate shrinks when leaning and heading rate grows in a wheelie; the nose's sideways speed does neither
+        let nose_rate = (self.yaw_rate_filt * veh.up.z - self.pitch_rate_filt * veh.right.z)
+            / (1.0 - veh.fwd.z * veh.fwd.z).max(0.1).sqrt();
+        let turn_rate =
+            self.yaw_rate_filt + (nose_rate - self.yaw_rate_filt) * horizon_weight(veh.up.z);
+        let raw_steer_yaw = turn_rate * cfg.steer_look_deg_per_rads * speed_weight;
         let target_yaw_deg = if is_watercraft {
             // Boats skid stern-out in normal turns; look into the turn rather than back toward stern slip
             raw_steer_yaw.clamp(-cfg.max_yaw_deg, cfg.max_yaw_deg)
         } else if class == VehicleClass::Plane {
             let bank_upright = smoothstep(-0.30, 0.05, veh.up.z);
             let bank_yaw = (-veh.right.z) * 8.0 * bank_upright * speed_weight;
-            let rudder_yaw = self.yaw_rate_filt * 10.0 * speed_weight;
+            let rudder_yaw = turn_rate * 10.0 * speed_weight;
             ((bank_yaw + rudder_yaw) * cfg.aircraft_look_strength)
                 .clamp(-cfg.max_yaw_deg, cfg.max_yaw_deg)
         } else if class == VehicleClass::Helicopter {
             let heli_speed = smoothstep(2.0, 10.0, planar_speed);
             let heli_bank_speed = smoothstep(4.0, 14.0, planar_speed);
-            let turn_yaw = self.yaw_rate_filt * cfg.steer_look_deg_per_rads * heli_speed;
+            let turn_yaw = turn_rate * cfg.steer_look_deg_per_rads * heli_speed;
             let bank_yaw = (-veh.right.z) * 5.0 * upright * heli_bank_speed;
             ((turn_yaw + bank_yaw) * cfg.aircraft_look_strength)
                 .clamp(-cfg.max_yaw_deg, cfg.max_yaw_deg)
@@ -1057,6 +1086,37 @@ impl DriveCamState {
             * body_scale;
         let gear_pitch_deg = gear_lead * cfg.brake_accel_pitch_deg_per_g;
         let gear_sy = -gear_lead * cfg.brake_accel_shift_m_per_g;
+        // Held through the moment between two flicks when the turn rate passes zero
+        let turn = turn_rate.abs();
+        self.turn_held = turn
+            .max(self.turn_held + (turn - self.turn_held) * (1.0 - (-dt / TURN_HOLD_SECS).exp()));
+        let vertical_look_deg =
+            if !cfg.vertical_look_enabled || is_watercraft || is_aircraft || v_fwd <= 1.0 {
+                self.slope_ref_deg = None;
+                0.0
+            } else {
+                let slope_deg = climb.clamp(-0.98, 0.98).asin().to_degrees();
+                // Touchdown levels the travel slope at once, which would otherwise look like a dip
+                let ref_secs = if self.impact_env_up > 0.05 {
+                    SLOPE_REF_LANDED_SECS
+                } else {
+                    SLOPE_REF_SECS
+                };
+                let slope_ref = self.slope_ref_deg.get_or_insert(slope_deg);
+                *slope_ref += (slope_deg - *slope_ref) * (1.0 - (-dt / ref_secs).exp());
+                let clear = if crashing || self.impact_env_lat.abs() > 0.05 {
+                    0.0
+                } else {
+                    upright
+                };
+                let straight = 1.0 - smoothstep(TURN_FADE_START, TURN_FADE_FULL, self.turn_held);
+                (slope_deg - *slope_ref)
+                    * VERTICAL_LOOK
+                    * cfg.vertical_look_scale
+                    * speed_weight
+                    * clear
+                    * straight
+            };
         let eff_fwd_g = if is_aircraft {
             (a_fwd_g + veh.fwd.z).clamp(-2.5, 2.5)
         } else {
@@ -1076,7 +1136,8 @@ impl DriveCamState {
         let g_pitch_deg = eff_fwd_g * cfg.brake_accel_pitch_deg_per_g * body_scale;
         let max_pitch = cfg.max_pitch_deg * body_scale;
         let target_pitch_deg =
-            (g_pitch_deg + terrain_pitch_deg + stop_pitch_deg).clamp(-max_pitch, max_pitch);
+            (g_pitch_deg + terrain_pitch_deg + stop_pitch_deg + vertical_look_deg)
+                .clamp(-max_pitch, max_pitch);
 
         let (
             target_bike_horizon,
@@ -1216,29 +1277,32 @@ impl DriveCamState {
                 (-self.roll_rate_filt.to_degrees() * 0.075 * cfg.aircraft_roll_inertia)
                     .clamp(-5.0, 5.0);
             if class == VehicleClass::Plane {
-                let pull_pitch =
-                    (self.pitch_rate_filt.to_degrees() * 0.30 * cfg.aircraft_look_strength)
-                        .clamp(-8.0, 8.0);
                 let veh_roll_deg = (-veh.right.z).clamp(-0.98, 0.98).asin().to_degrees();
                 // Optokinetic cervical reflex in mild/moderate banks; fades out before knife-edge and inverted flight
                 let okcr_fade = smoothstep(0.05, 0.50, veh.up.z);
                 let plane_okcr =
                     (-veh_roll_deg * cfg.plane_horizon_level * okcr_fade).clamp(-7.0, 7.0);
                 let total_roll = (plane_okcr + roll_inertia).clamp(-10.0, 10.0);
-                (pull_pitch, total_roll, 0.0, 0.0, 0.0, 0.0)
+                (0.0, plane_okcr, total_roll - plane_okcr, 0.0, 0.0, 0.0)
             } else {
                 let heli_pitch =
                     (-veh_pitch_deg * cfg.heli_horizon_level * upright).clamp(-6.0, 6.0);
                 let cam_roll_deg = (-cam_right.z).clamp(-0.98, 0.98).asin().to_degrees();
                 let heli_roll = (-cam_roll_deg * cfg.heli_horizon_level * upright).clamp(-8.0, 8.0);
                 let total_roll = (heli_roll + roll_inertia).clamp(-10.0, 10.0);
-                (heli_pitch, total_roll, 0.0, 0.0, 0.0, 0.0)
+                (heli_pitch, heli_roll, total_roll - heli_roll, 0.0, 0.0, 0.0)
             }
         } else {
             let veh_roll_deg = (-veh.right.z).clamp(-0.98, 0.98).asin().to_degrees();
             let camber_excess = (veh_roll_deg.abs() - 2.0).max(0.0) * veh_roll_deg.signum();
             let camber_roll = (-camber_excess * cfg.camber_roll_level * upright).clamp(-8.0, 8.0);
             (0.0, camber_roll, 0.0, 0.0, 0.0, 0.0)
+        };
+
+        let target_pull_look = if class == VehicleClass::Plane {
+            (self.pitch_rate_filt.to_degrees() * 0.30 * cfg.aircraft_look_strength).clamp(-8.0, 8.0)
+        } else {
+            0.0
         };
 
         let custom_lateral = is_open_bars || is_watercraft;
@@ -1283,22 +1347,32 @@ impl DriveCamState {
         } else {
             1.0
         };
-        let dir_weight = self.director_weight;
+        let strength = cfg.motion_scale * phone_scale * self.director_weight;
         let target_blend = if !active || aiming {
             0.0
         } else {
-            freelook_keep * phone_scale * dir_weight
+            freelook_keep * strength
         };
 
         let blend = self
             .blend
             .step(target_blend, 0.09, blend_dt)
             .clamp(0.0, 1.0);
+        // Scaling the leveling down would tilt the horizon more, so only a scale of 0 turns it off
+        let target_level = if !active || aiming || cfg.motion_scale * phone_scale <= 0.0 {
+            0.0
+        } else {
+            freelook_keep * self.director_weight
+        };
+        let level_blend = self
+            .level_blend
+            .step(target_level, 0.09, blend_dt)
+            .clamp(0.0, 1.0);
         let fov_allowed = active && !aiming && !is_aircraft;
-        let target_fov_gate = f32::from(u8::from(fov_allowed)) * phone_scale * dir_weight;
+        let target_fov_gate = f32::from(u8::from(fov_allowed)) * strength;
         let fov_gate = self
             .fov_gate
-            .step(target_fov_gate, 0.25, blend_dt)
+            .step(target_fov_gate, FOV_GATE_SECS, blend_dt)
             .clamp(0.0, 1.0);
         let target_speed_fov = if cfg.speed_fov_enabled {
             smoothstep(cfg.speed_fov_start_mps, cfg.speed_fov_full_mps, v_fwd) * cfg.speed_fov_deg
@@ -1351,8 +1425,11 @@ impl DriveCamState {
         let bike_horizon_deg = self
             .bike_horizon
             .step(target_bike_horizon, horizon_smooth, dt);
+        let pull_look_deg = self.pull_look.step(target_pull_look, horizon_smooth, dt);
         let lean_smooth = if class == VehicleClass::Quad {
             0.11
+        } else if is_aircraft {
+            roll_level_smooth
         } else {
             0.16
         };
@@ -1364,13 +1441,12 @@ impl DriveCamState {
         let total_pitch_deg = (pitch_deg + imp_pitch_deg + gear_pitch_deg).clamp(
             -(max_pitch + cfg.impact_pitch_deg),
             max_pitch + cfg.impact_pitch_deg,
-        ) + bike_horizon_deg;
+        ) + pull_look_deg;
         let roll_deg =
             (self.roll.step(target_roll_deg, cfg.gforce_smooth_secs, dt) + imp_roll_deg).clamp(
                 -(cfg.max_roll_deg + cfg.impact_side_roll_deg),
                 cfg.max_roll_deg + cfg.impact_side_roll_deg,
-            ) + bike_roll_deg
-                + lean_roll_deg;
+            ) + lean_roll_deg;
         let sx = (self.shift_x.step(target_sx, cfg.gforce_smooth_secs, dt) + imp_sx).clamp(
             -(clamp_p + cfg.impact_side_shift_m),
             clamp_p + cfg.impact_side_shift_m,
@@ -1384,6 +1460,9 @@ impl DriveCamState {
             -(clamp_z + cfg.impact_vertical_shift_m),
             clamp_z + cfg.impact_vertical_shift_m,
         ) + lean_sz;
+
+        let out_pitch_deg = total_pitch_deg * blend + bike_horizon_deg * level_blend;
+        let out_roll_deg = roll_deg * blend + bike_roll_deg * level_blend;
 
         self.last_speed_mps = planar_speed;
         self.last_slip_deg = slip_rad.to_degrees();
@@ -1404,8 +1483,8 @@ impl DriveCamState {
             look_deg: look_angle_deg,
             blend,
             out_yaw_deg: yaw_deg * blend,
-            out_pitch_deg: total_pitch_deg * blend,
-            out_roll_deg: roll_deg * blend,
+            out_pitch_deg,
+            out_roll_deg,
             shift_x: sx * blend,
             shift_y: sy * blend,
             shift_z: sz * blend,
@@ -1414,8 +1493,8 @@ impl DriveCamState {
 
         let out = CameraOffset {
             yaw_rad: (yaw_deg * blend).to_radians(),
-            pitch_rad: (total_pitch_deg * blend).to_radians(),
-            roll_rad: (roll_deg * blend).to_radians(),
+            pitch_rad: out_pitch_deg.to_radians(),
+            roll_rad: out_roll_deg.to_radians(),
             shift_local: Vec3::new(sx * blend, sy * blend, sz * blend),
         };
         if out.yaw_rad.abs() < 1e-5
@@ -1435,7 +1514,6 @@ impl DriveCamState {
     }
 }
 
-/// Returns the tangent multiplier that widens the title's first-person vehicle view by `extra_deg` vertical degrees.
 pub fn fov_tan_scale(extra_deg: f32) -> f32 {
     let half_tan = |deg: f32| (deg.to_radians() / 2.0).tan();
     let scale = half_tan((FOV_BASE_DEG + extra_deg).clamp(10.0, 120.0)) / half_tan(FOV_BASE_DEG);
@@ -1450,12 +1528,21 @@ pub fn apply_offset(
     off: CameraOffset,
 ) -> Option<(Vec3, Vec3, Vec3, Vec3)> {
     let (sy, cy) = off.yaw_rad.sin_cos();
-    let r1 = right.scale(cy).sub(fwd.scale(sy));
-    let f1 = fwd.scale(cy).add(right.scale(sy));
+    let level = horizon_weight(up.z);
+    let axis = up
+        .scale(1.0 - level)
+        .add(Vec3::new(0.0, 0.0, level))
+        .normalized()?;
+    let turned = |v: Vec3| {
+        v.scale(cy)
+            .add(v.cross(axis).scale(sy))
+            .add(axis.scale(axis.dot(v) * (1.0 - cy)))
+    };
+    let (r1, f1, u1) = (turned(right), turned(fwd), turned(up));
 
     let (sp, cp) = off.pitch_rad.sin_cos();
-    let f2 = f1.scale(cp).add(up.scale(sp));
-    let u2 = up.scale(cp).sub(f1.scale(sp));
+    let f2 = f1.scale(cp).add(u1.scale(sp));
+    let u2 = u1.scale(cp).sub(f1.scale(sp));
 
     let (sr, cr) = off.roll_rad.sin_cos();
     let u3 = u2.scale(cr).add(r1.scale(sr));
@@ -3976,7 +4063,7 @@ mod tests {
         }
     }
 
-    /// Drives a car straight from 10 m/s through `frames` of acceleration and gearbox state.
+    /// Drives a car straight from 10 m/s through frames of acceleration and gearbox state.
     /// Returns the pitch in degrees and the forward head shift of each frame.
     fn drive_geared(cfg: &DriveCamConfig, frames: &[(f32, Gearbox)]) -> Vec<(f32, f32)> {
         let mut st = DriveCamState::default();
@@ -4283,6 +4370,622 @@ mod tests {
     }
 
     #[test]
+    fn motion_scale_scales_offsets_and_fov() {
+        let run = |motion_scale: f32| {
+            let cfg = DriveCamConfig {
+                motion_scale,
+                ..DriveCamConfig::default()
+            };
+            let mut st = DriveCamState::default();
+            let dt = 0.025;
+            let (mut x, mut y) = (0.0, 0.0);
+            let mut last = None;
+            for _ in 0..80 {
+                let p = identity_pose(x, y, 0.0);
+                last = st.step(
+                    0x5555_1000,
+                    p,
+                    p.right,
+                    p.fwd,
+                    VehicleClass::Car,
+                    false,
+                    true,
+                    dt,
+                    dt,
+                    &cfg,
+                );
+                x += 8.0 * dt as f64;
+                y += 22.0 * dt as f64;
+            }
+            (last.map_or(0.0, |o| o.yaw_rad), st.fov_scale - 1.0)
+        };
+        let (full_yaw, full_fov) = run(1.0);
+        let (half_yaw, half_fov) = run(0.5);
+        assert!(
+            (half_yaw / full_yaw - 0.5).abs() < 0.05,
+            "{half_yaw} of {full_yaw}"
+        );
+        assert!(
+            (half_fov / full_fov - 0.5).abs() < 0.05,
+            "{half_fov} of {full_fov}"
+        );
+        let (no_yaw, no_fov) = run(0.0);
+        assert!(
+            no_yaw.abs() < 1e-4 && no_fov.abs() < 1e-4,
+            "{no_yaw} {no_fov}"
+        );
+    }
+
+    fn banked_pose(bank_deg: f32, pos: [f64; 3]) -> Pose {
+        let (s, c) = bank_deg.to_radians().sin_cos();
+        Pose {
+            right: Vec3::new(c, 0.0, -s),
+            up: Vec3::new(s, 0.0, c),
+            pos,
+            ..identity_pose(0.0, 0.0, 0.0)
+        }
+    }
+
+    #[test]
+    fn horizon_leveling_keeps_its_strength_when_motion_is_scaled_down() {
+        let settle =
+            |class: VehicleClass, motion_scale: f32, phone_motion_scale: f32, phone: bool| {
+                let cfg = DriveCamConfig {
+                    motion_scale,
+                    phone_motion_scale,
+                    ..DriveCamConfig::default()
+                };
+                let mut st = DriveCamState::default();
+                st.set_phone(phone);
+                let dt = 0.02;
+                let mut last = None;
+                for i in 0..150 {
+                    let p = banked_pose(30.0, [0.0, 12.0 * f64::from(i) * f64::from(dt), 0.0]);
+                    last = st.step(
+                        0x8888_0000,
+                        p,
+                        p.right,
+                        p.fwd,
+                        class,
+                        false,
+                        true,
+                        dt,
+                        dt,
+                        &cfg,
+                    );
+                }
+                last.unwrap_or_default()
+            };
+        for class in [
+            VehicleClass::Car,
+            VehicleClass::Motorbike,
+            VehicleClass::Bicycle,
+            VehicleClass::Quad,
+            VehicleClass::Watercraft,
+            VehicleClass::Plane,
+            VehicleClass::Helicopter,
+        ] {
+            let full = settle(class, 1.0, 0.5, false).roll_rad.to_degrees();
+            assert!(full < -2.0, "{class:?} levels a right bank, got {full}");
+            for (scale, phone) in [(0.5, false), (0.1, false), (1.0, true)] {
+                let roll = settle(class, scale, 0.5, phone).roll_rad.to_degrees();
+                assert!(
+                    (roll - full).abs() < 0.05,
+                    "{class:?} at {scale}, phone {phone}: {roll} against {full}"
+                );
+            }
+            for (scale, phone_scale) in [(0.0, 0.5), (1.0, 0.0)] {
+                let off = settle(class, scale, phone_scale, true)
+                    .roll_rad
+                    .to_degrees();
+                assert!(
+                    off.abs() < 0.05,
+                    "{class:?} at {scale}, phone {phone_scale} should be the plain view, got {off}"
+                );
+            }
+        }
+        let [full, half] =
+            [1.0, 0.5].map(|scale| settle(VehicleClass::Motorbike, scale, 0.5, false));
+        assert!(
+            (half.shift_local.x / full.shift_local.x - 0.5).abs() < 0.05,
+            "the lean shift is motion and still scales"
+        );
+    }
+
+    #[test]
+    fn aircraft_roll_inertia_and_pull_up_look_still_scale_with_motion() {
+        let run = |class: VehicleClass, motion_scale: f32| {
+            let cfg = DriveCamConfig {
+                motion_scale,
+                plane_horizon_level: 0.0,
+                heli_horizon_level: 0.0,
+                ..DriveCamConfig::default()
+            };
+            let mut st = DriveCamState::default();
+            let dt = 0.02;
+            let mut last = None;
+            for i in 0..60 {
+                let p = banked_pose(
+                    -30.0 + i as f32,
+                    [0.0, 60.0 * f64::from(i) * f64::from(dt), 0.0],
+                );
+                last = st.step(
+                    0x8888_1000,
+                    p,
+                    p.right,
+                    p.fwd,
+                    class,
+                    false,
+                    true,
+                    dt,
+                    dt,
+                    &cfg,
+                );
+            }
+            last.unwrap_or_default().roll_rad.to_degrees()
+        };
+        for class in [VehicleClass::Plane, VehicleClass::Helicopter] {
+            let (full, half) = (run(class, 1.0), run(class, 0.5));
+            assert!(
+                full < -1.0,
+                "{class:?} rolling right leaves the head behind, got {full}"
+            );
+            assert!(
+                (half / full - 0.5).abs() < 0.03,
+                "{class:?}: {half} of {full}"
+            );
+        }
+
+        let pull = |motion_scale: f32| {
+            let cfg = DriveCamConfig {
+                motion_scale,
+                ..DriveCamConfig::default()
+            };
+            let mut st = DriveCamState::default();
+            let dt = 0.02;
+            let mut last = None;
+            for i in 0..60 {
+                let (s, c) = (i as f32 * 0.4).to_radians().sin_cos();
+                let p = Pose {
+                    fwd: Vec3::new(0.0, c, s),
+                    up: Vec3::new(0.0, -s, c),
+                    ..identity_pose(0.0, 60.0 * f64::from(i) * f64::from(dt), 0.0)
+                };
+                last = st.step(
+                    0x8888_2000,
+                    p,
+                    p.right,
+                    p.fwd,
+                    VehicleClass::Plane,
+                    false,
+                    true,
+                    dt,
+                    dt,
+                    &cfg,
+                );
+            }
+            last.unwrap_or_default().pitch_rad.to_degrees()
+        };
+        let (full, half) = (pull(1.0), pull(0.5));
+        assert!(
+            full > 1.0 && (half / full - 0.5).abs() < 0.03,
+            "pull-up look: {half} of {full}"
+        );
+    }
+
+    #[test]
+    fn look_slides_along_the_horizon_on_a_banked_vehicle() {
+        let look = CameraOffset {
+            yaw_rad: 10.0_f32.to_radians(),
+            ..CameraOffset::default()
+        };
+        for bank_deg in [-40.0, 0.0, 20.0, 40.0, 55.0] {
+            let p = banked_pose(bank_deg, [0.0; 3]);
+            let (r, f, u, _) = apply_offset(p.right, p.fwd, p.up, Vec3::default(), look).unwrap();
+            assert!(
+                f.z.abs() < 1e-4,
+                "bank {bank_deg}: the look dips by {}",
+                f.z.asin().to_degrees()
+            );
+            assert!(
+                (f.x.atan2(f.y).to_degrees() - 10.0).abs() < 0.01,
+                "bank {bank_deg}: {f:?}"
+            );
+            assert!(
+                (r.z - p.right.z).abs() < 1e-4,
+                "bank {bank_deg}: the horizon tilt changed"
+            );
+            assert!(r.cross(f).sub(u).len() < 1e-4);
+        }
+
+        // Past 70 deg of bank the look turns about the camera's own up axis
+        for bank_deg in [75.0, 90.0, 180.0] {
+            let p = banked_pose(bank_deg, [0.0; 3]);
+            let (_, f, _, _) = apply_offset(p.right, p.fwd, p.up, Vec3::default(), look).unwrap();
+            let own_axis = p
+                .fwd
+                .scale(look.yaw_rad.cos())
+                .add(p.right.scale(look.yaw_rad.sin()));
+            assert!(
+                f.sub(own_axis).len() < 1e-4,
+                "bank {bank_deg}: {f:?} against {own_axis:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaned_bike_looks_into_the_turn_as_far_as_an_upright_one() {
+        let look = |lean_deg: f32| {
+            let cfg = DriveCamConfig {
+                drift_look_strength: 0.0,
+                ..DriveCamConfig::default()
+            };
+            let mut st = DriveCamState::default();
+            let (speed, turn_rate, dt) = (15.0f64, 0.5f32, 0.02f32);
+            let (sl, cl) = lean_deg.to_radians().sin_cos();
+            let (mut x, mut y) = (0.0f64, 0.0f64);
+            for i in 0..100 {
+                let (sh, ch) = (turn_rate * i as f32 * dt).sin_cos();
+                x += speed * f64::from(sh) * f64::from(dt);
+                y += speed * f64::from(ch) * f64::from(dt);
+                let p = Pose {
+                    right: Vec3::new(ch * cl, -sh * cl, -sl),
+                    fwd: Vec3::new(sh, ch, 0.0),
+                    up: Vec3::new(ch * sl, -sh * sl, cl),
+                    ..identity_pose(x, y, 0.0)
+                };
+                st.step(
+                    0x8888_3000,
+                    p,
+                    p.right,
+                    p.fwd,
+                    VehicleClass::Motorbike,
+                    false,
+                    true,
+                    dt,
+                    dt,
+                    &cfg,
+                );
+            }
+            st.last_yaw_deg
+        };
+        let (upright, leaned) = (look(0.0), look(40.0));
+        assert!(upright > 3.0, "{upright}");
+        assert!(
+            (leaned / upright - 1.0).abs() < 0.02,
+            "{leaned} leaned against {upright} upright"
+        );
+    }
+
+    #[test]
+    fn rolling_on_a_climb_does_not_swing_the_look() {
+        let cfg = DriveCamConfig::default();
+        let mut st = DriveCamState::default();
+        let (speed, dt) = (15.0f64, 0.02f32);
+        let (sp, cp) = 15.0_f32.to_radians().sin_cos();
+        let (level_right, level_up) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -sp, cp));
+        let mut widest = 0.0f32;
+        for i in 0..100 {
+            let (sb, cb) = (-30.0 + (1.2 * i as f32 - 60.0).clamp(0.0, 60.0))
+                .to_radians()
+                .sin_cos();
+            let along = speed * f64::from(i) * f64::from(dt);
+            let p = Pose {
+                right: level_right.scale(cb).sub(level_up.scale(sb)),
+                fwd: Vec3::new(0.0, cp, sp),
+                up: level_up.scale(cb).add(level_right.scale(sb)),
+                ..identity_pose(0.0, along * f64::from(cp), along * f64::from(sp))
+            };
+            st.step(
+                0x8888_4000,
+                p,
+                p.right,
+                p.fwd,
+                VehicleClass::Motorbike,
+                false,
+                true,
+                dt,
+                dt,
+                &cfg,
+            );
+            widest = widest.max(st.last_yaw_deg.abs());
+        }
+        assert!(
+            widest < 0.05,
+            "looked {widest} deg aside on a straight road"
+        );
+    }
+
+    #[test]
+    fn steep_wheelie_does_not_blow_up_a_small_sway() {
+        let widest_look = |nose_deg: f32| {
+            let cfg = DriveCamConfig {
+                drift_look_strength: 0.0,
+                ..DriveCamConfig::default()
+            };
+            let mut st = DriveCamState::default();
+            let (speed, dt) = (25.0f64, 0.02f32);
+            let (sn, cn) = nose_deg.to_radians().sin_cos();
+            let (mut x, mut y) = (0.0f64, 0.0f64);
+            let mut widest = 0.0f32;
+            for i in 0..150 {
+                let (sh, ch) = (0.1 * (5.0 * i as f32 * dt).sin()).sin_cos();
+                x += speed * f64::from(sh) * f64::from(dt);
+                y += speed * f64::from(ch) * f64::from(dt);
+                let p = Pose {
+                    right: Vec3::new(ch, -sh, 0.0),
+                    fwd: Vec3::new(sh * cn, ch * cn, sn),
+                    up: Vec3::new(-sh * sn, -ch * sn, cn),
+                    ..identity_pose(x, y, 0.0)
+                };
+                st.step(
+                    0x8888_5000,
+                    p,
+                    p.right,
+                    p.fwd,
+                    VehicleClass::Motorbike,
+                    false,
+                    true,
+                    dt,
+                    dt,
+                    &cfg,
+                );
+                widest = widest.max(st.last_yaw_deg.abs());
+            }
+            widest
+        };
+        let (level, wheelie) = (widest_look(0.0), widest_look(55.0));
+        assert!(level > 2.0, "{level}");
+        assert!(
+            (0.45..0.65).contains(&(wheelie / level)),
+            "{wheelie} in the wheelie, {level} on level ground"
+        );
+    }
+
+    const SLOPED_DT: f32 = 0.02;
+
+    /// Returns the pitch in degrees that the vertical look adds to each frame of travel slope and body pitch.
+    fn vertical_look_effect(
+        class: VehicleClass,
+        speed_at: impl Fn(usize) -> f32,
+        frames: &[(f32, f32)],
+    ) -> Vec<f32> {
+        steered_vertical_look(class, speed_at, |_| 0.0, frames)
+    }
+
+    fn steered_vertical_look(
+        class: VehicleClass,
+        speed_at: impl Fn(usize) -> f32,
+        heading_at: impl Fn(usize) -> f32,
+        frames: &[(f32, f32)],
+    ) -> Vec<f32> {
+        let run = |vertical_look_enabled: bool| -> Vec<f32> {
+            let cfg = DriveCamConfig {
+                vertical_look_enabled,
+                ..DriveCamConfig::default()
+            };
+            let mut st = DriveCamState::default();
+            let (mut x, mut y, mut z) = (0.0f64, 0.0f64, 0.0f64);
+            frames
+                .iter()
+                .enumerate()
+                .map(|(i, &(slope_deg, pitch_deg))| {
+                    let speed = speed_at(i);
+                    let (sh, ch) = heading_at(i).sin_cos();
+                    let (rise, run) = slope_deg.to_radians().sin_cos();
+                    x += f64::from(speed * run * sh * SLOPED_DT);
+                    y += f64::from(speed * run * ch * SLOPED_DT);
+                    z += f64::from(speed * rise * SLOPED_DT);
+                    let (s, c) = pitch_deg.to_radians().sin_cos();
+                    let p = Pose {
+                        right: Vec3::new(ch, -sh, 0.0),
+                        fwd: Vec3::new(sh * c, ch * c, s),
+                        up: Vec3::new(-sh * s, -ch * s, c),
+                        ..identity_pose(x, y, z)
+                    };
+                    st.step(
+                        0x7777_0000,
+                        p,
+                        p.right,
+                        p.fwd,
+                        class,
+                        false,
+                        true,
+                        SLOPED_DT,
+                        SLOPED_DT,
+                        &cfg,
+                    )
+                    .map_or(0.0, |o| o.pitch_rad.to_degrees())
+                })
+                .collect()
+        };
+        run(true)
+            .iter()
+            .zip(run(false))
+            .map(|(on, off)| on - off)
+            .collect()
+    }
+
+    fn peaks(effect: &[f32]) -> (f32, f32) {
+        effect
+            .iter()
+            .fold((0.0, 0.0), |(lo, hi), &e| (e.min(lo), e.max(hi)))
+    }
+
+    /// Builds ground whose slope changes evenly between two angles and stays steady at both ends.
+    fn rolling_ground(from_deg: f32, to_deg: f32, turn_frames: usize) -> Vec<(f32, f32)> {
+        let turn = (0..turn_frames)
+            .map(|i| from_deg + (to_deg - from_deg) * i as f32 / turn_frames as f32);
+        std::iter::repeat_n(from_deg, 100)
+            .chain(turn)
+            .chain(std::iter::repeat_n(to_deg, 150))
+            .map(|slope| (slope, slope))
+            .collect()
+    }
+
+    #[test]
+    fn view_looks_down_over_a_crest_and_up_out_of_a_dip() {
+        for class in [
+            VehicleClass::Car,
+            VehicleClass::Motorbike,
+            VehicleClass::Bicycle,
+            VehicleClass::Quad,
+        ] {
+            let crest = vertical_look_effect(class, |_| 20.0, &rolling_ground(10.0, -10.0, 50));
+            let (down, up) = peaks(&crest);
+            assert!(
+                (-5.5..-2.0).contains(&down) && up < 0.1,
+                "{class:?} crest: {down} to {up}"
+            );
+            assert!(
+                crest[99].abs() < 0.05,
+                "{class:?} steady climb: {}",
+                crest[99]
+            );
+            assert!(
+                crest[299].abs() < 0.1,
+                "{class:?} steady descent: {}",
+                crest[299]
+            );
+
+            let (down, up) = peaks(&vertical_look_effect(
+                class,
+                |_| 20.0,
+                &rolling_ground(-10.0, 10.0, 50),
+            ));
+            assert!(
+                (2.0..5.5).contains(&up) && down > -0.1,
+                "{class:?} dip: {down} to {up}"
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_look_stays_out_of_quick_flicks_and_returns_on_the_straight() {
+        // One left-right flick per second, peaking at 0.6 rad/s
+        let flick = |i: usize| {
+            0.6 / std::f32::consts::TAU * (std::f32::consts::TAU * i as f32 * SLOPED_DT).sin()
+        };
+        let crest = rolling_ground(10.0, -10.0, 50);
+        for class in [VehicleClass::Car, VehicleClass::Motorbike] {
+            let (straight, _) = peaks(&vertical_look_effect(class, |_| 20.0, &crest));
+            let (down, up) = peaks(&steered_vertical_look(class, |_| 20.0, flick, &crest));
+            assert!(
+                down > 0.15 * straight && up < 0.2,
+                "{class:?} flicks: {down} to {up}, straight {straight}"
+            );
+
+            let (down, _) = peaks(&steered_vertical_look(
+                class,
+                |_| 20.0,
+                |i| 0.05 * i as f32 * SLOPED_DT,
+                &crest,
+            ));
+            assert!(
+                down < 0.95 * straight,
+                "{class:?} slight bend: {down}, straight {straight}"
+            );
+
+            let later: Vec<_> = std::iter::repeat_n((10.0, 10.0), 150)
+                .chain(crest.iter().copied())
+                .collect();
+            let flick_first = |i: usize| if i < 100 { flick(i) } else { 0.0 };
+            let (down, _) = peaks(&steered_vertical_look(class, |_| 20.0, flick_first, &later));
+            assert!(
+                down < 0.95 * straight,
+                "{class:?} straight after flicks: {down}, straight {straight}"
+            );
+        }
+    }
+
+    #[test]
+    fn jump_looks_toward_the_landing_without_kicking_up_on_touchdown() {
+        let (speed, ramp_deg) = (20.0f32, 25.0f32);
+        let (rise, run) = ramp_deg.to_radians().sin_cos();
+        let air_frames = (2.0 * speed * rise / GRAVITY / SLOPED_DT) as usize;
+        let air = (0..air_frames).map(|i| {
+            let climb = speed * rise - GRAVITY * i as f32 * SLOPED_DT;
+            (climb.atan2(speed * run).to_degrees(), 10.0)
+        });
+        let frames: Vec<_> = std::iter::repeat_n((ramp_deg, ramp_deg), 100)
+            .chain(air)
+            .chain(std::iter::repeat_n((0.0, 0.0), 100))
+            .collect();
+        let effect = vertical_look_effect(VehicleClass::Car, |_| speed, &frames);
+        let landing = 100 + air_frames;
+        assert!(
+            effect[landing - 1] < -3.0,
+            "falling: {}",
+            effect[landing - 1]
+        );
+        let (_, up) = peaks(&effect[landing..]);
+        assert!(up < 0.5, "touchdown should not look up, got {up}");
+        assert!(
+            effect[frames.len() - 1].abs() < 0.05,
+            "after landing: {}",
+            effect[frames.len() - 1]
+        );
+    }
+
+    #[test]
+    fn crash_that_throws_the_car_up_does_not_look_up() {
+        let hit = 100usize;
+        let frames: Vec<_> = (0..hit + 20)
+            .map(|i| (i.saturating_sub(hit) as f32, 0.0))
+            .collect();
+        let effect = vertical_look_effect(
+            VehicleClass::Car,
+            |i| if i < hit { 30.0 } else { 12.0 },
+            &frames,
+        );
+        let (down, up) = peaks(&effect);
+        assert!(down > -0.2 && up < 0.2, "crash: {down} to {up}");
+    }
+
+    #[test]
+    fn vertical_look_ignores_wheelies_rough_ground_boats_and_aircraft() {
+        let wheelie: Vec<_> = (0..200)
+            .map(|i| (0.0, (i as f32 - 60.0).clamp(0.0, 35.0)))
+            .collect();
+        let (down, up) = peaks(&vertical_look_effect(
+            VehicleClass::Motorbike,
+            |_| 15.0,
+            &wheelie,
+        ));
+        assert!(down > -0.05 && up < 0.05, "wheelie: {down} to {up}");
+
+        // 3 m/s² RMS of vertical shake at 2 Hz, the measured level of rough grass and sand
+        let speed = 10.0;
+        let omega = std::f32::consts::TAU * 2.0;
+        let shake_mps = 3.0 * std::f32::consts::SQRT_2 / omega;
+        let rough: Vec<_> = (0..300)
+            .map(|i| {
+                (
+                    (shake_mps * (omega * i as f32 * SLOPED_DT).sin() / speed)
+                        .asin()
+                        .to_degrees(),
+                    0.0,
+                )
+            })
+            .collect();
+        let (down, up) = peaks(&vertical_look_effect(VehicleClass::Car, |_| speed, &rough));
+        assert!(down > -0.75 && up < 0.75, "rough ground: {down} to {up}");
+
+        for class in [
+            VehicleClass::Watercraft,
+            VehicleClass::Plane,
+            VehicleClass::Helicopter,
+        ] {
+            let (down, up) = peaks(&vertical_look_effect(
+                class,
+                |_| 20.0,
+                &rolling_ground(10.0, -10.0, 50),
+            ));
+            assert_eq!((down, up), (0.0, 0.0), "{class:?}");
+        }
+    }
+
+    #[test]
     fn unlooked_vertical_pitch_lag_does_not_fade_car() {
         let cfg = DriveCamConfig::default();
         let run = |looked: Option<bool>, cam_fwd: Vec3| {
@@ -4327,7 +5030,7 @@ mod tests {
     }
 
     #[test]
-    fn eye_offset_snaps_on_vehicle_entry_and_springs_on_toggle() {
+    fn eye_offset_snaps_after_a_camera_gap_and_springs_otherwise() {
         let base = EyeOffset {
             fwd: 0.03,
             up: 0.08,
@@ -4339,22 +5042,86 @@ mod tests {
                 && (a.side - b.side).abs() < eps
         };
         let mut eye = EyeOffsetState::default();
-        assert!(close(eye.step(0x1000, base, 1.0, 0.016), base, 1e-6));
+        assert!(close(eye.step(base, 1.0, 1.0), base, 1e-6));
 
-        let mut last = eye.step(0x1000, base, 0.0, 0.016);
+        let mut last = eye.step(base, 0.0, 0.016);
         assert!(last.up > 0.01 && last.up < 0.08);
         assert!(last.fwd > 0.0 && last.fwd < 0.03);
         assert!(last.side < 0.0 && last.side > -0.06);
         for _ in 0..60 {
-            last = eye.step(0x1000, base, 0.0, 0.016);
+            last = eye.step(base, 0.0, 0.016);
         }
         assert!(close(last, EyeOffset::default(), 1e-3));
 
         // Non-finite inputs hold current value; gap > RESET_GAP_SECS snaps cleanly
-        assert_eq!(eye.step(0x1000, base, f32::NAN, 0.016), last);
-        assert!(close(eye.step(0x1000, base, 1.0, 2.0), base, 1e-6));
+        assert_eq!(eye.step(base, f32::NAN, 0.016), last);
+        assert!(close(eye.step(base, 1.0, 2.0), base, 1e-6));
         eye.reset();
         assert_eq!(eye.current(), EyeOffset::default());
+    }
+
+    #[test]
+    fn getting_on_a_bike_never_jumps_the_eye() {
+        let cfg = DriveCamConfig::default();
+        let base = cfg.eye_offset(VehicleClass::Motorbike);
+        let p = identity_pose(0.0, 0.0, 0.0);
+        let sideways = Vec3::new(1.0, 0.0, 0.0);
+        for (cam_fwd, settled) in [(sideways, 0.0), (p.fwd, base.up)] {
+            let mut st = DriveCamState::default();
+            let mut eye = EyeOffsetState::default();
+            let mut prev: f32 = 0.0;
+            let mut widest: f32 = 0.0;
+            for _ in 0..80 {
+                let up = eye.step(base, st.eye_keep, 0.016).up;
+                st.step(
+                    0x1000,
+                    p,
+                    p.right,
+                    cam_fwd,
+                    VehicleClass::Motorbike,
+                    false,
+                    true,
+                    0.016,
+                    0.016,
+                    &cfg,
+                );
+                assert!((up - prev).abs() < 0.015, "eye jumped from {prev} to {up}");
+                prev = up;
+                widest = widest.max(up);
+            }
+            assert!((prev - settled).abs() < 1e-3, "settled at {prev}");
+            assert!(widest < settled + 0.015, "rose to {widest}");
+        }
+    }
+
+    #[test]
+    fn leaving_a_vehicle_at_speed_eases_the_view_back() {
+        let cfg = DriveCamConfig::default();
+        let at_speed = || {
+            let mut st = DriveCamState::default();
+            let wide = drive_straight(&mut st, &cfg, VehicleClass::Car, false, &[60.0; 200]);
+            assert!(wide > 1.05, "{wide}");
+            (st, wide)
+        };
+
+        let (mut st, wide) = at_speed();
+        let mut prev = wide;
+        for _ in 0..120 {
+            st.leave_vehicle(Some(0.016));
+            assert!(
+                st.fov_scale <= prev && prev - st.fov_scale < 0.02,
+                "{prev} to {}",
+                st.fov_scale
+            );
+            prev = st.fov_scale;
+        }
+        assert_eq!(st.fov_scale, 1.0);
+
+        for gap in [None, Some(1.0)] {
+            let (mut st, _) = at_speed();
+            st.leave_vehicle(gap);
+            assert_eq!(st.fov_scale, 1.0);
+        }
     }
 
     #[test]

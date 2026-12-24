@@ -8,7 +8,7 @@ use pengvin_mod::HookEx;
 
 use crate::win::ffi::{
     MEM_COMMIT, MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_READWRITE,
-    VirtualAlloc, VirtualProtect, VirtualQuery, flush_icache, make_rwx, restore_protect,
+    VirtualAlloc, VirtualProtect, VirtualQuery, flush_icache, make_rwx,
 };
 
 const ALLOC_GRANULARITY: usize = 0x1_0000; // 64 KiB
@@ -338,7 +338,7 @@ pub(crate) unsafe fn patch_rel32_atomic(
     patch_len: usize,
 ) -> bool {
     let protect_len = patch_len.max(8);
-    let Some(old_prot) = (unsafe { make_rwx(address, protect_len) }) else {
+    let Some(_writable) = (unsafe { make_rwx(address, protect_len) }) else {
         return false;
     };
     unsafe {
@@ -366,7 +366,6 @@ pub(crate) unsafe fn patch_rel32_atomic(
             let tail = std::slice::from_raw_parts_mut((address + 8) as *mut u8, patch_len - 8);
             tail.fill(0x90);
         }
-        restore_protect(address, protect_len, old_prot);
         flush_icache(address, protect_len);
     }
     true

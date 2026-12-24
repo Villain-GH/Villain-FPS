@@ -330,6 +330,10 @@ pub struct Config {
     pub repair_button: u32,
     pub visor_key: u8,
     pub visor_button: u32,
+    pub hazards_key: u8,
+    pub hazards_button: u32,
+    pub windows_key: u8,
+    pub windows_button: u32,
 
     pub first_person: bool,
     pub phone_focus: bool,
@@ -394,6 +398,10 @@ impl Default for Config {
             repair_button: 0,
             visor_key: 0,
             visor_button: 0,
+            hazards_key: 0,
+            hazards_button: 0,
+            windows_key: 0,
+            windows_button: 0,
 
             first_person: true,
             phone_focus: true,
@@ -418,10 +426,10 @@ impl Default for Config {
 impl Config {
     pub fn default_ini() -> &'static str {
         concat!(
-            "# Villain-FPV v1.4.2 configuration (edits reload live every second, or press F6 / D-Pad Down+RB in-game)\n",
+            "# Villain-FPV v1.4.2 configuration (edits reload live within about 2 seconds, or press F6 / D-Pad Down+RB in-game)\n",
             "# Bundle: Speedometer (dial / forza / nfs / man6 / gear + live overlay & color selector),\n",
             "#         Gated Manual Shifting (ported from 0xAuro/NativeTransmission v0.2.1),\n",
-            "#         fp-drivecam v0.5.3 (Stygia) + per-vehicle seat offsets, exposure ramp, and 4-camera FOV.\n",
+            "#         fp-drivecam v0.6.3 (Stygia) + per-vehicle seat offsets, exposure ramp, and 4-camera FOV.\n",
             "\n",
             "# --- Speedometer ---\n",
             "# units: mph | kmh | off\n",
@@ -471,6 +479,12 @@ impl Config {
             "# visor_button: gamepad button pressed while holding manual_hands_off (e.g. X -> Down+X, or off)\n",
             "visor_key = off\n",
             "visor_button = off\n",
+            "# hazards_key / hazards_button: turn the hazard lights on or off (button is pressed while holding manual_hands_off)\n",
+            "hazards_key = off\n",
+            "hazards_button = off\n",
+            "# windows_key / windows_button: roll all windows down or up (button is pressed while holding manual_hands_off)\n",
+            "windows_key = off\n",
+            "windows_button = off\n",
             "\n",
             "# --- NativeTransmission Gearbox (ported from 0xAuro/NativeTransmission v0.2.1) ---\n",
             "# Tap manual_up / manual_down to shift (1st <-> R); hold manual_down ~1.2s while stopped for Park (P).\n",
@@ -518,7 +532,7 @@ impl Config {
             "traffic_density = 1.00\n",
             "parked_density = 1.00\n",
             "\n",
-            "# --- First-Person Driving Camera (fp-drivecam v0.5.3 by Stygia) ---\n",
+            "# --- First-Person Driving Camera (fp-drivecam v0.6.3 by Stygia) ---\n",
             "# Fine-tune all camera physics in fp-drivecam.ini beside the mod.\n",
             "drivecam_enabled = true\n",
             "\n",
@@ -671,6 +685,26 @@ impl Config {
                 "visor_button" => {
                     if let Some(b) = parse_pad_or_off(val) {
                         cfg.visor_button = b;
+                    }
+                }
+                "hazards_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.hazards_key = vk;
+                    }
+                }
+                "hazards_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.hazards_button = b;
+                    }
+                }
+                "windows_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.windows_key = vk;
+                    }
+                }
+                "windows_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.windows_button = b;
                     }
                 }
                 "manual_enabled" => {
@@ -940,6 +974,10 @@ impl Config {
             ("repair_button", button_name(cfg.repair_button).to_owned()),
             ("visor_key", key::name(cfg.visor_key)),
             ("visor_button", button_name(cfg.visor_button).to_owned()),
+            ("hazards_key", key::name(cfg.hazards_key)),
+            ("hazards_button", button_name(cfg.hazards_button).to_owned()),
+            ("windows_key", key::name(cfg.windows_key)),
+            ("windows_button", button_name(cfg.windows_button).to_owned()),
             ("manual_enabled", cfg.manual_enabled.to_string()),
             ("manual_start_on", cfg.manual_start_on.to_string()),
             ("manual_input", cfg.manual_input.as_ini().to_owned()),
@@ -1186,6 +1224,10 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         repair_button: 0,
         visor_key: 0,
         visor_button: 0,
+        hazards_key: 0,
+        hazards_button: 0,
+        windows_key: 0,
+        windows_button: 0,
         first_person: true,
         phone_focus: true,
         fov_lod_fix: true,
@@ -1270,6 +1312,8 @@ fn persist_to_disk(path: &Path, cfg: &Config) {
 pub struct IniWatcher {
     path: PathBuf,
     stamp: Option<(SystemTime, u64)>,
+    /// Changed text seen once, applied when the next read still matches it.
+    unsettled: Option<String>,
     pub current: Config,
 }
 
@@ -1296,6 +1340,7 @@ impl IniWatcher {
         let mut w = Self {
             path: path.clone(),
             stamp: None,
+            unsettled: None,
             current: Config::default(),
         };
         w.reload(true);
@@ -1327,9 +1372,11 @@ impl IniWatcher {
                 (g.last_written_stamp, g.current)
             };
             if self.stamp == Some(stamp) {
+                self.unsettled = None;
                 return false;
             }
             if written == Some(stamp) {
+                self.unsettled = None;
                 // Keep watcher's baseline synced with our own overlay write so a subsequent
                 // external revert back to the pre-overlay value is detected as a change.
                 self.current = shared_current;
@@ -1338,6 +1385,12 @@ impl IniWatcher {
             }
         }
         if let Ok(text) = fs::read_to_string(&self.path) {
+            // An editor may still be writing the file, so wait until two reads in a row match.
+            if !force && (text.trim().is_empty() || self.unsettled.as_ref() != Some(&text)) {
+                self.unsettled = Some(text);
+                return false;
+            }
+            self.unsettled = None;
             let parsed = Config::parse(&text);
             let changed = force || parsed != self.current;
             self.current = parsed;
@@ -1654,6 +1707,17 @@ mod tests {
     }
 
     #[test]
+    fn hazard_and_window_keys_round_trip() {
+        let text = "hazards_key = H\nhazards_button = LB\nwindows_key = J\nwindows_button = X\n";
+        let c = Config::parse(text);
+        assert_eq!((c.hazards_key, c.windows_key), (b'H', b'J'));
+        assert_eq!((c.hazards_button, c.windows_button), (pad::LB, pad::X));
+        let d = Config::parse(Config::default_ini());
+        assert_eq!((d.hazards_key, d.hazards_button), (0, 0));
+        assert_eq!((d.windows_key, d.windows_button), (0, 0));
+    }
+
+    #[test]
     fn ini_watcher_detects_external_revert_after_self_write() {
         let dir =
             std::env::temp_dir().join(format!("villain_fpv_revert_test_{}", std::process::id()));
@@ -1680,8 +1744,25 @@ mod tests {
         // External user reverts the file back to `mph` (with different len/content so stamp differs).
         let reverted = format!("{}\n# user reverted\n", Config::default_ini());
         fs::write(&path, reverted).unwrap();
+        // The first read only notes the change, the second matching one applies it.
+        assert!(!watcher.reload(false));
+        assert_eq!(watcher.current.speedometer, SpeedoUnits::Kmh);
         assert!(watcher.reload(false));
         assert_eq!(watcher.current.speedometer, SpeedoUnits::Mph);
+
+        // A file caught half written never replaces the settings.
+        let kmh = Config::default_ini().replace("speedometer = mph", "speedometer = kmh");
+        fs::write(&path, kmh).unwrap();
+        assert!(!watcher.reload(false) && watcher.reload(false));
+        assert_eq!(watcher.current.speedometer, SpeedoUnits::Kmh);
+        for half in ["", "speedometer_"] {
+            fs::write(&path, half).unwrap();
+            assert!(!watcher.reload(false));
+            assert_eq!(watcher.current.speedometer, SpeedoUnits::Kmh);
+        }
+        fs::write(&path, "").unwrap();
+        assert!(!watcher.reload(false) && !watcher.reload(false));
+        assert_eq!(watcher.current.speedometer, SpeedoUnits::Kmh);
 
         let _ = fs::remove_dir_all(&dir);
     }

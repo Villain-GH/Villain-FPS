@@ -66,8 +66,8 @@
   - **HUD:** layout, units (`mph`/`kmh`/`off`), scale, opacity, X/Y position, demo preview on foot, **Odometer** on/off, **Odometer Counts** (all vehicles or per vehicle), **Realistic Mileage**, Windows HDR paper-white nits, and press-to-bind **Overlay Hotkey** (`menu_key` / `menu_button`).
   - **COLORS:** visual swatch picker (20 vivid presets + expandable fine R/G/B sliders) for all 7 speedometer zones (`low`, `mid`, `redline`, `needle`, `gear`, `nos`, `fuel`).
   - **SHIFTING:** manual/auto toggle, input mode, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, engine wear & scale, and opt-in engine stall.
-  - **CAM / FOV:** first person, phone focus fix, **Distant LOD Fix (High FOV)** (keeps far-off textures & LODs sharp at 90°+), **Vehicle Entry Forward Fix** (stops 1P looking behind you when entering a vehicle), 1P Base Exposure & Speed Exposure Value (EV), DriveCam toggles, and all 4 camera FOVs.
-  - **VEHICLE:** one-click **Repair Current Vehicle** + press-to-bind **Repair Hotkey** (`repair_key` / `repair_button`), live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`), **Adjust Camera Live** plus per-vehicle saved camera up/down, left/right and forward/back offsets, and per-class seat offsets (`car`, `bike`, `quad`, `boat`, `aircraft`).
+  - **CAM / FOV:** first person, phone focus fix, **Distant LOD Fix (High FOV)** (keeps far-off textures & LODs sharp at 90°+), **Vehicle Entry Forward Fix** (stops 1P looking behind you when entering a vehicle), 1P Base Exposure & Speed Exposure Value (EV), DriveCam toggles, **Camera Motion** (overall strength of all drivecam movement), **Look Over Crests & Dips**, and all 4 camera FOVs.
+  - **VEHICLE:** one-click **Repair Current Vehicle** + press-to-bind **Repair Hotkey** (`repair_key` / `repair_button`), **Hazard Lights** and **All Windows** down/up, each with its own press-to-bind hotkey, live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`), **Adjust Camera Live** plus per-vehicle saved camera up/down, left/right and forward/back offsets, and per-class seat offsets (`car`, `bike`, `quad`, `boat`, `aircraft`).
   - **MIRRORS:** live power-mirror aiming for Left, Right, and Rearview mirrors (saved per vehicle in `mirrors.ini`) plus animated Driver & Passenger flip-down sunvisors with press-to-bind **Sunvisor Hotkey** (`visor_key` / `visor_button`, off by default).
 
 ### Live First-Person Camera Position (Per Vehicle)
@@ -97,7 +97,7 @@
 - **Ratio-based idle creep & clutch coast:** smooth creep in 1st, 2nd (weaker) and Reverse when off brakes and clutch; holding clutch off gas/brake releases standstill auto-brake so cars roll freely on slopes.
 - **Upshift throttle cut & armed auto-clutch:** crisp rev drops on upshifts (`120 ms`), and `LB` automatically returns to the game for drive-by aiming/shooting when armed.
 - **Engine wear & opt-in stalling:** realistic wear from sustained redlining (`>2.5s`), bad downshifts and moving `1st -> R` slams (clamped at 10% health so the engine smokes without exploding), plus opt-in lugging stalls in 2nd+ gear.
-- **Gamepad & keyboard simultaneously (`manual_input = auto`):** works with Xbox, PlayStation, Switch Pro and keyboard (`[`, `]`, `-`, `=`, `0`), excludes boats/aircraft automatically, and keeps Villain-FPV's shop-menu & anti-gear-fight safeguards.
+- **Gamepad & keyboard simultaneously (`manual_input = auto`):** works with Xbox, PlayStation, Switch Pro and keyboard (`[`, `]`, `-`, `=`, `0`), excludes boats/aircraft automatically, keeps Villain-FPV's shop-menu & anti-gear-fight safeguards, and gives the shift and clutch buttons back to the game while the phone is out (from NativeTransmission v0.4.1).
 
 ### First person & Driving camera (`fp-drivecam`)
 - **First person as View's 4th step.** Press View / `V` (or the Camera Menu `1 / 2 / 3 / 4`) to cycle into first person on foot and in vehicles.
@@ -135,6 +135,8 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 | Open Live Settings Overlay | Hold `D-Pad Down` + `RB` | `F6` (customizable) |
 | Repair Current Vehicle | Hold `D-Pad Down` + `repair_button` (off) | `repair_key` (press-to-bind in overlay / INI) |
 | Flip Sunvisor (Your Seat) | Hold `D-Pad Down` + `visor_button` (off) | `visor_key` (press-to-bind in overlay / INI) |
+| Hazard Lights On / Off | Hold `D-Pad Down` + `hazards_button` (off) | `hazards_key` (press-to-bind in overlay / INI) |
+| Roll All Windows Down / Up | Hold `D-Pad Down` + `windows_button` (off) | `windows_key` (press-to-bind in overlay / INI) |
 | Aim Selected Mirror (`MIRRORS` tab) | `Left Stick` aim · `Right Stick` look · `Y` Left<->Right · `LB`/`RB` cycle · `X` reset · `A`/`B` done | `WASD`/Arrows aim · Mouse look · `R` Left<->Right · `Q`/`E` cycle · `Backspace` reset · `Enter`/`Esc` done |
 | Adjust Camera Position (`VEHICLE` tab) | `Left Stick` left/right/up/down · `LB`/`RB` back/forward · `Right Stick` look · D-Pad fine step · `X` reset · `A`/`B` done | `WASD`/Arrows left/right/up/down · `Q`/`E` back/forward · Mouse look · `Backspace` reset · `Enter`/`Esc` done |
 | Cycle Speedometer HUD | Hold `D-Pad Down` + `B` (in car) | `0` (in car) |
@@ -147,17 +149,17 @@ Running VODKA or LARP under Proton on Linux? The same `villain_fpv.dll` works th
 | First Person | `View` / Camera Menu | `V` |
 | DriveCam On / Off (1P in car) | Hold `View` (0.5s) | Hold `V` (0.5s) |
 
-All bindings can be customised live in the overlay (click/Enter/A -> press key, `Esc` unbinds to `off`; LMB disallowed) or in `villain_fpv.ini` (`manual_up`, `manual_down`, `manual_clutch`, `manual_hands_off`, `manual_hud_cycle`, `manual_key_*`, `menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`).
+All bindings can be customised live in the overlay (click/Enter/A -> press key, `Esc` unbinds to `off`; LMB disallowed) or in `villain_fpv.ini` (`manual_up`, `manual_down`, `manual_clutch`, `manual_hands_off`, `manual_hud_cycle`, `manual_key_*`, `menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`, `hazards_key`, `hazards_button`, `windows_key`, `windows_button`).
 
 ### Changing Hotkeys
 - **In-game:** Open the overlay (`F6` or `Hold D-Pad Down + RB`) -> **HUD** tab -> select **Overlay Hotkey** (keyboard or gamepad) -> click or press `Enter` / `A` -> press your new key or button (`Esc` / `B` clears to `off`). **Repair Hotkey** is under **VEHICLE** and **Sunvisor Hotkey** is under **MIRRORS**.
-- **In `villain_fpv.ini`:** Edit `menu_key = F7` (or `F8`, `HOME`, `INSERT`, `off`, etc.), `menu_button`, `repair_key` / `repair_button`, `visor_key` / `visor_button`, or `manual_*` / `manual_key_*` — changes reload live every second.
+- **In `villain_fpv.ini`:** Edit `menu_key = F7` (or `F8`, `HOME`, `INSERT`, `off`, etc.), `menu_button`, `repair_key` / `repair_button`, `visor_key` / `visor_button`, or `manual_*` / `manual_key_*` — changes reload live within about two seconds of saving.
 
 ## Settings
-Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or edit the `.ini` files directly (reloaded live every second):
+Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or edit the `.ini` files directly (reloaded live within about two seconds of saving):
 
-- **`villain_fpv.ini`:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `speedometer_odometer`, `speedometer_odometer_per_vehicle`, `speedometer_odometer_realism`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay/repair/sunvisor keys (`menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
-- **`fp-drivecam.ini`:** every drivecam setting, including the per-class eye offsets (`car_eye_up_m`, `car_eye_fwd_m` and the bike, quad, boat and aircraft pairs).
+- **`villain_fpv.ini`:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `speedometer_odometer`, `speedometer_odometer_per_vehicle`, `speedometer_odometer_realism`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay/repair/sunvisor keys (`menu_key`, `menu_button`, `repair_key`, `repair_button`, `visor_key`, `visor_button`, `hazards_key`, `hazards_button`, `windows_key`, `windows_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
+- **`fp-drivecam.ini`:** every drivecam setting, including `motion_scale`, `vertical_look_enabled`, `vertical_look_scale` and the per-class eye offsets (`car_eye_up_m`, `car_eye_fwd_m` and the bike, quad, boat and aircraft pairs).
 - **`odometer.ini`:** distance travelled in all vehicles and in each one, saved every few seconds while you drive. Edit it only with the game closed.
 - **`mirrors.ini`:** per-vehicle saved Left, Right, and Rearview mirror yaw/pitch angles and sunvisor flip angle (created automatically when you adjust a vehicle's mirrors).
 

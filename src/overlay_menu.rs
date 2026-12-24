@@ -1,4 +1,4 @@
-//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.6.
+//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.7.
 //!
 //! Draws through `pengvin_mod::hud::Overlay`, so it renders identically on Linux (PengVIn)
 //! and Windows (DX12 `d3d12_overlay` HDR-aware compositor) with zero extra swapchains,
@@ -50,18 +50,28 @@ enum BindTarget {
     MenuKey,
     RepairKey,
     VisorKey,
+    HazardsKey,
+    WindowsKey,
     MenuPad,
     RepairPad,
     VisorPad,
+    HazardsPad,
+    WindowsPad,
 }
 
 impl BindTarget {
     fn is_kb(self) -> bool {
-        matches!(self, Self::MenuKey | Self::RepairKey | Self::VisorKey)
+        matches!(
+            self,
+            Self::MenuKey | Self::RepairKey | Self::VisorKey | Self::HazardsKey | Self::WindowsKey
+        )
     }
 
     fn is_pad(self) -> bool {
-        matches!(self, Self::MenuPad | Self::RepairPad | Self::VisorPad)
+        matches!(
+            self,
+            Self::MenuPad | Self::RepairPad | Self::VisorPad | Self::HazardsPad | Self::WindowsPad
+        )
     }
 }
 
@@ -250,6 +260,8 @@ const AIM_MIRROR: u32 = 1;
 const AIM_CAMERA: u32 = 2;
 static MENU_VK: AtomicU32 = AtomicU32::new(crate::config::key::F6 as u32);
 static VISOR_VK: AtomicU32 = AtomicU32::new(0);
+static HAZARDS_VK: AtomicU32 = AtomicU32::new(0);
+static WINDOWS_VK: AtomicU32 = AtomicU32::new(0);
 static STATE: Mutex<MenuState> = Mutex::new(MenuState::new());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -512,7 +524,8 @@ struct MenuState {
     pad_keys: [RepeatKey; 8],
     kb_keys: [RepeatKey; 8],
     kb_toggle_held: bool,
-    kb_visor_held: bool,
+    /// Sunvisor, hazards, windows.
+    kb_car_held: [bool; 3],
     kb_esc_swallow: bool,
     binding: Option<BindTarget>,
     bind_wait_kb_release: bool,
@@ -547,7 +560,7 @@ impl MenuState {
             pad_keys: [RepeatKey::new(); 8],
             kb_keys: [RepeatKey::new(); 8],
             kb_toggle_held: false,
-            kb_visor_held: false,
+            kb_car_held: [false; 3],
             kb_esc_swallow: false,
             binding: None,
             bind_wait_kb_release: false,
@@ -624,8 +637,8 @@ impl MenuState {
                 }
             }
             Tab::Shifting => 13,
-            Tab::CamFov => 18,
-            Tab::Seats => 21,
+            Tab::CamFov => 20,
+            Tab::Seats => 27,
             Tab::Mirrors => 9,
         }
     }
@@ -659,6 +672,8 @@ impl MenuState {
 pub fn apply_config(cfg: &Config) {
     MENU_VK.store(u32::from(cfg.menu_key), Relaxed);
     VISOR_VK.store(u32::from(cfg.visor_key), Relaxed);
+    HAZARDS_VK.store(u32::from(cfg.hazards_key), Relaxed);
+    WINDOWS_VK.store(u32::from(cfg.windows_key), Relaxed);
 }
 
 pub fn is_open() -> bool {
@@ -670,7 +685,8 @@ pub fn is_aiming() -> bool {
     OPEN.load(Relaxed) && AIM_MODE.load(Relaxed) != AIM_NONE
 }
 
-pub fn is_aiming_mirror() -> bool {
+#[cfg(test)]
+fn is_aiming_mirror() -> bool {
     OPEN.load(Relaxed) && AIM_MODE.load(Relaxed) == AIM_MIRROR
 }
 
@@ -683,7 +699,9 @@ pub fn captures_key(vk: u8) -> bool {
     if vk == MENU_VK.load(Relaxed) as u8 {
         return true;
     }
-    if vk == VISOR_VK.load(Relaxed) as u8
+    if [&VISOR_VK, &HAZARDS_VK, &WINDOWS_VK]
+        .iter()
+        .any(|k| vk == k.load(Relaxed) as u8)
         && crate::drivecam::unpaused()
         && !crate::shop::open()
         && crate::mirrors::in_vehicle()
@@ -969,6 +987,12 @@ pub fn filter_pad(buttons: u32, left_x: f32, left_y: f32, now: Instant) -> (u32,
                             BindTarget::VisorPad => {
                                 config::update_live(|c| c.visor_button = cand, true);
                             }
+                            BindTarget::HazardsPad => {
+                                config::update_live(|c| c.hazards_button = cand, true);
+                            }
+                            BindTarget::WindowsPad => {
+                                config::update_live(|c| c.windows_button = cand, true);
+                            }
                             _ => {}
                         }
                         st.binding = None;
@@ -1078,6 +1102,12 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                     BindTarget::VisorKey => {
                         config::update_live(|c| c.visor_key = 0, true);
                     }
+                    BindTarget::HazardsKey => {
+                        config::update_live(|c| c.hazards_key = 0, true);
+                    }
+                    BindTarget::WindowsKey => {
+                        config::update_live(|c| c.windows_key = 0, true);
+                    }
                     BindTarget::MenuPad => {
                         config::update_live(|c| c.menu_button = 0, true);
                     }
@@ -1086,6 +1116,12 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                     }
                     BindTarget::VisorPad => {
                         config::update_live(|c| c.visor_button = 0, true);
+                    }
+                    BindTarget::HazardsPad => {
+                        config::update_live(|c| c.hazards_button = 0, true);
+                    }
+                    BindTarget::WindowsPad => {
+                        config::update_live(|c| c.windows_button = 0, true);
                     }
                 }
                 st.binding = None;
@@ -1110,6 +1146,12 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                     }
                     BindTarget::VisorKey => {
                         config::update_live(|c| c.visor_key = vk, true);
+                    }
+                    BindTarget::HazardsKey => {
+                        config::update_live(|c| c.hazards_key = vk, true);
+                    }
+                    BindTarget::WindowsKey => {
+                        config::update_live(|c| c.windows_key = vk, true);
                     }
                     _ => {}
                 }
@@ -1141,23 +1183,32 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
         toggle();
     }
 
-    let visor_vk = VISOR_VK.load(Relaxed) as u8;
-    let visor_active = !is_open()
+    let car_active = !is_open()
         && crate::drivecam::unpaused()
         && !crate::shop::open()
         && crate::mirrors::in_vehicle();
-    let visor_down = has(visor_vk);
-    let visor_edge = {
-        let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        let edge = visor_down && !st.kb_visor_held;
-        st.kb_visor_held = visor_down;
-        edge
-    };
-    if visor_down && visor_active {
-        push(visor_vk);
-    }
-    if visor_edge && visor_active {
-        crate::mirrors::toggle_seat_visor();
+    for (i, key) in [&VISOR_VK, &HAZARDS_VK, &WINDOWS_VK]
+        .into_iter()
+        .enumerate()
+    {
+        let vk = key.load(Relaxed) as u8;
+        let down = has(vk);
+        let edge = {
+            let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            down && !std::mem::replace(&mut st.kb_car_held[i], down)
+        };
+        if down && car_active {
+            push(vk);
+        }
+        if edge && car_active {
+            match i {
+                0 => {
+                    crate::mirrors::toggle_seat_visor();
+                }
+                1 => crate::mirrors::request_hazards(),
+                _ => crate::mirrors::request_windows(),
+            }
+        }
     }
 
     if !is_open() {
@@ -1407,7 +1458,7 @@ fn is_slider_row(st: &MenuState, row: usize) -> bool {
         Tab::Hud => matches!(row, 2 | 3 | 4 | 5 | 10),
         Tab::Colors => matches!(color_row_kind(st, row), ColorRow::Rgb(_, _)),
         Tab::Shifting => matches!(row, 5 | 7 | 9 | 11),
-        Tab::CamFov => matches!(row, 4 | 5 | 9 | 11 | 12 | 14..=17),
+        Tab::CamFov => matches!(row, 4 | 5 | 8 | 11 | 13 | 14 | 16..=19),
         Tab::Seats => {
             matches!(row, 3 | 4 | 10..=19)
                 || (matches!(row, 6..=8)
@@ -1511,28 +1562,35 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
                 config::update_live(|c| c.fp_vehicle_speed_exposure_ev = v, false);
                 cfg_dirty = true;
             }
-            9 => {
+            8 => {
+                let v = ((f * 20.0).round() / 20.0).clamp(0.0, 1.0);
+                drivecam::update_config(
+                    |d| d.motion_scale = v,
+                    &[("motion_scale", format!("{v:.2}"))],
+                );
+            }
+            11 => {
                 let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
                 drivecam::update_config(
                     |d| d.shift_jolt_scale = v,
                     &[("shift_jolt_scale", format!("{v:.2}"))],
                 );
             }
-            11 => {
+            13 => {
                 let v = (((f * 15.0) * 2.0).round() / 2.0).clamp(0.0, 15.0);
                 drivecam::update_config(
                     |d| d.speed_fov_deg = v,
                     &[("speed_fov_deg", format!("{v:.1}"))],
                 );
             }
-            12 => {
+            14 => {
                 let v = (((f * 2.0) * 10.0).round() / 10.0).clamp(0.0, 2.0);
                 drivecam::update_config(
                     |d| d.brake_fov_scale = v,
                     &[("brake_fov_scale", format!("{v:.2}"))],
                 );
             }
-            14..=17 => {
+            16..=19 => {
                 let v = if f < 0.03 {
                     0.0
                 } else {
@@ -1540,9 +1598,9 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
                 };
                 config::update_live(
                     |c| match row {
-                        14 => c.third_person_foot = v,
-                        15 => c.third_person_vehicle = v,
-                        16 => c.first_person_foot = v,
+                        16 => c.third_person_foot = v,
+                        17 => c.third_person_vehicle = v,
+                        18 => c.first_person_foot = v,
                         _ => c.first_person_vehicle = v,
                     },
                     false,
@@ -1984,7 +2042,24 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("drivecam_active", next.to_string())],
                 );
             }
-            8 => {
+            8 if dir != 0 => {
+                let cur = drivecam::config_snapshot();
+                let next = (((cur.motion_scale + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                    .clamp(0.0, 1.0);
+                drivecam::update_config(
+                    |d| d.motion_scale = next,
+                    &[("motion_scale", format!("{next:.2}"))],
+                );
+            }
+            9 => {
+                let cur = drivecam::config_snapshot();
+                let next = !cur.vertical_look_enabled;
+                drivecam::update_config(
+                    |d| d.vertical_look_enabled = next,
+                    &[("vertical_look_enabled", next.to_string())],
+                );
+            }
+            10 => {
                 let cur = drivecam::config_snapshot();
                 let next = !cur.shift_jolt_enabled;
                 drivecam::update_config(
@@ -1992,7 +2067,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("shift_jolt_enabled", next.to_string())],
                 );
             }
-            9 if dir != 0 => {
+            11 if dir != 0 => {
                 let cur = drivecam::config_snapshot();
                 let next = (((cur.shift_jolt_scale + dir as f32 * 0.1) * 10.0).round() / 10.0)
                     .clamp(0.0, 3.0);
@@ -2001,7 +2076,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("shift_jolt_scale", format!("{next:.2}"))],
                 );
             }
-            10 => {
+            12 => {
                 let cur = drivecam::config_snapshot();
                 let next = !cur.speed_fov_enabled;
                 drivecam::update_config(
@@ -2009,7 +2084,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("speed_fov_enabled", next.to_string())],
                 );
             }
-            11 if dir != 0 => {
+            13 if dir != 0 => {
                 let cur = drivecam::config_snapshot();
                 let next =
                     (((cur.speed_fov_deg + dir as f32 * 0.5) * 2.0).round() / 2.0).clamp(0.0, 15.0);
@@ -2018,7 +2093,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("speed_fov_deg", format!("{next:.1}"))],
                 );
             }
-            12 if dir != 0 => {
+            14 if dir != 0 => {
                 let cur = drivecam::config_snapshot();
                 let next = (((cur.brake_fov_scale + dir as f32 * 0.1) * 10.0).round() / 10.0)
                     .clamp(0.0, 2.0);
@@ -2027,32 +2102,32 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("brake_fov_scale", format!("{next:.2}"))],
                 );
             }
-            13 => {
+            15 => {
                 config::update_live(|c| c.fov_enabled = !c.fov_enabled, false);
                 cfg_dirty = true;
             }
-            14 if dir != 0 || confirm => {
+            16 if dir != 0 || confirm => {
                 config::update_live(
                     |c| c.third_person_foot = adjust_fov(c.third_person_foot, step_dir),
                     false,
                 );
                 cfg_dirty = true;
             }
-            15 if dir != 0 || confirm => {
+            17 if dir != 0 || confirm => {
                 config::update_live(
                     |c| c.third_person_vehicle = adjust_fov(c.third_person_vehicle, step_dir),
                     false,
                 );
                 cfg_dirty = true;
             }
-            16 if dir != 0 || confirm => {
+            18 if dir != 0 || confirm => {
                 config::update_live(
                     |c| c.first_person_foot = adjust_fov(c.first_person_foot, step_dir),
                     false,
                 );
                 cfg_dirty = true;
             }
-            17 if dir != 0 || confirm => {
+            19 if dir != 0 || confirm => {
                 config::update_live(
                     |c| c.first_person_vehicle = adjust_fov(c.first_person_vehicle, step_dir),
                     false,
@@ -2081,6 +2156,50 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 } else if dir != 0 || confirm {
                     config::update_live(
                         |c| c.repair_button = cycle_pad_combo(c.repair_button, step_dir),
+                        false,
+                    );
+                    cfg_dirty = true;
+                }
+            } else if st.selected == 21 {
+                if confirm {
+                    crate::mirrors::request_hazards();
+                }
+            } else if st.selected == 22 {
+                if confirm {
+                    st.binding = Some(BindTarget::HazardsKey);
+                    st.bind_wait_kb_release = true;
+                    st.bind_wait_pad_release = false;
+                }
+            } else if st.selected == 23 {
+                if confirm && dir == 0 {
+                    st.binding = Some(BindTarget::HazardsPad);
+                    st.bind_wait_pad_release = true;
+                    st.bind_wait_kb_release = false;
+                } else if dir != 0 || confirm {
+                    config::update_live(
+                        |c| c.hazards_button = cycle_pad_combo(c.hazards_button, step_dir),
+                        false,
+                    );
+                    cfg_dirty = true;
+                }
+            } else if st.selected == 24 {
+                if confirm {
+                    crate::mirrors::request_windows();
+                }
+            } else if st.selected == 25 {
+                if confirm {
+                    st.binding = Some(BindTarget::WindowsKey);
+                    st.bind_wait_kb_release = true;
+                    st.bind_wait_pad_release = false;
+                }
+            } else if st.selected == 26 {
+                if confirm && dir == 0 {
+                    st.binding = Some(BindTarget::WindowsPad);
+                    st.bind_wait_pad_release = true;
+                    st.bind_wait_kb_release = false;
+                } else if dir != 0 || confirm {
+                    config::update_live(
+                        |c| c.windows_button = cycle_pad_combo(c.windows_button, step_dir),
                         false,
                     );
                     cfg_dirty = true;
@@ -2694,6 +2813,20 @@ fn build_rows(
                 highlight: false,
             });
             rows.push(RowRender {
+                label: "Camera Motion".into(),
+                value: format!("{:.0}%", dc.motion_scale * 100.0),
+                swatch: None,
+                bar: Some((dc.motion_scale, [0.25, 0.78, 1.0, 0.95])),
+                highlight: false,
+            });
+            rows.push(RowRender {
+                label: "Look Over Crests & Dips".into(),
+                value: fmt_on_off(dc.vertical_look_enabled),
+                swatch: None,
+                bar: None,
+                highlight: false,
+            });
+            rows.push(RowRender {
                 label: "Shift Head Jolt".into(),
                 value: fmt_on_off(dc.shift_jolt_enabled),
                 swatch: None,
@@ -3005,6 +3138,94 @@ fn build_rows(
                 swatch: None,
                 bar: None,
                 highlight: false,
+            });
+            let state = crate::mirrors::hazards_on();
+            rows.push(RowRender {
+                label: "Hazard Lights".into(),
+                value: match state {
+                    Some(true) => "ON".into(),
+                    Some(false) => "OFF".into(),
+                    None if cur_seat.is_some() => "Not available".into(),
+                    None => "(Enter Vehicle)".into(),
+                },
+                swatch: None,
+                bar: None,
+                highlight: state == Some(true),
+            });
+            rows.push(RowRender {
+                label: "Hazards Hotkey (KB)".into(),
+                value: if st.binding == Some(BindTarget::HazardsKey) {
+                    "Press key... (Esc = OFF)".into()
+                } else {
+                    format!(
+                        "[ {} ]",
+                        config::key::name(cfg.hazards_key).to_ascii_uppercase()
+                    )
+                },
+                swatch: None,
+                bar: None,
+                highlight: st.binding == Some(BindTarget::HazardsKey),
+            });
+            rows.push(RowRender {
+                label: "Hazards Pad Combo".into(),
+                value: if st.binding == Some(BindTarget::HazardsPad) {
+                    "Press button... (B/Esc)".into()
+                } else if cfg.hazards_button == 0 {
+                    "< OFF >".into()
+                } else {
+                    format!(
+                        "< {}+{} >",
+                        config::button_name(cfg.manual_hands_off),
+                        config::button_name(cfg.hazards_button)
+                    )
+                },
+                swatch: None,
+                bar: None,
+                highlight: st.binding == Some(BindTarget::HazardsPad),
+            });
+            let state = crate::mirrors::windows_down();
+            rows.push(RowRender {
+                label: "All Windows".into(),
+                value: match state {
+                    Some(true) => "DOWN".into(),
+                    Some(false) => "UP".into(),
+                    None if cur_seat.is_some() => "Not available".into(),
+                    None => "(Enter Vehicle)".into(),
+                },
+                swatch: None,
+                bar: None,
+                highlight: state == Some(true),
+            });
+            rows.push(RowRender {
+                label: "Windows Hotkey (KB)".into(),
+                value: if st.binding == Some(BindTarget::WindowsKey) {
+                    "Press key... (Esc = OFF)".into()
+                } else {
+                    format!(
+                        "[ {} ]",
+                        config::key::name(cfg.windows_key).to_ascii_uppercase()
+                    )
+                },
+                swatch: None,
+                bar: None,
+                highlight: st.binding == Some(BindTarget::WindowsKey),
+            });
+            rows.push(RowRender {
+                label: "Windows Pad Combo".into(),
+                value: if st.binding == Some(BindTarget::WindowsPad) {
+                    "Press button... (B/Esc)".into()
+                } else if cfg.windows_button == 0 {
+                    "< OFF >".into()
+                } else {
+                    format!(
+                        "< {}+{} >",
+                        config::button_name(cfg.manual_hands_off),
+                        config::button_name(cfg.windows_button)
+                    )
+                },
+                swatch: None,
+                bar: None,
+                highlight: st.binding == Some(BindTarget::WindowsPad),
             });
         }
 

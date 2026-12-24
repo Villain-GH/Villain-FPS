@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
@@ -26,7 +26,10 @@ const RVA_SEAT_COMP: usize = 0x4eb_3780;
 const RVA_LOCAL_PLAYER: usize = 0x0ab5_6e38;
 const RVA_SUBMIT_BONE_POSE: usize = 0x4e2_a370;
 const RVA_GET_BONE_IDX: usize = 0x7_46e0;
-const RVA_ROLL_WINDOW: usize = 0x5aa_c780;
+const RVA_ROLL_ALL_WINDOWS: usize = 0x576_a6c0;
+const RVA_VEHICLE_COMP: usize = 0x4eb_3780;
+const RVA_HAS_WINDOW: usize = 0x92_e5c0;
+const RVA_WINDOW_DEF: usize = 0xea_58b0;
 const RVA_WINDOW_COMP: usize = 0x4f1_bf10;
 const RVA_WINDOW_PART_ANIM_IDX: usize = 0x31_e9d0;
 const RVA_WINDOW_ANIM_OBJ: usize = 0x117_56d0;
@@ -36,7 +39,10 @@ const PROLOGUE_ECS_LOOKUP: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 
 const PROLOGUE_SEAT_COMP: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 0x15];
 const PROLOGUE_SUBMIT_BONE_POSE: [u8; 8] = [0x48, 0x83, 0xec, 0x58, 0x8a, 0x84, 0x24, 0x80];
 const PROLOGUE_GET_BONE_IDX: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
-const PROLOGUE_ROLL_WINDOW: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48];
+const PROLOGUE_ROLL_ALL_WINDOWS: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57];
+const PROLOGUE_VEHICLE_COMP: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 0x15];
+const PROLOGUE_HAS_WINDOW: [u8; 8] = [0x48, 0x83, 0xe1, 0xf0, 0xe9, 0x07, 0x00, 0x00];
+const PROLOGUE_WINDOW_DEF: [u8; 8] = [0x48, 0x83, 0xec, 0x28, 0xe8, 0xa7, 0x02, 0x03];
 const PROLOGUE_WINDOW_COMP: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
 const PROLOGUE_WINDOW_PART_ANIM_IDX: [u8; 8] = [0x83, 0xc1, 0xad, 0x31, 0xc0, 0x83, 0xf9, 0x03];
 const PROLOGUE_WINDOW_ANIM_OBJ: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0xe8, 0x36, 0x00];
@@ -198,8 +204,6 @@ struct MirrorState {
     visor_r_down: bool,
     visor_l_t: f32,
     visor_r_t: f32,
-    windows_down_for_aim: bool,
-    windows_rolled_by_aim: [bool; 2],
     last_tick: Option<Instant>,
     logged_first_apply: bool,
 }
@@ -230,8 +234,6 @@ impl MirrorState {
             visor_r_down: false,
             visor_l_t: 0.0,
             visor_r_t: 0.0,
-            windows_down_for_aim: false,
-            windows_rolled_by_aim: [false; 2],
             last_tick: None,
             logged_first_apply: false,
         }
@@ -330,7 +332,6 @@ fn parse_ini(text: &str) -> BTreeMap<u32, MirrorAdjust> {
 
 static READY: AtomicBool = AtomicBool::new(false);
 static SEAT_COMP_OK: AtomicBool = AtomicBool::new(false);
-static ROLL_WINDOW_OK: AtomicBool = AtomicBool::new(false);
 static WINDOW_STATE_OK: AtomicBool = AtomicBool::new(false);
 static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
 static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -363,9 +364,6 @@ pub fn install(base: usize, _inst: &mut Install, mod_dir: PathBuf) -> bool {
         BASE.store(base, Ordering::Release);
         let seat_ok = crate::read_mem::<[u8; 8]>(base + RVA_SEAT_COMP) == Some(PROLOGUE_SEAT_COMP);
         SEAT_COMP_OK.store(seat_ok, Ordering::Release);
-        let roll_ok =
-            crate::read_mem::<[u8; 8]>(base + RVA_ROLL_WINDOW) == Some(PROLOGUE_ROLL_WINDOW);
-        ROLL_WINDOW_OK.store(roll_ok, Ordering::Release);
         let win_state_ok = crate::read_mem::<[u8; 8]>(base + RVA_WINDOW_COMP)
             == Some(PROLOGUE_WINDOW_COMP)
             && crate::read_mem::<[u8; 8]>(base + RVA_WINDOW_PART_ANIM_IDX)
@@ -375,7 +373,7 @@ pub fn install(base: usize, _inst: &mut Install, mod_dir: PathBuf) -> bool {
         WINDOW_STATE_OK.store(win_state_ok, Ordering::Release);
         READY.store(true, Ordering::Release);
         crate::log(&format!(
-            "mirrors: crSkeleton mirror/sunvisor control ready (seat_detect={seat_ok} roll_window={roll_ok} win_state={win_state_ok})"
+            "mirrors: crSkeleton mirror/sunvisor control ready (seat_detect={seat_ok} window_state={win_state_ok} win_state={win_state_ok})"
         ));
     } else {
         crate::log("mirrors: crSkeleton prologue mismatch (disabled)");
@@ -575,8 +573,6 @@ pub fn clear_vehicle() {
         st.visor_r_down = false;
         st.visor_l_t = 0.0;
         st.visor_r_t = 0.0;
-        st.windows_down_for_aim = false;
-        st.windows_rolled_by_aim = [false; 2];
         st.last_tick = None;
         st.logged_first_apply = false;
     }
@@ -653,8 +649,6 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
         st.visor_r_down = false;
         st.visor_l_t = 0.0;
         st.visor_r_t = 0.0;
-        st.windows_down_for_aim = false;
-        st.windows_rolled_by_aim = [false; 2];
         st.logged_first_apply = false;
 
         let get_bone_idx: extern "win64" fn(usize, u32, *mut i32) -> u8 =
@@ -730,35 +724,6 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
     let seat_role = unsafe { detect_seat_role(title_base, veh_ptr) };
     st.seat_role = seat_role;
 
-    // Roll front windows down while aiming mirrors (eliminates window tint/glare) and only roll
-    // back up the windows that Aim Mode actually rolled down (preserving already-open windows).
-    let want_windows_down = crate::overlay_menu::is_aiming_mirror();
-    if want_windows_down != st.windows_down_for_aim {
-        st.windows_down_for_aim = want_windows_down;
-        if ROLL_WINDOW_OK.load(Ordering::Relaxed) {
-            let roll: extern "win64" fn(usize, u8, i32, u8) =
-                unsafe { std::mem::transmute(title_base + RVA_ROLL_WINDOW) };
-            if want_windows_down {
-                for idx in 0..2i32 {
-                    let already_down = unsafe { is_window_already_down(title_base, veh_ptr, idx) };
-                    if !already_down {
-                        roll(veh_ptr as usize, 0, idx, 0);
-                        st.windows_rolled_by_aim[idx as usize] = true;
-                    } else {
-                        st.windows_rolled_by_aim[idx as usize] = false;
-                    }
-                }
-            } else {
-                for idx in 0..2i32 {
-                    if st.windows_rolled_by_aim[idx as usize] {
-                        roll(veh_ptr as usize, 1, idx, 0);
-                        st.windows_rolled_by_aim[idx as usize] = false;
-                    }
-                }
-            }
-        }
-    }
-
     // Advance smooth sunvisor flip animation.
     let step = dt / VISOR_ANIM_SECS;
     st.visor_l_t = if st.visor_l_down {
@@ -775,10 +740,141 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32) {
     unsafe { apply_bones(&mut st, skel, frag_inst, title_base) };
 }
 
-/// Returns `true` if front window `window_idx` (`0` = FL, `1` = FR) is already rolled down
-/// (or the vehicle has no window component, e.g. a motorcycle/boat), so Aim Mode leaves it alone.
+static HAZARDS_REQ: AtomicBool = AtomicBool::new(false);
+static WINDOWS_REQ: AtomicBool = AtomicBool::new(false);
+/// `-1` = this vehicle has none (or no vehicle), else 0 / 1. Refreshed while the menu is open.
+static HAZARDS_ON: AtomicI8 = AtomicI8::new(-1);
+static WINDOWS_DOWN: AtomicI8 = AtomicI8::new(-1);
+
+pub fn request_hazards() {
+    HAZARDS_REQ.store(true, Ordering::Relaxed);
+}
+
+pub fn request_windows() {
+    WINDOWS_REQ.store(true, Ordering::Relaxed);
+}
+
+fn known(v: &AtomicI8) -> Option<bool> {
+    match v.load(Ordering::Relaxed) {
+        -1 => None,
+        on => Some(on != 0),
+    }
+}
+
+pub fn hazards_on() -> Option<bool> {
+    known(&HAZARDS_ON)
+}
+
+pub fn windows_down() -> Option<bool> {
+    known(&WINDOWS_DOWN)
+}
+
+/// Runs hazard and window presses on the game thread. `veh` is the player's `(ptr, handle)`.
+pub unsafe fn tick_controls(base: usize, veh: Option<(u64, u32)>) {
+    let hazards = HAZARDS_REQ.swap(false, Ordering::Relaxed);
+    let windows = WINDOWS_REQ.swap(false, Ordering::Relaxed);
+    let Some((ptr, handle)) = veh else {
+        HAZARDS_ON.store(-1, Ordering::Relaxed);
+        WINDOWS_DOWN.store(-1, Ordering::Relaxed);
+        return;
+    };
+    let menu = crate::overlay_menu::is_open();
+    if hazards || menu {
+        let mut on = unsafe { crate::drivecam::veh_controls::hazards_on(base, handle) };
+        if hazards && let Some(was) = on {
+            unsafe { crate::drivecam::veh_controls::set_hazards(base, handle, !was) };
+            crate::log(&format!("hazards: {}", if was { "OFF" } else { "ON" }));
+            on = Some(!was);
+        }
+        HAZARDS_ON.store(on.map_or(-1, i8::from), Ordering::Relaxed);
+    }
+    if windows || menu {
+        let rolling = unsafe { rolling_windows(base, ptr, handle) };
+        let mut down = all_down(rolling, |idx| unsafe {
+            is_window_already_down(base, ptr, idx)
+        });
+        if windows && let Some(was) = down {
+            let roll_all: extern "win64" fn(usize, u8, u8) =
+                unsafe { std::mem::transmute(base + RVA_ROLL_ALL_WINDOWS) };
+            roll_all(ptr as usize, u8::from(was), 0);
+            crate::log(&format!("windows: {}", if was { "UP" } else { "DOWN" }));
+            down = Some(!was);
+        }
+        WINDOWS_DOWN.store(down.map_or(-1, i8::from), Ordering::Relaxed);
+    }
+}
+
+/// `None` without roll-down windows. One closed window is enough for `false`, so the next press
+/// opens the rest instead of closing the open ones.
+fn all_down(rolling: [bool; 4], is_down: impl Fn(i32) -> bool) -> Option<bool> {
+    rolling.contains(&true).then(|| {
+        (0..4)
+            .zip(rolling)
+            .all(|(idx, rolls)| !rolls || is_down(idx))
+    })
+}
+
+/// Which side windows (FL, FR, RL, RR) the game's roll-all call moves on this vehicle. Walks the
+/// same list it does, since rear glass on many cars does not open.
+unsafe fn rolling_windows(base: usize, veh_ptr: u64, veh_handle: u32) -> [bool; 4] {
+    let mut rolling = [false; 4];
+    let ok = |rva: usize, pro: [u8; 8]| crate::read_mem::<[u8; 8]>(base + rva) == Some(pro);
+    if !WINDOW_STATE_OK.load(Ordering::Relaxed)
+        || !ok(RVA_ROLL_ALL_WINDOWS, PROLOGUE_ROLL_ALL_WINDOWS)
+        || !ok(RVA_VEHICLE_COMP, PROLOGUE_VEHICLE_COMP)
+        || !ok(RVA_HAS_WINDOW, PROLOGUE_HAS_WINDOW)
+        || !ok(RVA_WINDOW_DEF, PROLOGUE_WINDOW_DEF)
+    {
+        return rolling;
+    }
+    let find: extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(base + RVA_WINDOW_COMP) };
+    let vehicle_comp: extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(base + RVA_VEHICLE_COMP) };
+    let has_window: extern "win64" fn(usize, i32) -> u8 =
+        unsafe { std::mem::transmute(base + RVA_HAS_WINDOW) };
+    let window_def: extern "win64" fn(usize, u32, i32) -> usize =
+        unsafe { std::mem::transmute(base + RVA_WINDOW_DEF) };
+
+    let count = crate::read_mem::<usize>(veh_ptr as usize + 0x20)
+        .and_then(|p| crate::read_mem::<usize>(p + 0xf8))
+        .and_then(|p| crate::read_mem::<u8>(p + 0x844))
+        .unwrap_or(0);
+    if count == 0 || find(veh_handle) < 0x10000 {
+        return rolling;
+    }
+    let comp = vehicle_comp(veh_handle);
+    if comp < 0x10000 {
+        return rolling;
+    }
+    let (Some(list), Some(layout)) = (
+        crate::read_mem::<usize>(comp + 0x8),
+        crate::read_mem::<u32>(comp + 0xf40),
+    ) else {
+        return rolling;
+    };
+    if list < 0x10000 {
+        return rolling;
+    }
+    for i in 0..i32::from(count) {
+        if has_window(list, i) == 0 {
+            continue;
+        }
+        let def = window_def(list, layout, i);
+        if def >= 0x10000
+            && let Some(side) = crate::read_mem::<u32>(def + 0x20)
+            && let Some(slot) = rolling.get_mut(side as usize)
+        {
+            *slot = true;
+        }
+    }
+    rolling
+}
+
+/// Returns `true` if side window `window_idx` (FL, FR, RL, RR) is rolled down or opening, or the
+/// vehicle has no window component (a motorcycle or boat).
 unsafe fn is_window_already_down(title_base: usize, veh_ptr: u64, window_idx: i32) -> bool {
-    if !WINDOW_STATE_OK.load(Ordering::Relaxed) || !(0..=1).contains(&window_idx) {
+    if !WINDOW_STATE_OK.load(Ordering::Relaxed) || !(0..=3).contains(&window_idx) {
         return false;
     }
     let Some(veh_handle) = crate::read_mem::<u32>((veh_ptr as usize) + 0x9c) else {
@@ -790,7 +886,7 @@ unsafe fn is_window_already_down(title_base: usize, veh_ptr: u64, window_idx: i3
     if win_comp < 0x10000 {
         return true;
     }
-    let part_id = 83 + window_idx; // 0x53 = Front Left, 0x54 = Front Right
+    let part_id = 83 + window_idx; // 0x53..=0x56 = FL, FR, RL, RR
     let uses_anim = crate::read_mem::<u8>(win_comp + 0x52a - (part_id as usize)).unwrap_or(0) != 0;
     if uses_anim {
         let part_to_anim: extern "win64" fn(i32) -> i32 =
@@ -1062,6 +1158,21 @@ fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_windows_open_first_unless_every_one_is_open() {
+        let four = [true; 4];
+        let coupe = [true, true, false, false];
+        assert_eq!(all_down([false; 4], |_| true), None);
+        assert_eq!(all_down(four, |_| false), Some(false));
+        for one in 0..4 {
+            assert_eq!(all_down(four, |i| i == one), Some(false));
+            assert_eq!(all_down(four, |i| i != one), Some(false));
+        }
+        assert_eq!(all_down(four, |_| true), Some(true));
+        assert_eq!(all_down(coupe, |i| i == 0), Some(false));
+        assert_eq!(all_down(coupe, |i| i < 2), Some(true));
+    }
 
     #[test]
     fn quat_identity_and_inverse_compose_cleanly() {

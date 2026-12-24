@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! First-person driving camera dynamics by Stygia (fp-drivecam v0.5.3,
+//! First-person driving camera dynamics by Stygia (fp-drivecam v0.6.3,
 //! github.com/reqlay/fp-drivecam, MIT, Copyright (c) 2026 reqlay).
 // Copyright (c) 2026 reqlay
 // SPDX-License-Identifier: MIT
@@ -862,6 +862,15 @@ pub mod veh_controls {
     const SET_HANDBRAKE_RVA: usize = 0x0529_9b00;
     const SET_HANDBRAKE_PRO: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40, 0x89];
 
+    const LIGHT_COMP_RVA: usize = 0x04e9_dbe0;
+    const LIGHT_COMP_PRO: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
+    const GET_LIGHT_RVA: usize = 0x0006_bd00;
+    const GET_LIGHT_PRO: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce];
+    const SET_LIGHT_RVA: usize = 0x019b_8e40;
+    const SET_LIGHT_PRO: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+    const HAZARD_LIGHT_KEY_RVA: usize = 0x0670_0b80;
+    const HAZARD_LIGHT: u32 = 0x4549_7c0d;
+
     const SET_BRAKE_LIGHTS_RVA: usize = 0x05a1_7c00;
     const SET_BRAKE_LIGHTS_PRO: [u8; 8] = [0x53, 0x48, 0x81, 0xec, 0x10, 0x01, 0x00, 0x00];
 
@@ -912,6 +921,7 @@ pub mod veh_controls {
         brake: bool,
         handbrake: bool,
         brake_lights: bool,
+        hazards: bool,
         engine_on: bool,
         engine_health: bool,
         veh_fix: bool,
@@ -962,9 +972,14 @@ pub mod veh_controls {
                 fp_heading: check(base, FP_SET_HEADING_PITCH_RVA, FP_SET_HEADING_PITCH_PRO),
                 density: check(base, DENSITY_RESET_RVA, DENSITY_RESET_PRO),
                 detail: check(base, SET_DETAIL_RVA, SET_DETAIL_PRO),
+                hazards: check(base, LIGHT_COMP_RVA, LIGHT_COMP_PRO)
+                    && check(base, GET_LIGHT_RVA, GET_LIGHT_PRO)
+                    && check(base, SET_LIGHT_RVA, SET_LIGHT_PRO)
+                    && crate::read_mem::<u32>(base + HAZARD_LIGHT_KEY_RVA)
+                        == Some(HAZARD_LIGHT),
             };
             crate::log(&format!(
-                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, fp_heading={}, density={}, detail={})",
+                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, fp_heading={}, density={}, detail={}, hazards={})",
                 v.brake,
                 v.handbrake,
                 v.brake_lights,
@@ -973,7 +988,8 @@ pub mod veh_controls {
                 v.veh_fix,
                 v.fp_heading,
                 v.density,
-                v.detail
+                v.detail,
+                v.hazards
             ));
             v
         })
@@ -1079,6 +1095,48 @@ pub mod veh_controls {
             read::<u8>(veh_ptr + 0x30) == Some(super::ENTITY_TYPE_VEHICLE)
                 && read::<u32>(veh_ptr + 0x9c) == Some(veh_handle)
                 && comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_BRAKE).is_some()
+        }
+    }
+
+    fn light_comp(base: usize, veh_handle: u32) -> Option<usize> {
+        if base == 0 || !verified(base).hazards {
+            return None;
+        }
+        let find: unsafe extern "win64" fn(u32) -> usize =
+            unsafe { std::mem::transmute(base + LIGHT_COMP_RVA) };
+        let comp = unsafe { find(veh_handle) };
+        ptr_ok(comp as u64).then_some(comp)
+    }
+
+    /// `None` when the vehicle has no hazard lights.
+    pub unsafe fn hazards_on(base: usize, veh_handle: u32) -> Option<bool> {
+        let comp = light_comp(base, veh_handle)?;
+        let get: unsafe extern "win64" fn(usize, u32) -> u8 =
+            unsafe { std::mem::transmute(base + GET_LIGHT_RVA) };
+        Some(unsafe { get(comp, HAZARD_LIGHT) } != 0)
+    }
+
+    /// Same call the game makes for the player's own signal buttons.
+    pub unsafe fn set_hazards(base: usize, veh_handle: u32, on: bool) {
+        const PLAYER_SOURCE: u8 = 3;
+        #[repr(C, align(16))]
+        struct Callback([u64; 14]);
+        let Some(comp) = light_comp(base, veh_handle) else {
+            return;
+        };
+        let mut callback = Callback([0; 14]);
+        let set: unsafe extern "win64" fn(usize, usize, u8, u8, i32, i32, *mut Callback) =
+            unsafe { std::mem::transmute(base + SET_LIGHT_RVA) };
+        unsafe {
+            set(
+                comp,
+                base + HAZARD_LIGHT_KEY_RVA,
+                PLAYER_SOURCE,
+                u8::from(on),
+                0,
+                0,
+                &mut callback,
+            );
         }
     }
 

@@ -382,17 +382,15 @@ pub(crate) unsafe fn patch_vtable_slot_chain(
     }
     #[cfg(windows)]
     {
-        let Some(old) = (unsafe { crate::win::ffi::make_rw(slot_addr, size_of::<usize>()) }) else {
+        let Some(_writable) = (unsafe { crate::win::ffi::make_rw(slot_addr, size_of::<usize>()) })
+        else {
             orig_store.store(0, Ordering::Release);
             crate::log(&format!(
                 "fov: {name}: VirtualProtect RW failed at {slot_addr:#x}"
             ));
             return false;
         };
-        unsafe {
-            std::ptr::write_volatile(slot_addr as *mut usize, new_fn);
-            crate::win::ffi::restore_protect(slot_addr, size_of::<usize>(), old);
-        }
+        unsafe { std::ptr::write_volatile(slot_addr as *mut usize, new_fn) };
     }
     true
 }

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering:
 use std::time::{Duration, Instant};
 
 use crate::win::ffi::{
-    CloseHandle, GetModuleHandleW, GetProcAddress, LoadLibraryW, Sleep, make_rw, restore_protect,
+    CloseHandle, GetModuleHandleW, GetProcAddress, LoadLibraryW, Sleep, make_rw,
 };
 use crate::win::fg_overlay::{
     FrameRing, PresentTarget, RING_LEN, StillDrawingGuard, SwapChainRegistry,
@@ -2107,13 +2107,10 @@ fn orig_for(table: &'static Table, vt: usize, kind: usize) -> usize {
 }
 
 unsafe fn write_word(addr: usize, value: usize) -> bool {
-    let Some(old) = (unsafe { make_rw(addr, size_of::<usize>()) }) else {
+    let Some(_writable) = (unsafe { make_rw(addr, size_of::<usize>()) }) else {
         return false;
     };
-    unsafe {
-        (*(addr as *const AtomicUsize)).store(value, Release);
-        restore_protect(addr, size_of::<usize>(), old);
-    }
+    unsafe { (*(addr as *const AtomicUsize)).store(value, Release) };
     true
 }
 

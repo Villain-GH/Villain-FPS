@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! First-person driving camera dynamics by Stygia (fp-drivecam v0.5.3,
+//! First-person driving camera dynamics by Stygia (fp-drivecam v0.6.3,
 //! github.com/reqlay/fp-drivecam, MIT, Copyright (c) 2026 reqlay).
 // Copyright (c) 2026 reqlay
 // SPDX-License-Identifier: MIT
@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::game::VehicleClass;
 
@@ -54,6 +54,11 @@ pub struct DriveCamConfig {
     pub freelook_fade_end_deg: f32,
     /// Multiplier on the head's motion while the phone is up.
     pub phone_motion_scale: f32,
+    /// Overall strength of the camera motion. Horizon leveling stays full until 0.
+    pub motion_scale: f32,
+    /// Look along crests, dips and jumps.
+    pub vertical_look_enabled: bool,
+    pub vertical_look_scale: f32,
     pub bike_wheelie_level: f32,
     pub bike_stoppie_level: f32,
     pub bike_horizon_deadzone_deg: f32,
@@ -140,6 +145,9 @@ impl Default for DriveCamConfig {
             freelook_fade_start_deg: 10.0,
             freelook_fade_end_deg: 35.0,
             phone_motion_scale: 0.5,
+            motion_scale: 1.0,
+            vertical_look_enabled: true,
+            vertical_look_scale: 1.0,
             bike_wheelie_level: 0.72,
             bike_stoppie_level: 0.35,
             bike_horizon_deadzone_deg: 6.0,
@@ -367,6 +375,21 @@ impl DriveCamConfig {
                 "freelook_fade_end_deg" => {
                     if let Some(n) = parse_f32(5.0, 90.0) {
                         cfg.freelook_fade_end_deg = n;
+                    }
+                }
+                "motion_scale" => {
+                    if let Some(n) = parse_f32(0.0, 1.0) {
+                        cfg.motion_scale = n;
+                    }
+                }
+                "vertical_look_enabled" => {
+                    if let Some(b) = parse_bool() {
+                        cfg.vertical_look_enabled = b;
+                    }
+                }
+                "vertical_look_scale" => {
+                    if let Some(n) = parse_f32(0.0, 3.0) {
+                        cfg.vertical_look_scale = n;
                     }
                 }
                 "phone_motion_scale" => {
@@ -656,6 +679,7 @@ impl DriveCamConfig {
             "# fp-drivecam configuration (edits reload live in-game within 0.5 s)\n",
             "enabled = true\n",
             "drivecam_active = true\n",
+            "motion_scale = 1.0 # overall strength, 0 to 1 (horizon leveling stays full until 0)\n",
             "\n",
             "# Look-ahead and drift tracking\n",
             "drift_look_strength = 0.72\n",
@@ -663,6 +687,8 @@ impl DriveCamConfig {
             "max_yaw_deg = 28.0\n",
             "min_speed_mps = 3.0\n",
             "full_speed_mps = 11.0\n",
+            "vertical_look_enabled = true # crests, dips and jumps (not on boats or aircraft)\n",
+            "vertical_look_scale = 1.0\n",
             "\n",
             "# G-force pitch, roll, head shift, terrain, bumps, and impacts\n",
             "brake_accel_pitch_deg_per_g = 1.5\n",
@@ -1094,10 +1120,16 @@ pub fn persist_batch_to_disk(
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+const POLL_TIME: Duration = Duration::from_millis(500);
+/// How long a changed file must stay the same before it is applied.
+const SETTLE_TIME: Duration = Duration::from_millis(50);
+
 pub struct ConfigWatcher {
     path: PathBuf,
     mtime: Option<SystemTime>,
     last_poll: Option<Instant>,
+    /// Changed text seen once, applied when the next read still matches it.
+    unsettled: Option<String>,
     pub current: DriveCamConfig,
     /// Per-vehicle model hash overrides: `model_hash -> EyeOffset`.
     pub vehicle_eyes: BTreeMap<u32, EyeOffset>,
@@ -1116,6 +1148,7 @@ impl ConfigWatcher {
             path: ini_path,
             mtime: None,
             last_poll: None,
+            unsettled: None,
             current: DriveCamConfig::default(),
             vehicle_eyes: BTreeMap::new(),
         };
@@ -1211,10 +1244,15 @@ impl ConfigWatcher {
     }
 
     pub fn reload_if_changed(&mut self, now: Instant, force: bool) -> bool {
+        let every = if self.unsettled.is_some() {
+            SETTLE_TIME
+        } else {
+            POLL_TIME
+        };
         if !force
             && self
                 .last_poll
-                .is_some_and(|prev| now.saturating_duration_since(prev).as_secs_f32() < 0.5)
+                .is_some_and(|prev| now.saturating_duration_since(prev) < every)
         {
             return false;
         }
@@ -1226,9 +1264,16 @@ impl ConfigWatcher {
             return false;
         };
         if !force && self.mtime == Some(mtime) {
+            self.unsettled = None;
             return false;
         }
         if let Ok(text) = fs::read_to_string(&self.path) {
+            // An editor may still be writing the file, so wait until two reads in a row match.
+            if !force && (text.trim().is_empty() || self.unsettled.as_ref() != Some(&text)) {
+                self.unsettled = Some(text);
+                return false;
+            }
+            self.unsettled = None;
             self.current = DriveCamConfig::parse(&text);
             self.vehicle_eyes = parse_vehicle_eye_overrides(&text);
             self.mtime = Some(mtime);
@@ -1415,6 +1460,81 @@ mod tests {
     }
 
     #[test]
+    fn motion_scale_and_vertical_look_parse_and_clamp() {
+        let read = |text: &str| {
+            let c = DriveCamConfig::parse(text);
+            (
+                c.motion_scale,
+                c.vertical_look_enabled,
+                c.vertical_look_scale,
+            )
+        };
+        let all = |motion: &str, on: &str, look: &str| {
+            read(&format!(
+                "motion_scale = {motion}\nvertical_look_enabled = {on}\nvertical_look_scale = {look}\n"
+            ))
+        };
+        assert_eq!(all("0.4", "off", "1.5"), (0.4, false, 1.5));
+        assert_eq!(all("9", "on", "9"), (1.0, true, 3.0));
+        assert_eq!(all("-1", "on", "-1"), (0.0, true, 0.0));
+        assert_eq!(read(DriveCamConfig::default_ini()), (1.0, true, 1.0));
+    }
+
+    #[test]
+    fn migrate_adds_the_motion_scale_and_vertical_look_keys() {
+        let full = DriveCamConfig::default_ini();
+        let old: String = full
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with("motion_scale") && !l.starts_with("vertical_look_"))
+            .collect();
+        assert_ne!(old, full);
+        assert_eq!(DriveCamConfig::migrate_ini(&old).as_deref(), Some(full));
+    }
+
+    #[test]
+    fn a_half_saved_ini_keeps_the_current_settings() {
+        let dir =
+            std::env::temp_dir().join(format!("villain_fpv_half_saved_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fp-drivecam.ini");
+        let with = |deg: &str| {
+            DriveCamConfig::default_ini()
+                .lines()
+                .map(|l| {
+                    if l.starts_with("steer_look_deg_per_rads") {
+                        format!("steer_look_deg_per_rads = {deg}\n")
+                    } else {
+                        format!("{l}\n")
+                    }
+                })
+                .collect::<String>()
+        };
+        fs::write(&path, with("20.0")).unwrap();
+        let mut w = ConfigWatcher::new(path.clone());
+        assert_eq!(w.current.steer_look_deg_per_rads, 20.0);
+
+        let mut now = Instant::now();
+        let mut poll = |w: &mut ConfigWatcher, text: &str| {
+            fs::write(&path, text).unwrap();
+            w.set_mtime(SystemTime::UNIX_EPOCH);
+            now += Duration::from_secs(1);
+            w.reload_if_changed(now, false)
+        };
+        for half in ["", "steer_", ""] {
+            assert!(!poll(&mut w, half));
+            assert_eq!(w.current.steer_look_deg_per_rads, 20.0);
+        }
+        let done = with("15.0");
+        assert!(!poll(&mut w, &done));
+        assert_eq!(w.current.steer_look_deg_per_rads, 20.0);
+        assert!(poll(&mut w, &done));
+        assert_eq!(w.current.steer_look_deg_per_rads, 15.0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn migrate_adds_the_phone_motion_scale_key_to_a_v0_5_2_ini() {
         let v052 = DriveCamConfig::default_ini().replace("phone_motion_scale = 0.5\n", "");
         let migrated = DriveCamConfig::migrate_ini(&v052).expect("expected migration");
@@ -1444,12 +1564,15 @@ mod tests {
 
     #[test]
     fn migrate_v0_5_0_ini_adds_drivecam_active_after_enabled() {
-        let v05 = DriveCamConfig::default_ini().replace("drivecam_active = true\n", "");
+        let v05 = DriveCamConfig::default_ini()
+            .replace("drivecam_active = true\n", "")
+            .replace("motion_scale = 1.0 # overall strength, 0 to 1 (horizon leveling stays full until 0)\n", "");
         let migrated = DriveCamConfig::migrate_ini(&v05).expect("expected v0.5.0 migration");
         assert!(migrated.starts_with(concat!(
             "# fp-drivecam configuration (edits reload live in-game within 0.5 s)\n",
             "enabled = true\n",
             "drivecam_active = true\n",
+            "motion_scale = 1.0 # overall strength, 0 to 1 (horizon leveling stays full until 0)\n",
             "\n",
         )));
         assert_eq!(migrated, DriveCamConfig::default_ini());

@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, c_char};
 
-use crate::win::ffi::{make_rw, restore_protect};
+use crate::win::ffi::make_rw;
 
 /// Finds the IAT slot for `dll_name!fn_name` in the PE64 module at `module_base`.
 pub unsafe fn find_iat_slot(module_base: usize, dll_name: &str, fn_name: &str) -> Option<usize> {
@@ -82,10 +82,7 @@ pub unsafe fn hook_iat(
     if orig == 0 || orig == replacement {
         return None;
     }
-    let old_prot = unsafe { make_rw(slot, size_of::<usize>())? };
-    unsafe {
-        std::ptr::write_volatile(slot as *mut usize, replacement);
-        restore_protect(slot, size_of::<usize>(), old_prot);
-    }
+    let _writable = unsafe { make_rw(slot, size_of::<usize>())? };
+    unsafe { std::ptr::write_volatile(slot as *mut usize, replacement) };
     Some(orig)
 }

@@ -1,4 +1,4 @@
-//! First-person driving camera dynamics by Stygia (fp-drivecam v0.5.3 + per-class eye offsets (07d6ad1),
+//! First-person driving camera dynamics by Stygia (fp-drivecam v0.6.3 + per-class eye offsets (553b364),
 //! github.com/reqlay/fp-drivecam, MIT, Copyright (c) 2026 reqlay), wired into PengVIn
 //! via `Install::call_ex`.
 
@@ -323,6 +323,11 @@ pub fn player_veh_info(base: usize) -> Option<PlayerVehInfo> {
     unsafe { game::player_veh_info(base) }
 }
 
+/// True while the in-game phone is out.
+pub fn phone_open(base: usize) -> bool {
+    base != 0 && unsafe { game::phone_active(base) }
+}
+
 pub fn game_time(base: usize) -> (u32, f32) {
     if base == 0 {
         return (0, 0.0);
@@ -388,17 +393,18 @@ unsafe extern "win64" fn after_fp_anchor_update(_regs: *mut RegsEx) {
         rt.last_eye_frame = None;
         return;
     }
+    let now = Instant::now();
     let Some(seat) = (unsafe { game::active_vehicle_seat(base, cfg.aircraft_enabled) }) else {
         rt.eye.reset();
-        rt.last_eye_frame = None;
+        rt.last_eye_frame = Some(now);
         return;
     };
     let eye = if seat.paused {
-        rt.last_eye_frame = None;
+        rt.last_eye_frame = Some(now);
         rt.eye.current()
     } else {
-        let now = Instant::now();
-        let dt_wall = rt.last_eye_frame.map_or(0.016, |prev| {
+        // Only a camera that was away snaps to the seat. Getting in from first person eases.
+        let dt_wall = rt.last_eye_frame.map_or(1.0, |prev| {
             now.saturating_duration_since(prev).as_secs_f32()
         });
         if rt.last_eye_frame.is_none() || dt_wall >= 0.001 {
@@ -415,7 +421,7 @@ unsafe extern "win64" fn after_fp_anchor_update(_regs: *mut RegsEx) {
             .get(&seat.model_hash)
             .copied()
             .unwrap_or_else(|| cfg.eye_offset(seat.class));
-        rt.eye.step(seat.ptr, base_eye, keep, dt_wall)
+        rt.eye.step(base_eye, keep, dt_wall)
     };
     if eye.fwd.abs() > 1e-5 || eye.up.abs() > 1e-5 || eye.side.abs() > 1e-5 {
         let delta = seat
@@ -427,6 +433,15 @@ unsafe extern "win64" fn after_fp_anchor_update(_regs: *mut RegsEx) {
         unsafe {
             game::shift_packed_pos(comp.add(game::CAM_FP_ANCHOR_CUR_POS_OFF), delta);
             game::shift_packed_pos(comp.add(game::CAM_FP_ANCHOR_TGT_POS_OFF), delta);
+        }
+    }
+}
+
+unsafe fn scale_view(focal: *mut f32, scale: f32) {
+    unsafe {
+        let lens = focal.read_unaligned();
+        if scale != 1.0 && lens.is_finite() && lens.abs() > 1e-3 {
+            focal.write_unaligned(lens / scale);
         }
     }
 }
@@ -513,11 +528,18 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
         return;
     }
 
+    let focal = regs.xmm[0].as_mut_ptr().cast::<f32>();
     let Some(veh) = veh_opt else {
-        rt.physics.reset();
-        rt.last_frame = None;
+        // Getting out: the speed FOV eases back instead of snapping.
+        let gap = rt
+            .last_frame
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32());
+        rt.physics.leave_vehicle(gap);
+        let scale = rt.physics.fov_scale;
+        LAST_FOV_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+        unsafe { scale_view(focal, scale) };
+        rt.last_frame = (scale != 1.0).then_some(now);
         rt.last_game_ms = None;
-        LAST_FOV_SCALE.store(1.0f32.to_bits(), Ordering::Relaxed);
         return;
     };
     let veh_ptr = veh.ptr;
@@ -579,11 +601,7 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
 
         let scale = rt.physics.fov_scale;
         LAST_FOV_SCALE.store(scale.to_bits(), Ordering::Relaxed);
-        let focal_ptr = regs.xmm[0].as_mut_ptr().cast::<f32>();
-        let lens = focal_ptr.read_unaligned();
-        if scale != 1.0 && lens.is_finite() && lens.abs() > 1e-3 {
-            focal_ptr.write_unaligned(lens / scale);
-        }
+        scale_view(focal, scale);
 
         if cfg.trace_csv {
             if rt.trace_out.is_none()
@@ -713,7 +731,7 @@ pub fn install(base: usize, inst: &mut Install, dir: PathBuf) -> bool {
     if ok {
         TITLE_BASE.store(base, Ordering::Release);
         crate::log(&format!(
-            "fp-drivecam: hooked camFirstPerson::Finalize at {site:#x} (v0.5.3)"
+            "fp-drivecam: hooked camFirstPerson::Finalize at {site:#x} (v0.6.3)"
         ));
         let anchor = base + game::CAM_FP_ANCHOR_UPDATE_ORIG;
         let eye = unsafe {

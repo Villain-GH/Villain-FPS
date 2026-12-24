@@ -140,6 +140,8 @@ static KEY_HUD_CYCLE: AtomicU32 = AtomicU32::new(pad::B);
 static KEY_MENU_BTN: AtomicU32 = AtomicU32::new(pad::RB);
 static KEY_REPAIR_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_VISOR_BTN: AtomicU32 = AtomicU32::new(0);
+static KEY_HAZARDS_BTN: AtomicU32 = AtomicU32::new(0);
+static KEY_WINDOWS_BTN: AtomicU32 = AtomicU32::new(0);
 
 static KB_UP: AtomicU32 = AtomicU32::new(crate::config::key::LBRACKET as u32);
 static KB_DOWN: AtomicU32 = AtomicU32::new(crate::config::key::RBRACKET as u32);
@@ -190,6 +192,8 @@ static REFUSED_AT: AtomicU64 = AtomicU64::new(0);
 static CLUTCH: AtomicBool = AtomicBool::new(false);
 static CLUTCH_HELD: AtomicBool = AtomicBool::new(false);
 static KB_CLUTCH_HELD: AtomicBool = AtomicBool::new(false);
+/// The in-game phone is out, so shift and clutch buttons belong to it.
+static PHONE_OPEN: AtomicBool = AtomicBool::new(false);
 
 // Vehicle probe state written by main_thread_tick
 /// `-1` = Unknown, `0` = No (on foot), `1` = Yes (any vehicle: car, bike, boat, heli, plane).
@@ -288,6 +292,8 @@ pub fn apply_config(cfg: &Config, initial: bool) {
     KEY_MENU_BTN.store(cfg.menu_button, Relaxed);
     KEY_REPAIR_BTN.store(cfg.repair_button, Relaxed);
     KEY_VISOR_BTN.store(cfg.visor_button, Relaxed);
+    KEY_HAZARDS_BTN.store(cfg.hazards_button, Relaxed);
+    KEY_WINDOWS_BTN.store(cfg.windows_button, Relaxed);
 
     KB_UP.store(u32::from(cfg.manual_key_up), Relaxed);
     KB_DOWN.store(u32::from(cfg.manual_key_down), Relaxed);
@@ -622,6 +628,9 @@ struct PadSide {
     repair_ours: bool,
     visor_was_down: bool,
     visor_ours: bool,
+    /// Hazards, windows.
+    extra_was_down: [bool; 2],
+    extra_ours: [bool; 2],
 }
 
 impl PadSide {
@@ -640,6 +649,8 @@ impl PadSide {
             repair_ours: false,
             visor_was_down: false,
             visor_ours: false,
+            extra_was_down: [false; 2],
+            extra_ours: [false; 2],
         }
     }
 }
@@ -653,6 +664,8 @@ struct StepOut {
     menu_toggled: bool,
     repair_triggered: bool,
     visor_toggled: bool,
+    /// Hazards, windows.
+    extra: [bool; 2],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -671,6 +684,7 @@ fn step(
     menu_btn_mask: u32,
     repair_btn_mask: u32,
     visor_btn_mask: u32,
+    extra_masks: [u32; 2],
     can_open_menu: bool,
 ) -> StepOut {
     let masks = [keys.0, keys.1];
@@ -682,6 +696,7 @@ fn step(
     let mut menu_toggled = false;
     let mut repair_triggered = false;
     let mut visor_toggled = false;
+    let mut extra = [false; 2];
 
     let hands_off = hands_off_mask != 0 && (buttons & hands_off_mask != 0);
     if hands_off {
@@ -750,6 +765,21 @@ fn step(
         out &= !visor_btn_mask;
     }
 
+    // Hold hands_off (DOWN) in a vehicle + press the hazards / windows button (latched).
+    for (i, mask) in extra_masks.into_iter().enumerate() {
+        let down = buttons & mask != 0;
+        if side.extra_ours[i] {
+            side.extra_ours[i] = down;
+        } else if down && !side.extra_was_down[i] && hands_off && in_car && can_open_menu {
+            side.extra_ours[i] = true;
+            extra[i] = true;
+        }
+        side.extra_was_down[i] = down;
+        if side.extra_ours[i] {
+            out &= !mask;
+        }
+    }
+
     if !shift_enabled || !active || hands_off {
         for i in 0..2 {
             side.keys[i] = if masks[i] != 0 && buttons & masks[i] != 0 {
@@ -770,6 +800,7 @@ fn step(
             menu_toggled,
             repair_triggered,
             visor_toggled,
+            extra,
         };
     }
 
@@ -830,7 +861,7 @@ fn step(
     let down_only = masks[1] != 0
         && (buttons & masks[1] != 0)
         && (masks[0] == 0 || (buttons & masks[0] == 0))
-        && side.keys[1] != Key::Switch
+        && !matches!(side.keys[1], Key::Switch | Key::Passed)
         && suppress_shift
         && !toggled;
     if down_only {
@@ -853,6 +884,7 @@ fn step(
         menu_toggled,
         repair_triggered,
         visor_toggled,
+        extra,
     }
 }
 
@@ -907,6 +939,7 @@ pub fn filter_pad(
     let in_car = in_car_opt.unwrap_or(is_driving);
     let in_any_veh = in_any_vehicle();
     let clutch_bypass = AUTO_CLUTCH_WHEN_ARMED.load(Relaxed) && PED_ARMED.load(Relaxed);
+    let phone = PHONE_OPEN.load(Relaxed);
 
     let keys = (KEY_UP.load(Relaxed), KEY_DOWN.load(Relaxed));
     let hands_off_mask = KEY_HANDS_OFF.load(Relaxed);
@@ -921,7 +954,7 @@ pub fn filter_pad(
         &mut side,
         buttons,
         now,
-        (is_driving || live_in_car) && !menu,
+        (is_driving || live_in_car) && !menu && !phone,
         in_any_veh,
         MANUAL.load(Relaxed),
         shift_enabled,
@@ -932,6 +965,7 @@ pub fn filter_pad(
         menu_btn_mask,
         repair_btn_mask,
         visor_btn_mask,
+        [KEY_HAZARDS_BTN.load(Relaxed), KEY_WINDOWS_BTN.load(Relaxed)],
         !menu,
     );
     drop(side);
@@ -948,6 +982,12 @@ pub fn filter_pad(
     if so.visor_toggled {
         crate::mirrors::toggle_seat_visor();
     }
+    if so.extra[0] {
+        crate::mirrors::request_hazards();
+    }
+    if so.extra[1] {
+        crate::mirrors::request_windows();
+    }
 
     let mut out_buttons = so.buttons;
     let hands_off = hands_off_mask != 0 && (buttons & hands_off_mask != 0);
@@ -960,6 +1000,7 @@ pub fn filter_pad(
             && in_car
             && !hands_off
             && !clutch_bypass
+            && !phone
             && (!menu || (down && CLUTCH_HELD.load(Relaxed)));
         let pad_clutch = ours && down;
         CLUTCH_HELD.store(pad_clutch, Relaxed);
@@ -989,6 +1030,7 @@ pub fn filter_pad(
         && PARKED.load(Relaxed)
         && in_car
         && !menu
+        && !phone
         && !hands_off
     {
         out_buttons |= pad::A;
@@ -1132,7 +1174,8 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
     let live_in_car = in_car_opt == Some(true) && !menu && (probe_fresh(now_u64) || is_driving);
     let in_car = in_car_opt.unwrap_or(is_driving) && !menu;
     let in_any_veh = in_any_vehicle() && !menu;
-    let active = (is_driving || live_in_car) && !menu;
+    let phone = PHONE_OPEN.load(Relaxed);
+    let active = (is_driving || live_in_car) && !menu && !phone;
     let manual = MANUAL.load(Relaxed);
 
     let mut kb = KB_SIDE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1205,7 +1248,7 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
         kb.down_park_fired = false;
     }
 
-    let kb_clutch = clutch_now && manual && in_car;
+    let kb_clutch = clutch_now && manual && in_car && !phone;
     KB_CLUTCH_HELD.store(kb_clutch, Relaxed);
     CLUTCH.store(CLUTCH_HELD.load(Relaxed) || kb_clutch, Relaxed);
     if kb_clutch {
@@ -2059,6 +2102,7 @@ pub fn main_thread_tick(base: usize) {
         return;
     }
 
+    PHONE_OPEN.store(crate::drivecam::phone_open(base), Relaxed);
     let (game_ms, time_step) = crate::drivecam::game_time(base);
     let dt = match st.last_game_ms {
         Some(prev) if prev == game_ms => return, // already ran on this frame
@@ -2095,6 +2139,9 @@ pub fn main_thread_tick(base: usize) {
         }
     } else {
         crate::mirrors::clear_vehicle();
+    }
+    unsafe {
+        crate::mirrors::tick_controls(base, veh_opt.as_ref().map(|v| (v.ptr, v.handle)));
     }
     let land_veh = veh_opt.filter(|v| v.is_land_geared);
     let in_land = land_veh.is_some();
@@ -2411,6 +2458,7 @@ mod tests {
                 pad::RB,
                 pad::Y,
                 pad::LB,
+                [pad::RS, pad::LS],
                 true,
             )
         };
@@ -2445,6 +2493,21 @@ mod tests {
         let v2 = call(&mut side, pad::LB, 180);
         assert!(!v2.visor_toggled);
         assert_eq!(v2.buttons & pad::LB, 0);
+        let _ = call(&mut side, 0, 200);
+
+        // Same latch for hazards (DOWN + RS) and windows (DOWN + LS).
+        for (i, btn) in [pad::RS, pad::LS].into_iter().enumerate() {
+            let at = 220 + 100 * i as u64;
+            let _ = call(&mut side, pad::DOWN, at);
+            let e1 = call(&mut side, pad::DOWN | btn, at + 20);
+            assert_eq!(e1.extra, [i == 0, i == 1]);
+            assert_eq!(e1.buttons & btn, 0);
+            let e2 = call(&mut side, pad::DOWN | btn, at + 40);
+            assert_eq!(e2.extra, [false; 2]);
+            let e3 = call(&mut side, btn, at + 60);
+            assert_eq!((e3.extra, e3.buttons & btn), ([false; 2], 0));
+            let _ = call(&mut side, 0, at + 80);
+        }
     }
 
     #[test]

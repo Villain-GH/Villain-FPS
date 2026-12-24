@@ -25,8 +25,8 @@ Running VODKA / LARP under Proton? Use the Windows `villain_fpv.dll`.
 - Tap **Shift Up** (`B` / `[`) to shift into `1st`, or **Shift Down** (`X` / `]`) for Reverse (`R`).
 
 ### How to Change Hotkeys
-- **In-game (recommended):** Open the overlay (`F6` or `Hold D-Pad Down + RB`), go to the **HUD** tab, select **Overlay Hotkey** (keyboard or gamepad), click or press `Enter` / `A`, then press the new key or button (`Esc` / `B` unbinds to `off`). **Repair Hotkey** is in **VEHICLE** and **Sunvisor Hotkey** is in **MIRRORS**.
-- **Via `villain_fpv.ini` (live-reloaded every second):** Edit `menu_key` (e.g. `menu_key = F7`, `F8`, `HOME`, `INSERT`, `off`), `menu_button` (e.g. `RB`, `LB`, `Y`, `off`), `repair_key` / `repair_button`, `visor_key` / `visor_button`, or `manual_*` / `manual_key_*` in `mods/villain_fpv.ini`.
+- **In-game (recommended):** Open the overlay (`F6` or `Hold D-Pad Down + RB`), go to the **HUD** tab, select **Overlay Hotkey** (keyboard or gamepad), click or press `Enter` / `A`, then press the new key or button (`Esc` / `B` unbinds to `off`). **Repair**, **Hazards** and **Windows** hotkeys are in **VEHICLE** and **Sunvisor Hotkey** is in **MIRRORS**.
+- **Via `villain_fpv.ini` (live-reloaded within about two seconds of saving):** Edit `menu_key` (e.g. `menu_key = F7`, `F8`, `HOME`, `INSERT`, `off`), `menu_button` (e.g. `RB`, `LB`, `Y`, `off`), `repair_key` / `repair_button`, `visor_key` / `visor_button`, `hazards_key` / `hazards_button`, `windows_key` / `windows_button`, or `manual_*` / `manual_key_*` in `mods/villain_fpv.ini`.
 
 > **Mirror reflections note:** Adjustable mirrors steer real-time ray-traced reflections directly, but proper crisp mirror reflections require a launcher that supports full-resolution reflections.
 
