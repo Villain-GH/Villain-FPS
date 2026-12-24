@@ -1,0 +1,50 @@
+name: Download odometer
+
+# Redraws the README's download counter and keeps it on the `badges` branch, away from `main`.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: download-odometer
+
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Draw the counter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq '.[].assets[].download_count' | awk '{ n += $1 } END { print n + 0 }')
+          mkdir "$RUNNER_TEMP/badges"
+          python3 .github/scripts/download_odometer.py "$count" "$RUNNER_TEMP/badges/downloads.svg"
+
+      - name: Update the badges branch
+        run: |
+          set -euo pipefail
+          if git fetch --depth=1 origin badges &&
+            git show FETCH_HEAD:downloads.svg | cmp -s - "$RUNNER_TEMP/badges/downloads.svg"; then
+            echo "No new downloads."
+            exit 0
+          fi
+          export GIT_INDEX_FILE="$RUNNER_TEMP/badges.index"
+          export GIT_AUTHOR_NAME="github-actions[bot]" GIT_COMMITTER_NAME="github-actions[bot]"
+          export GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          blob=$(git hash-object -w "$RUNNER_TEMP/badges/downloads.svg")
+          git update-index --add --cacheinfo "100644,$blob,downloads.svg"
+          commit=$(git commit-tree "$(git write-tree)" -m "Update the download counter")
+          git push --force origin "$commit:refs/heads/badges"
