@@ -1719,6 +1719,10 @@ mod tests {
 
     #[test]
     fn ini_watcher_detects_external_revert_after_self_write() {
+        // Menu tests save to the file of the newest watcher, so they must not run alongside this.
+        let _guard = crate::overlay_menu::TEST_OVERLAY_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let dir =
             std::env::temp_dir().join(format!("villain_fpv_revert_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
