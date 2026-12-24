@@ -5,9 +5,10 @@
 // SPDX-License-Identifier: MIT
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
+
+use crate::settings_file::{self, Part, Saved};
 
 use super::game::VehicleClass;
 
@@ -1010,7 +1011,7 @@ impl EyeOffset {
 }
 
 /// Parses per-vehicle seat overrides (`veh_eye_<8hex> = <up_m>, <fwd_m>[, <right_m>]`) from
-/// `fp-drivecam.ini`. Entries without the third value keep the camera centred.
+/// `[camera]`. Entries without the third value keep the camera centred.
 pub fn parse_vehicle_eye_overrides(text: &str) -> BTreeMap<u32, EyeOffset> {
     let mut map = BTreeMap::new();
     for raw in text.lines() {
@@ -1067,57 +1068,35 @@ fn upsert_or_remove_ini_key(text: &str, key: &str, value: Option<&str>) -> Strin
     out
 }
 
-/// Atomically applies a coalesced batch of key and `veh_eye_*` edits to `fp-drivecam.ini`
-/// without holding the drivecam `RUNTIME` lock. Returns the updated file mtime on success.
+/// Applies a coalesced batch of key and `veh_eye_*` edits to the `[camera]` section without
+/// holding the drivecam `RUNTIME` lock.
 pub fn persist_batch_to_disk(
     path: &Path,
     keys: &BTreeMap<String, String>,
     vehicle_eyes: &BTreeMap<u32, Option<EyeOffset>>,
-) -> Option<SystemTime> {
+) -> Option<Saved> {
     if keys.is_empty() && vehicle_eyes.is_empty() {
         return None;
     }
-    let Ok(mut text) = fs::read_to_string(path) else {
-        return None;
-    };
-    let mut changed = false;
-    for (k, v) in keys {
-        let updated = set_ini_value(&text, k, v)
-            .unwrap_or_else(|| upsert_or_remove_ini_key(&text, k, Some(v)));
-        if updated != text {
-            text = updated;
-            changed = true;
+    settings_file::update(path, Part::Camera, |old| {
+        let mut text = old.to_owned();
+        for (k, v) in keys {
+            text = set_or_add_ini_value(&text, k, v);
         }
-    }
-    for (&model_hash, &offset) in vehicle_eyes {
-        if model_hash == 0 {
-            continue;
+        for (&model_hash, &offset) in vehicle_eyes {
+            if model_hash != 0 {
+                let key = format!("veh_eye_{model_hash:08x}");
+                let val = offset.map(EyeOffset::ini_value);
+                text = upsert_or_remove_ini_key(&text, &key, val.as_deref());
+            }
         }
-        let key = format!("veh_eye_{model_hash:08x}");
-        let val = offset.map(EyeOffset::ini_value);
-        let updated = upsert_or_remove_ini_key(&text, &key, val.as_deref());
-        if updated != text {
-            text = updated;
-            changed = true;
-        }
-    }
-    if !changed {
-        return None;
-    }
-    let tmp = path.with_file_name(format!(".fp-drivecam.{}.tmp", std::process::id()));
-    let wrote = fs::write(&tmp, &text)
-        .and_then(|()| {
-            fs::rename(&tmp, path).or_else(|_| {
-                let _ = fs::remove_file(&tmp);
-                fs::write(path, &text)
-            })
-        })
-        .is_ok();
-    if !wrote {
-        let _ = fs::remove_file(&tmp);
-        return None;
-    }
-    fs::metadata(path).and_then(|m| m.modified()).ok()
+        text
+    })
+}
+
+fn set_or_add_ini_value(text: &str, key: &str, value: &str) -> String {
+    set_ini_value(text, key, value)
+        .unwrap_or_else(|| upsert_or_remove_ini_key(text, key, Some(value)))
 }
 
 const POLL_TIME: Duration = Duration::from_millis(500);
@@ -1130,6 +1109,8 @@ pub struct ConfigWatcher {
     last_poll: Option<Instant>,
     /// Changed text seen once, applied when the next read still matches it.
     unsettled: Option<String>,
+    /// The `[camera]` section as last loaded or saved. Other parts share the file.
+    seen: String,
     pub current: DriveCamConfig,
     /// Per-vehicle model hash overrides: `model_hash -> EyeOffset`.
     pub vehicle_eyes: BTreeMap<u32, EyeOffset>,
@@ -1137,18 +1118,19 @@ pub struct ConfigWatcher {
 
 impl ConfigWatcher {
     pub fn new(ini_path: PathBuf) -> Self {
-        if !ini_path.exists() {
-            let _ = fs::write(&ini_path, DriveCamConfig::default_ini());
-        } else if let Ok(text) = fs::read_to_string(&ini_path)
-            && let Some(updated) = DriveCamConfig::migrate_ini(&text)
-        {
-            let _ = fs::write(&ini_path, updated);
-        }
+        settings_file::update(&ini_path, Part::Camera, |old| {
+            if old.trim().is_empty() {
+                DriveCamConfig::default_ini().to_owned()
+            } else {
+                DriveCamConfig::migrate_ini(old).unwrap_or_else(|| old.to_owned())
+            }
+        });
         let mut w = Self {
             path: ini_path,
             mtime: None,
             last_poll: None,
             unsettled: None,
+            seen: String::new(),
             current: DriveCamConfig::default(),
             vehicle_eyes: BTreeMap::new(),
         };
@@ -1160,87 +1142,23 @@ impl ConfigWatcher {
         &self.path
     }
 
-    pub fn set_mtime(&mut self, mtime: SystemTime) {
-        self.mtime = Some(mtime);
+    /// Records our own save, so it is not taken for an outside edit.
+    pub fn set_saved(&mut self, saved: Saved) {
+        self.mtime = Some(saved.stamp.0);
+        self.seen = saved.text;
     }
 
     /// Records the in-game camera-cycle choice in the INI so it survives a restart.
     pub fn persist_drivecam_active(&mut self, active: bool) -> bool {
         self.current.drivecam_active = active;
-        let value = if active { "true" } else { "false" };
-        let Ok(text) = fs::read_to_string(&self.path) else {
-            return false;
-        };
-        let Some(updated) = set_ini_value(&text, "drivecam_active", value) else {
-            return false;
-        };
-        if updated == text {
-            return true;
+        let saved = settings_file::update(&self.path, Part::Camera, |old| {
+            set_or_add_ini_value(old, "drivecam_active", &active.to_string())
+        });
+        let ok = saved.is_some();
+        if let Some(saved) = saved {
+            self.set_saved(saved);
         }
-        if fs::write(&self.path, updated).is_err() {
-            return false;
-        }
-        if let Ok(mtime) = fs::metadata(&self.path).and_then(|m| m.modified()) {
-            self.mtime = Some(mtime);
-        }
-        true
-    }
-
-    /// Rewrites one or more keys in `fp-drivecam.ini`, preserving comments and updating `mtime`.
-    pub fn persist_keys(&mut self, pairs: &[(&str, String)]) -> bool {
-        let Ok(mut text) = fs::read_to_string(&self.path) else {
-            return false;
-        };
-        let mut changed = false;
-        for (k, v) in pairs {
-            let updated = set_ini_value(&text, k, v)
-                .unwrap_or_else(|| upsert_or_remove_ini_key(&text, k, Some(v)));
-            if updated != text {
-                text = updated;
-                changed = true;
-            }
-        }
-        if !changed {
-            return true;
-        }
-        if fs::write(&self.path, text).is_err() {
-            return false;
-        }
-        if let Ok(mtime) = fs::metadata(&self.path).and_then(|m| m.modified()) {
-            self.mtime = Some(mtime);
-        }
-        true
-    }
-
-    /// Persists or clears a per-vehicle eye offset (`veh_eye_<8hex>`) in `fp-drivecam.ini`.
-    pub fn persist_vehicle_eye(&mut self, model_hash: u32, offset: Option<EyeOffset>) -> bool {
-        if model_hash == 0 {
-            return false;
-        }
-        match offset {
-            Some(o) => {
-                self.vehicle_eyes.insert(model_hash, o.clamped());
-            }
-            None => {
-                self.vehicle_eyes.remove(&model_hash);
-            }
-        }
-        let key = format!("veh_eye_{model_hash:08x}");
-        let val = offset.map(EyeOffset::ini_value);
-        let Ok(text) = fs::read_to_string(&self.path) else {
-            return false;
-        };
-        let updated = upsert_or_remove_ini_key(&text, &key, val.as_deref());
-        if updated == text {
-            return true;
-        }
-        if fs::write(&self.path, updated).is_err() {
-            return false;
-        }
-        if let Ok(mtime) = fs::metadata(&self.path).and_then(|m| m.modified()) {
-            self.mtime = Some(mtime);
-        }
-        true
+        ok
     }
 
     pub fn reload_if_changed(&mut self, now: Instant, force: bool) -> bool {
@@ -1257,34 +1175,43 @@ impl ConfigWatcher {
             return false;
         }
         self.last_poll = Some(now);
-        let Ok(meta) = fs::metadata(&self.path) else {
-            return false;
-        };
-        let Ok(mtime) = meta.modified() else {
+        let Some((mtime, _)) = settings_file::stamp(&self.path) else {
             return false;
         };
         if !force && self.mtime == Some(mtime) {
             self.unsettled = None;
             return false;
         }
-        if let Ok(text) = fs::read_to_string(&self.path) {
+        let Ok(text) = settings_file::read_part(&self.path, Part::Camera) else {
+            return false;
+        };
+        if !force {
+            let same = settings_file::same_text(&text, &self.seen);
             // An editor may still be writing the file, so wait until two reads in a row match.
-            if !force && (text.trim().is_empty() || self.unsettled.as_ref() != Some(&text)) {
+            if !same && self.unsettled.as_ref() != Some(&text) {
                 self.unsettled = Some(text);
                 return false;
             }
-            self.unsettled = None;
-            self.current = DriveCamConfig::parse(&text);
-            self.vehicle_eyes = parse_vehicle_eye_overrides(&text);
-            self.mtime = Some(mtime);
-            return true;
+            // Without a [camera] section the current settings stay.
+            if same || text.trim().is_empty() {
+                self.unsettled = None;
+                self.mtime = Some(mtime);
+                return false;
+            }
         }
-        false
+        self.unsettled = None;
+        self.current = DriveCamConfig::parse(&text);
+        self.vehicle_eyes = parse_vehicle_eye_overrides(&text);
+        self.mtime = Some(mtime);
+        self.seen = text;
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -1497,7 +1424,7 @@ mod tests {
             std::env::temp_dir().join(format!("villain_fpv_half_saved_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("fp-drivecam.ini");
+        let path = dir.join("villain_fpv.ini");
         let with = |deg: &str| {
             DriveCamConfig::default_ini()
                 .lines()
@@ -1510,14 +1437,18 @@ mod tests {
                 })
                 .collect::<String>()
         };
-        fs::write(&path, with("20.0")).unwrap();
+        fs::write(
+            &path,
+            format!("menu_key = F7\n\n[camera]\n{}", with("20.0")),
+        )
+        .unwrap();
         let mut w = ConfigWatcher::new(path.clone());
         assert_eq!(w.current.steer_look_deg_per_rads, 20.0);
 
         let mut now = Instant::now();
         let mut poll = |w: &mut ConfigWatcher, text: &str| {
-            fs::write(&path, text).unwrap();
-            w.set_mtime(SystemTime::UNIX_EPOCH);
+            fs::write(&path, format!("[camera]\n{text}")).unwrap();
+            w.mtime = Some(SystemTime::UNIX_EPOCH);
             now += Duration::from_secs(1);
             w.reload_if_changed(now, false)
         };
@@ -1686,11 +1617,40 @@ mod tests {
     }
 
     #[test]
+    fn the_old_separate_file_moves_in_with_every_value() {
+        let dir = std::env::temp_dir().join(format!("villain_fpv_moved_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ini = dir.join("villain_fpv.ini");
+        let main = crate::config::Config::default_ini();
+        for eol in ["\n", "\r\n"] {
+            let old = DriveCamConfig::default_ini()
+                .replace("car_eye_up_m = 0.000", "car_eye_up_m = 0.070 # taller")
+                .replace("enabled = true", "enabled = false")
+                + "veh_eye_0000abcd = 0.100, -0.050, 0.020\n\nveh_eye_12345678 = 0.010, 0.020\n";
+            let old = old.replace('\n', eol);
+            fs::write(&ini, main.replace('\n', eol)).unwrap();
+            fs::write(dir.join("fp-drivecam.ini"), format!("\u{feff}{old}")).unwrap();
+            settings_file::import_old(&ini);
+
+            let moved = ConfigWatcher::new(ini.clone());
+            assert_ne!(moved.current, DriveCamConfig::default());
+            assert_eq!(moved.current, DriveCamConfig::parse(&old));
+            assert_eq!(moved.vehicle_eyes.len(), 2);
+            assert_eq!(moved.vehicle_eyes, parse_vehicle_eye_overrides(&old));
+            let text = settings_file::read_part(&ini, Part::Main).unwrap();
+            let same = crate::config::Config::parse(&text) == crate::config::Config::parse(main);
+            assert!(same);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn persist_drivecam_active_updates_mtime_and_avoids_self_reload() {
         let dir = std::env::temp_dir().join(format!("fp-drivecam-test-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
-        let ini_path = dir.join("fp-drivecam.ini");
-        let _ = fs::remove_file(&ini_path);
+        let ini_path = dir.join("villain_fpv.ini");
+        fs::write(&ini_path, "menu_key = F7\n").unwrap();
 
         let mut watcher = ConfigWatcher::new(ini_path.clone());
         assert!(watcher.current.drivecam_active);
@@ -1703,6 +1663,31 @@ mod tests {
 
         let text = fs::read_to_string(&ini_path).expect("ini should exist");
         assert!(!DriveCamConfig::parse(&text).drivecam_active);
+        assert!(text.starts_with("menu_key = F7\n\n[camera]\n"));
+
+        // Another part saving to the same file keeps live seat edits that are not saved yet.
+        let edited = EyeOffset {
+            fwd: 0.1,
+            up: 0.0,
+            side: 0.0,
+        };
+        watcher.vehicle_eyes.insert(7, edited);
+        settings_file::update(&ini_path, Part::Main, |_| "menu_key = F8\n".into()).unwrap();
+        watcher.mtime = Some(SystemTime::UNIX_EPOCH);
+        assert!(!watcher.reload_if_changed(after_poll + POLL_TIME, false));
+        assert_eq!(watcher.vehicle_eyes.get(&7), Some(&edited));
+        let eyes = BTreeMap::from([(7, Some(edited))]);
+        let saved = persist_batch_to_disk(&ini_path, &BTreeMap::new(), &eyes).unwrap();
+        watcher.set_saved(saved);
+        let text = fs::read_to_string(&ini_path).unwrap();
+        assert!(text.starts_with("menu_key = F8\n") && text.contains("veh_eye_00000007 = "));
+
+        // So does adding a section after ours.
+        watcher.vehicle_eyes.insert(8, edited);
+        settings_file::update(&ini_path, Part::Mirrors, |_| "0x1 = 2\n".into()).unwrap();
+        watcher.mtime = Some(SystemTime::UNIX_EPOCH);
+        assert!(!watcher.reload_if_changed(after_poll + POLL_TIME * 2, false));
+        assert_eq!(watcher.vehicle_eyes.get(&8), Some(&edited));
 
         let _ = fs::remove_file(&ini_path);
         let _ = fs::remove_dir(&dir);

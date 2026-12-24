@@ -7,8 +7,8 @@
 //! - First-person driving camera dynamics (Stygia/fp-drivecam v0.6.3 + eye offsets, `553b364`)
 //! - 4-camera Gameplay FOV override (`villain_fpv.ini`, live-reloaded)
 //!
-//! Drop `villain_fpv.so` into PengVIn's `mods/` folder. `villain_fpv.ini` and `fp-drivecam.ini`
-//! are created automatically beside it on first launch.
+//! Drop `villain_fpv.so` into PengVIn's `mods/` folder. `villain_fpv.ini`
+//! is created automatically beside it on first launch.
 
 mod config;
 mod dial;
@@ -21,6 +21,7 @@ mod mirrors;
 mod odometer;
 mod overlay_menu;
 mod phone_focus;
+mod settings_file;
 mod shop;
 mod speedometer;
 mod view_key;
@@ -60,6 +61,8 @@ pub(crate) static HOST: OnceLock<Host> = OnceLock::new();
 static SESSION: OnceLock<SyncSession> = OnceLock::new();
 #[cfg(unix)]
 static INI: OnceLock<Mutex<IniWatcher>> = OnceLock::new();
+#[cfg(unix)]
+static BACKUP: OnceLock<Mutex<settings_file::Backup>> = OnceLock::new();
 #[cfg(unix)]
 static MOUSE_LMB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(unix)]
@@ -295,6 +298,9 @@ static TITLE_BASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 extern "C" fn on_reload() {
     // The title's GameInput keyboard reading exists only after it starts polling input.
     unsafe { view_key::try_hook(TITLE_BASE.load(std::sync::atomic::Ordering::Relaxed)) };
+    if let Some(Ok(mut backup)) = BACKUP.get().map(Mutex::try_lock) {
+        backup.tick();
+    }
     let Some(lock) = INI.get() else { return };
     if let Ok(mut watcher) = lock.try_lock()
         && watcher.reload(false)
@@ -483,22 +489,29 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     });
     config::cleanup_legacy_install(&mod_dir, self_so.as_deref());
 
-    let watcher = IniWatcher::new(ini.clone());
-    apply_all(&watcher.current, true);
-    let _ = INI.set(Mutex::new(watcher));
-
-    let base = session.host.base;
-    TITLE_BASE.store(base, std::sync::atomic::Ordering::Relaxed);
     // ABI 2.3 added `data_dir`.
     let has_data_dir = session.major > 2 || (session.major == 2 && session.minor >= 3);
     let data_dir = (has_data_dir && !session.data_dir.is_null())
         .then(|| unsafe { CStr::from_ptr(session.data_dir) }.to_string_lossy())
         .filter(|dir| !dir.is_empty())
         .map(|dir| PathBuf::from(dir.into_owned()));
+    let backup = data_dir
+        .as_deref()
+        .and_then(|dir| settings_file::Backup::restore(&ini, dir));
+    if let Some(backup) = backup {
+        let _ = BACKUP.set(Mutex::new(backup));
+    }
+    let watcher = IniWatcher::new(ini.clone());
+    settings_file::import_old(&ini);
+    apply_all(&watcher.current, true);
+    let _ = INI.set(Mutex::new(watcher));
+
+    let base = session.host.base;
+    TITLE_BASE.store(base, std::sync::atomic::Ordering::Relaxed);
     odometer::start(&mod_dir, data_dir.as_deref());
     let mg = manual_gearbox::install(base, install);
-    let dc = drivecam::install(base, install, mod_dir.clone());
-    let mir = mirrors::install(base, install, mod_dir);
+    let dc = drivecam::install(base, install, ini.clone());
+    let mir = mirrors::install(base, install, ini.clone());
     shop::install(base, install);
     let exp = exposure::install(base, install);
     let pf = phone_focus::start(base).is_ok();

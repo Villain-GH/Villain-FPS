@@ -4,11 +4,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
 
 use crate::dial::Colors as DialColors;
 use crate::fov::{MAX_DEG, MIN_DEG};
 use crate::manual_gearbox::pad;
+use crate::settings_file::{self, Part, Stamp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeedoUnits {
@@ -427,6 +427,7 @@ impl Config {
     pub fn default_ini() -> &'static str {
         concat!(
             "# Villain-FPV v1.4.2 configuration (edits reload live within about 2 seconds, or press F6 / D-Pad Down+RB in-game)\n",
+            "# All settings are in this file, with [camera] and [mirrors] at the end. Copy it to move them.\n",
             "# Bundle: Speedometer (dial / forza / nfs / man6 / gear + live overlay & color selector),\n",
             "#         Gated Manual Shifting (ported from 0xAuro/NativeTransmission v0.2.1),\n",
             "#         fp-drivecam v0.6.3 (Stygia) + per-vehicle seat offsets, exposure ramp, and 4-camera FOV.\n",
@@ -533,7 +534,7 @@ impl Config {
             "parked_density = 1.00\n",
             "\n",
             "# --- First-Person Driving Camera (fp-drivecam v0.6.3 by Stygia) ---\n",
-            "# Fine-tune all camera physics in fp-drivecam.ini beside the mod.\n",
+            "# Fine-tune all camera physics in the [camera] section below.\n",
             "drivecam_enabled = true\n",
             "\n",
             "# --- Gameplay Camera FOV (horizontal degrees at 16:9) ---\n",
@@ -1170,7 +1171,8 @@ fn parse_fov_value(raw: &str) -> Option<f32> {
 struct SharedConfig {
     path: Option<PathBuf>,
     current: Config,
-    last_written_stamp: Option<(SystemTime, u64)>,
+    /// Our part of the file as last loaded or saved, to tell outside edits from our own saves.
+    file_text: Option<String>,
 }
 
 static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
@@ -1243,7 +1245,7 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         first_person_foot: 0.0,
         first_person_vehicle: 0.0,
     },
-    last_written_stamp: None,
+    file_text: None,
 });
 
 pub fn snapshot() -> Config {
@@ -1278,8 +1280,6 @@ pub fn save_now() {
     }
 }
 
-static INI_IO_LOCK: Mutex<()> = Mutex::new(());
-
 pub(crate) fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     let file_name = path
         .file_name()
@@ -1297,21 +1297,16 @@ pub(crate) fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<(
 }
 
 fn persist_to_disk(path: &Path, cfg: &Config) {
-    let _io = INI_IO_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let existing = fs::read_to_string(path).unwrap_or_else(|_| Config::default_ini().to_owned());
-    let updated = Config::update_ini_text(&existing, cfg);
-    if write_file_atomic(path, &updated).is_ok()
-        && let Ok(meta) = fs::metadata(path)
-        && let Ok(mtime) = meta.modified()
-    {
+    let saved = settings_file::update(path, Part::Main, |old| Config::update_ini_text(old, cfg));
+    if let Some(saved) = saved {
         let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-        g.last_written_stamp = Some((mtime, meta.len()));
+        g.file_text = Some(saved.text);
     }
 }
 
 pub struct IniWatcher {
     path: PathBuf,
-    stamp: Option<(SystemTime, u64)>,
+    stamp: Option<Stamp>,
     /// Changed text seen once, applied when the next read still matches it.
     unsettled: Option<String>,
     pub current: Config,
@@ -1319,7 +1314,7 @@ pub struct IniWatcher {
 
 impl IniWatcher {
     pub fn new(path: PathBuf) -> Self {
-        if !path.exists() {
+        if settings_file::is_blank(&path) {
             let migrated = path
                 .parent()
                 .map(|dir| dir.join("villain_fps.ini"))
@@ -1348,7 +1343,6 @@ impl IniWatcher {
             let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
             g.path = Some(path);
             g.current = w.current;
-            g.last_written_stamp = w.stamp;
         }
         w
     }
@@ -1358,24 +1352,28 @@ impl IniWatcher {
     }
 
     pub fn reload(&mut self, force: bool) -> bool {
-        let _io = INI_IO_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let Ok(meta) = fs::metadata(&self.path) else {
+        let _io = settings_file::lock();
+        let Some(stamp) = settings_file::stamp(&self.path) else {
             return false;
         };
-        let Ok(mtime) = meta.modified() else {
+        if !force && self.stamp == Some(stamp) {
+            self.unsettled = None;
+            return false;
+        }
+        let Ok(text) = settings_file::read_part(&self.path, Part::Main) else {
             return false;
         };
-        let stamp = (mtime, meta.len());
         if !force {
-            let (written, shared_current) = {
+            let (ours, shared_current) = {
                 let g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-                (g.last_written_stamp, g.current)
+                (
+                    g.file_text
+                        .as_deref()
+                        .is_some_and(|ours| settings_file::same_text(ours, &text)),
+                    g.current,
+                )
             };
-            if self.stamp == Some(stamp) {
-                self.unsettled = None;
-                return false;
-            }
-            if written == Some(stamp) {
+            if ours {
                 self.unsettled = None;
                 // Keep watcher's baseline synced with our own overlay write so a subsequent
                 // external revert back to the pre-overlay value is detected as a change.
@@ -1383,23 +1381,21 @@ impl IniWatcher {
                 self.stamp = Some(stamp);
                 return false;
             }
-        }
-        if let Ok(text) = fs::read_to_string(&self.path) {
             // An editor may still be writing the file, so wait until two reads in a row match.
-            if !force && (text.trim().is_empty() || self.unsettled.as_ref() != Some(&text)) {
+            if text.trim().is_empty() || self.unsettled.as_ref() != Some(&text) {
                 self.unsettled = Some(text);
                 return false;
             }
-            self.unsettled = None;
-            let parsed = Config::parse(&text);
-            let changed = force || parsed != self.current;
-            self.current = parsed;
-            self.stamp = Some(stamp);
-            let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-            g.current = parsed;
-            return changed;
         }
-        false
+        self.unsettled = None;
+        let parsed = Config::parse(&text);
+        let changed = force || parsed != self.current;
+        self.current = parsed;
+        self.stamp = Some(stamp);
+        let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        g.current = parsed;
+        g.file_text = Some(text);
+        changed
     }
 }
 
@@ -1767,6 +1763,21 @@ mod tests {
         fs::write(&path, "").unwrap();
         assert!(!watcher.reload(false) && !watcher.reload(false));
         assert_eq!(watcher.current.speedometer, SpeedoUnits::Kmh);
+
+        // Another part saving to the same file keeps live edits that are not saved yet.
+        let mut live = watcher.current;
+        live.speedometer = SpeedoUnits::Off;
+        persist_to_disk(&path, &watcher.current);
+        SHARED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .current = live;
+        settings_file::update(&path, Part::Camera, |_| "enabled = false\n".into()).unwrap();
+        assert!(!watcher.reload(false) && !watcher.reload(false));
+        assert_eq!(snapshot().speedometer, SpeedoUnits::Off);
+        persist_to_disk(&path, &live);
+        let camera = settings_file::read_part(&path, Part::Camera).unwrap();
+        assert_eq!(camera, "enabled = false\n");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -296,6 +296,7 @@ mod runtime {
 
         let ini_path = mod_dir.join("villain_fpv.ini");
         let mut watcher = IniWatcher::new(ini_path.clone());
+        crate::settings_file::import_old(&ini_path);
         crate::apply_all(&watcher.current, true);
 
         // Hook XInputGetState and DXGI immediately so we catch swapchain creation.
@@ -348,8 +349,8 @@ mod runtime {
         crate::odometer::start(&mod_dir, None);
         let mg = crate::manual_gearbox::install(game_base, &mut install);
         let gi_pad = unsafe { pad::try_hook_gameinput(game_base) };
-        let dc = crate::drivecam::install(game_base, &mut install, mod_dir.clone());
-        let mir = crate::mirrors::install(game_base, &mut install, mod_dir);
+        let dc = crate::drivecam::install(game_base, &mut install, ini_path.clone());
+        let mir = crate::mirrors::install(game_base, &mut install, ini_path.clone());
         crate::shop::install(game_base, &mut install);
         let exp = crate::exposure::install(game_base, &mut install);
         let pf = crate::phone_focus::start(game_base).is_ok();

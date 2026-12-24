@@ -282,7 +282,7 @@ pub fn set_vehicle_eye_override(model_hash: u32, offset: Option<EyeOffset>) {
     pending.last_edit = Some(Instant::now());
 }
 
-/// Flushes debounced `fp-drivecam.ini` edits to disk outside `RUNTIME.lock()` so dragging seat
+/// Flushes debounced `[camera]` edits to disk outside `RUNTIME.lock()` so dragging seat
 /// sliders never blocks `after_fp_anchor_update` or flickers eye offsets.
 pub fn flush_pending_save(force: bool) {
     let batch = {
@@ -303,11 +303,11 @@ pub fn flush_pending_save(force: bool) {
         }
     };
     if let Some((path, keys, eyes)) = batch
-        && let Some(mtime) = persist_batch_to_disk(&path, &keys, &eyes)
+        && let Some(saved) = persist_batch_to_disk(&path, &keys, &eyes)
         && let Some(lock) = RUNTIME.get()
         && let Ok(mut rt) = lock.lock()
     {
-        rt.config.set_mtime(mtime);
+        rt.config.set_saved(saved);
     }
 }
 
@@ -703,8 +703,8 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
     }
 }
 
-pub fn install(base: usize, inst: &mut Install, dir: PathBuf) -> bool {
-    let ini_path = dir.join("fp-drivecam.ini");
+pub fn install(base: usize, inst: &mut Install, ini_path: PathBuf) -> bool {
+    let trace_path = ini_path.with_file_name("fp-drivecam-trace.csv");
     {
         let mut pending = PENDING_SAVE.lock().unwrap_or_else(PoisonError::into_inner);
         pending.path = Some(ini_path.clone());
@@ -721,7 +721,7 @@ pub fn install(base: usize, inst: &mut Install, dir: PathBuf) -> bool {
         last_entry_veh: 0,
         entry_recenter_until_ms: None,
         last_log: None,
-        trace_path: dir.join("fp-drivecam-trace.csv"),
+        trace_path,
         trace_out: None,
         trace_rows: 0,
     }));

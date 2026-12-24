@@ -4,16 +4,20 @@
 1. Download `Villain-FPV-v<version>-VODKA-LARP-plugin-windows-x64.zip` (or the bare `villain_fpv.dll`).
 2. Copy `villain_fpv.dll` into your launcher's `mods\` folder (beside `vodka.exe` / `larp.exe`, or **Mods -> Open folder** in the VODKA launcher). Do **not** replace your launcher `.exe`.
 3. Turn **OFF** your launcher's own First-Person setting (e.g. VODKA `Settings -> Effects & Camera -> First-person view`).
-4. Launch the game. `villain_fpv.ini`, `fp-drivecam.ini` and `villain_fpv.log` appear in `mods\`. Edits to the `.ini` files apply live.
+4. Launch the game. `villain_fpv.ini` (all your settings) and `villain_fpv.log` appear in `mods\`. Edits to the `.ini` apply live, except `[mirrors]`.
 
 **Linux (PengVIn):**
 1. Download `Villain-FPV-v<version>-PengVIn-linux-x64.tar.gz` (or the bare `villain_fpv.so`).
 2. Copy `villain_fpv.so` into your PengVIn `mods/` folder (or the path in `title.mods` in `config.toml`). Close the game first.
-3. Launch the game. `villain_fpv.ini` and `fp-drivecam.ini` appear beside the `.so`. Edits apply live.
+3. Launch the game. `villain_fpv.ini` (all your settings) appears beside the `.so`. Edits apply live, except `[mirrors]`.
 
 Running VODKA / LARP under Proton? Use the Windows `villain_fpv.dll`.
 
 **Updating:** drop the new `villain_fpv.dll` / `villain_fpv.so` into `mods/` — Villain-FPV automatically removes any old `villain_fps.dll` / `villain_fps.so` install and migrates `villain_fps.ini` (and PengVIn `state.toml`) to `villain_fpv`.
+
+**Coming from v1.4.7 or older?** On the first launch the mod moves `fp-drivecam.ini` and `mirrors.ini` into `villain_fpv.ini` and renames the old files to `.old`, so keep them in the same folder until then. To go back to an older version, remove `.old` from their names.
+
+**Moving to another PC or mod folder:** copy `villain_fpv.ini` beside the mod before the first launch there. Your mileage is in `odometer.ini`: beside the DLL on Windows, in `.pengvin/data/<mod id>/` on PengVIn.
 
 ## Controls
 

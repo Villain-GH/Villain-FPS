@@ -9,16 +9,17 @@
 //!
 //! Rotating a mirror bone in `Array 0` (local `TransformV`) and calling `UpdateBone` updates
 //! both the rendered mirror geometry and its G-buffer normal, steering the RT reflection ray
-//! directly. Per-vehicle settings persist in `mirrors.ini`.
+//! directly. Per-vehicle settings persist in the `[mirrors]` section of `villain_fpv.ini`.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use pengvin_mod::Install;
+
+use crate::settings_file::{self, Part};
 
 const RVA_GET_SKELETON: usize = 0x4e2_58a0;
 const RVA_ECS_LOOKUP: usize = 0x4e2_5990;
@@ -254,34 +255,45 @@ impl MirrorState {
         let Some(path) = self.ini_path.as_ref() else {
             return;
         };
-        let mut out = String::from(
-            "# Villain-FPV per-vehicle mirror & sunvisor settings\n\
-             # Format: 0xMODELHASH = left_yaw,left_pitch,right_yaw,right_pitch,rear_yaw,rear_pitch,visor_angle\n",
-        );
-        for (&hash, adj) in &self.saved {
-            if adj.is_default_all() {
-                continue;
-            }
-            out.push_str(&format!(
-                "0x{hash:08X} = {:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1}\n",
-                adj.left_yaw_deg,
-                adj.left_pitch_deg,
-                adj.right_yaw_deg,
-                adj.right_pitch_deg,
-                adj.rear_yaw_deg,
-                adj.rear_pitch_deg,
-                adj.visor_angle_deg,
-            ));
-        }
-        let _ = fs::write(path, out);
+        settings_file::update(path, Part::Mirrors, |old| mirrors_text(old, &self.saved));
     }
 
     fn load_ini(&mut self, path: PathBuf) {
-        if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(text) = settings_file::read_part(&path, Part::Mirrors) {
             self.saved = parse_ini(&text);
         }
         self.ini_path = Some(path);
     }
+}
+
+/// The `[mirrors]` section with every vehicle rewritten and all other lines kept.
+fn mirrors_text(old: &str, saved: &BTreeMap<u32, MirrorAdjust>) -> String {
+    let mut out = String::new();
+    for line in old.trim_end().lines().filter(|l| parse_ini(l).is_empty()) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if out.trim().is_empty() {
+        out = "# Mirrors and sunvisor of each vehicle, saved when you adjust them\n\
+               # 0xMODELHASH = left_yaw,left_pitch,right_yaw,right_pitch,rear_yaw,rear_pitch,visor_angle\n"
+            .to_owned();
+    }
+    for (&hash, adj) in saved {
+        if adj.is_default_all() {
+            continue;
+        }
+        out.push_str(&format!(
+            "0x{hash:08X} = {:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1}\n",
+            adj.left_yaw_deg,
+            adj.left_pitch_deg,
+            adj.right_yaw_deg,
+            adj.right_pitch_deg,
+            adj.rear_yaw_deg,
+            adj.rear_pitch_deg,
+            adj.visor_angle_deg,
+        ));
+    }
+    out
 }
 
 fn parse_ini(text: &str) -> BTreeMap<u32, MirrorAdjust> {
@@ -342,11 +354,11 @@ pub fn in_vehicle() -> bool {
     IN_VEHICLE.load(Ordering::Relaxed)
 }
 
-/// Validates the retail `1.0.2.1` `crSkeleton` / `SubmitBonePose` prologues and loads `mirrors.ini`.
-pub fn install(base: usize, _inst: &mut Install, mod_dir: PathBuf) -> bool {
+/// Validates the retail `1.0.2.1` `crSkeleton` / `SubmitBonePose` prologues and loads the saved mirrors.
+pub fn install(base: usize, _inst: &mut Install, ini_path: PathBuf) -> bool {
     {
         let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        st.load_ini(mod_dir.join("mirrors.ini"));
+        st.load_ini(ini_path);
     }
     if base == 0 {
         return false;
@@ -1158,6 +1170,17 @@ fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_mirrors_rewrites_vehicles_and_keeps_other_lines() {
+        let entry = "0x0000ABCD = 1.0,2.0,3.0,4.0,5.0,6.0,7.0\n";
+        let saved = parse_ini(entry);
+        let first = mirrors_text("", &saved);
+        assert!(first.starts_with("# Mirrors") && first.ends_with(entry));
+        assert_eq!(mirrors_text(&first, &saved), first);
+        let old = "menu_key = F7\n0x0000ABCD = 9,9,9,9,9,9,9\n0x00000001 = 1,1,1,1,1,1,1\n\n";
+        assert_eq!(mirrors_text(old, &saved), format!("menu_key = F7\n{entry}"));
+    }
 
     #[test]
     fn all_windows_open_first_unless_every_one_is_open() {
