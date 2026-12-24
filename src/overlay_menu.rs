@@ -4061,10 +4061,10 @@ fn draw_aim_hud(ov: &Overlay, target: AimMirror, adj: crate::mirrors::MirrorAdju
 
 fn draw_camera_hud(ov: &Overlay, eye: EyeOffset) {
     let dc = drivecam::config_snapshot();
-    let help = if dc.enabled && dc.drivecam_active {
+    let help = if dc.enabled {
         "L-Stick / WASD: Move   |   R-Stick / Mouse: Look   |   LB/RB or Q/E: Back / Forward"
     } else {
-        "DriveCam is off: turn it on in the CAM/FOV tab to see camera changes"
+        "Turn on DriveCam Enabled in the CAM/FOV tab to see camera changes"
     };
     let cm = |v: f32| v * 100.0;
     draw_adjust_pill(

@@ -5126,6 +5126,13 @@ mod tests {
 
     #[test]
     fn eye_keep_updates_on_first_frame_and_fades_on_bike_freelook_and_aiming() {
+        // Seat positions follow the same rules with DriveCam motion on or off.
+        for active in [true, false] {
+            check_eye_keep(active);
+        }
+    }
+
+    fn check_eye_keep(active: bool) {
         let cfg = DriveCamConfig::default();
         let mut st = DriveCamState::default();
         let p = identity_pose(0.0, 0.0, 0.0);
@@ -5143,7 +5150,7 @@ mod tests {
             p.fwd,
             VehicleClass::Motorbike,
             true,
-            true,
+            active,
             0.016,
             0.016,
             &cfg,
@@ -5158,7 +5165,7 @@ mod tests {
             p.fwd,
             VehicleClass::Motorbike,
             false,
-            true,
+            active,
             0.016,
             0.016,
             &cfg,
@@ -5172,7 +5179,7 @@ mod tests {
             side_45,
             VehicleClass::Motorbike,
             false,
-            true,
+            active,
             0.016,
             0.016,
             &cfg,
@@ -5186,7 +5193,7 @@ mod tests {
             p.fwd,
             VehicleClass::Motorbike,
             true,
-            true,
+            active,
             0.016,
             0.016,
             &cfg,
@@ -5200,7 +5207,7 @@ mod tests {
             side_45,
             VehicleClass::Car,
             false,
-            true,
+            active,
             0.016,
             0.016,
             &cfg,
@@ -5214,7 +5221,7 @@ mod tests {
             p.fwd,
             VehicleClass::Car,
             true,
-            true,
+            active,
             0.016,
             0.016,
             &cfg,

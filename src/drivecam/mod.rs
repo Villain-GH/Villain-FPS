@@ -410,11 +410,8 @@ unsafe extern "win64" fn after_fp_anchor_update(_regs: *mut RegsEx) {
         if rt.last_eye_frame.is_none() || dt_wall >= 0.001 {
             rt.last_eye_frame = Some(now);
         }
-        let keep = if cfg.drivecam_active {
-            rt.physics.eye_keep
-        } else {
-            0.0
-        };
+        // The seat position is the player's own setting, so it stays with DriveCam motion off.
+        let keep = rt.physics.eye_keep;
         let base_eye = rt
             .config
             .vehicle_eyes
