@@ -237,4 +237,5 @@ pub(super) fn face(
         0.50 * unit,
         SLANT,
     );
+    super::odometer(c, centre, unit, dial, 58.0);
 }

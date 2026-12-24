@@ -80,6 +80,7 @@ struct State {
     pos_x: f32,
     pos_y: f32,
     demo: bool,
+    odometer: bool,
     colors: DialColors,
     last: Option<Instant>,
     last_draw: Option<Instant>,
@@ -102,6 +103,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     pos_x: 98.0,
     pos_y: 84.0,
     demo: false,
+    odometer: true,
     colors: DialColors {
         low: None,
         mid: None,
@@ -133,6 +135,7 @@ pub fn apply_config(cfg: &Config) {
     s.pos_x = cfg.speedometer_x;
     s.pos_y = cfg.speedometer_y;
     s.demo = cfg.speedometer_demo;
+    s.odometer = cfg.speedometer_odometer;
     s.colors = cfg.dial_colors;
 }
 
@@ -253,6 +256,10 @@ fn gear_text(r: &Reading) -> String {
 }
 
 impl State {
+    fn odometer_text(&self) -> Option<String> {
+        self.odometer.then(|| crate::odometer::text(self.units))
+    }
+
     fn sample(&mut self, base: usize, menu_open: bool) -> Option<Reading> {
         let aboard = crate::read_mem::<u8>(base + ABOARD);
         let speed = if aboard == Some(1) {
@@ -383,7 +390,15 @@ pub fn draw(ov: &Overlay, base: usize) {
             draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Nfs)
         }
         SpeedoLayout::Man6 => draw_man6(
-            ov, &r, s.units, s.colors, ui_scale, s.opacity, s.pos_x, s.pos_y,
+            ov,
+            &r,
+            s.units,
+            s.odometer_text(),
+            s.colors,
+            ui_scale,
+            s.opacity,
+            s.pos_x,
+            s.pos_y,
         ),
         SpeedoLayout::Gear => {
             draw_gear_only(ov, &r, s.colors, ui_scale, s.opacity, s.pos_x, s.pos_y)
@@ -447,6 +462,7 @@ fn draw_dial_canvas(
         manual: r.gearbox.map(|g| g.manual),
         speed: (r.speed * s.units.per_mps()).round().max(0.0) as u32,
         unit: s.units.label(),
+        odometer: s.odometer_text(),
         alert: r.gearbox.is_some_and(|g| g.refused),
         gauges,
         colors: s.colors,
@@ -643,6 +659,7 @@ fn draw_man6(
     ov: &Overlay,
     r: &Reading,
     units: SpeedoUnits,
+    odometer: Option<String>,
     colors: DialColors,
     s: f32,
     opacity: f32,
@@ -651,7 +668,8 @@ fn draw_man6(
 ) {
     let w = 186.0 * s;
     let extra_rows = usize::from(r.nos.is_some()) + usize::from(r.fuel.is_some());
-    let h = (84.0 + extra_rows as f32 * 26.0) * s;
+    let odo_h = if odometer.is_some() { 22.0 } else { 0.0 };
+    let h = (84.0 + odo_h + extra_rows as f32 * 26.0) * s;
     let (x, y) = position_rect(ov.width, ov.height, w, h, s, pos_x, pos_y);
     let pad = 10.0 * s;
     let a = opacity.clamp(0.1, 1.0);
@@ -819,6 +837,14 @@ fn draw_man6(
                 2.0 * s,
             );
         }
+    }
+
+    if let Some(total) = odometer {
+        bar_y += 14.0 * s;
+        let col = fade([0.69, 0.72, 0.78, 0.95]);
+        draw_text(ov, bar_x, bar_y, "ODO", 0.72 * s, col, 0);
+        draw_text(ov, bar_x + bar_w, bar_y, &total, 0.72 * s, col, 2);
+        bar_y += 6.0 * s;
     }
 
     let mut draw_bar = |label: &str, lvl: f32, col: [f32; 4]| {

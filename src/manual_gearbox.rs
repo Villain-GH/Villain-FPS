@@ -2067,6 +2067,9 @@ pub fn main_thread_tick(base: usize) {
     let veh_opt = crate::drivecam::player_veh_info(base);
     IN_ANY_VEH.store(i8::from(veh_opt.is_some()), Relaxed);
     st.hold_detail(base, veh_opt.as_ref().map(|v| (v.ptr, v.handle)));
+    if veh_opt.is_some() {
+        crate::odometer::add(speed, dt);
+    }
     if let Some(ref any_veh) = veh_opt {
         if let Some(mh) = unsafe { crate::drivecam::vehicle_model_hash(any_veh.ptr) } {
             unsafe { crate::mirrors::tick_vehicle(base, any_veh.ptr, mh) };

@@ -293,6 +293,7 @@ pub struct Config {
     pub speedometer_x: f32,
     pub speedometer_y: f32,
     pub speedometer_demo: bool,
+    pub speedometer_odometer: bool,
     pub hdr_paper_white_nits: f32,
     pub dial_colors: DialColors,
 
@@ -356,6 +357,7 @@ impl Default for Config {
             speedometer_x: 98.0,
             speedometer_y: 84.0,
             speedometer_demo: false,
+            speedometer_odometer: true,
             hdr_paper_white_nits: 250.0,
             dial_colors: DialColors::default(),
 
@@ -432,6 +434,8 @@ impl Config {
             "speedometer_y = 84.0\n",
             "# demo: show speedometer on foot with sample values (true | false)\n",
             "speedometer_demo = false\n",
+            "# odometer: show the total distance travelled in all vehicles (true | false)\n",
+            "speedometer_odometer = true\n",
             "# hdr_paper_white_nits: Windows HDR overlay brightness in nits (80 to 1000, default 250)\n",
             "hdr_paper_white_nits = 250\n",
             "\n",
@@ -613,6 +617,11 @@ impl Config {
                 "speedometer_demo" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.speedometer_demo = b;
+                    }
+                }
+                "speedometer_odometer" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.speedometer_odometer = b;
                     }
                 }
                 "menu_key" => {
@@ -886,6 +895,7 @@ impl Config {
             ("speedometer_x", format!("{:.1}", cfg.speedometer_x)),
             ("speedometer_y", format!("{:.1}", cfg.speedometer_y)),
             ("speedometer_demo", cfg.speedometer_demo.to_string()),
+            ("speedometer_odometer", cfg.speedometer_odometer.to_string()),
             (
                 "hdr_paper_white_nits",
                 format!("{:.0}", cfg.hdr_paper_white_nits),
@@ -1108,6 +1118,7 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         speedometer_x: 98.0,
         speedometer_y: 84.0,
         speedometer_demo: false,
+        speedometer_odometer: true,
         hdr_paper_white_nits: 250.0,
         dial_colors: DialColors {
             low: None,
@@ -1198,7 +1209,7 @@ pub fn save_now() {
 
 static INI_IO_LOCK: Mutex<()> = Mutex::new(());
 
-fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())

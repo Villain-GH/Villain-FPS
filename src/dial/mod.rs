@@ -96,6 +96,8 @@ pub struct Dial {
     /// The speed, in the units `unit` names.
     pub speed: u32,
     pub unit: &'static str,
+    /// The total distance as shown, or `None` when the odometer is off.
+    pub odometer: Option<String>,
     /// A downshift was refused: the gear's ring goes red.
     pub alert: bool,
     /// The bars, the first nearest the dial.
@@ -482,6 +484,7 @@ fn fixed_parts(dial: &Dial) -> Dial {
         needle: 0,
         gear: String::new(),
         speed: 0,
+        odometer: None,
         alert: false,
         gauges: dial
             .gauges
@@ -822,6 +825,19 @@ fn bar_lit(
 }
 
 /// Original classic round dial face.
+/// The odometer line, `below` units under the dial's centre.
+pub(super) fn odometer(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, below: f32) {
+    if let Some(total) = &dial.odometer {
+        c.text(
+            &[(total, LABEL)],
+            centre.0,
+            centre.1 + below * unit,
+            0.42 * unit,
+            0.0,
+        );
+    }
+}
+
 fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
     let radius = RADIUS * unit;
     let ring = radius * 0.97;
@@ -967,6 +983,7 @@ fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, laye
         1.6 * unit,
         SLANT,
     );
+    odometer(c, centre, unit, dial, 53.0);
 }
 
 #[cfg(test)]
@@ -986,6 +1003,7 @@ mod tests {
             manual: Some(true),
             speed: 87,
             unit: "MPH",
+            odometer: Some("001234.5 MI".to_owned()),
             alert: false,
             gauges: vec![
                 Level {
@@ -1043,6 +1061,7 @@ mod tests {
                     manual: Some(true),
                     speed: 68,
                     unit: "MPH",
+                    odometer: Some("001234.5 MI".to_owned()),
                     alert: false,
                     gauges: vec![
                         Level {
@@ -1072,6 +1091,7 @@ mod tests {
                     manual: Some(true),
                     speed: 124,
                     unit: "MPH",
+                    odometer: Some("001234.5 MI".to_owned()),
                     alert: false,
                     gauges: vec![
                         Level {
@@ -1101,6 +1121,7 @@ mod tests {
                     manual: Some(true),
                     speed: 158,
                     unit: "MPH",
+                    odometer: Some("001234.5 MI".to_owned()),
                     alert: false,
                     gauges: vec![
                         Level {
@@ -1130,6 +1151,7 @@ mod tests {
                     manual: Some(true),
                     speed: 112,
                     unit: "MPH",
+                    odometer: Some("001234.5 MI".to_owned()),
                     alert: false,
                     gauges: vec![
                         Level {

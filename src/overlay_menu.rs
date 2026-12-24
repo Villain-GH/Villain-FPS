@@ -1,4 +1,4 @@
-//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.4-beta.3.
+//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.4.
 //!
 //! Draws through `pengvin_mod::hud::Overlay`, so it renders identically on Linux (PengVIn)
 //! and Windows (DX12 `d3d12_overlay` HDR-aware compositor) with zero extra swapchains,
@@ -615,7 +615,7 @@ impl MenuState {
 
     fn row_count(&self) -> usize {
         match self.tab {
-            Tab::Hud => 11,
+            Tab::Hud => 12,
             Tab::Colors => {
                 if self.rgb_open.is_some() {
                     8 + 3
@@ -1404,7 +1404,7 @@ fn camera_row_value(eye: &mut EyeOffset, row: usize) -> &mut f32 {
 /// True when `(st.tab, row)` is a draggable slider row.
 fn is_slider_row(st: &MenuState, row: usize) -> bool {
     match st.tab {
-        Tab::Hud => matches!(row, 2 | 3 | 4 | 5 | 7),
+        Tab::Hud => matches!(row, 2 | 3 | 4 | 5 | 8),
         Tab::Colors => matches!(color_row_kind(st, row), ColorRow::Rgb(_, _)),
         Tab::Shifting => matches!(row, 5 | 7 | 9 | 11),
         Tab::CamFov => matches!(row, 4 | 5 | 9 | 11 | 12 | 14..=17),
@@ -1446,7 +1446,7 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
                 config::update_live(|c| c.speedometer_y = v, false);
                 cfg_dirty = true;
             }
-            7 => {
+            8 => {
                 let v = ((80.0 + f * 920.0) / 10.0).round() * 10.0;
                 config::update_live(|c| c.hdr_paper_white_nits = v.clamp(80.0, 1000.0), false);
                 cfg_dirty = true;
@@ -1701,7 +1701,11 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 config::update_live(|c| c.speedometer_demo = !c.speedometer_demo, false);
                 cfg_dirty = true;
             }
-            7 if dir != 0 => {
+            7 => {
+                config::update_live(|c| c.speedometer_odometer = !c.speedometer_odometer, false);
+                cfg_dirty = true;
+            }
+            8 if dir != 0 => {
                 config::update_live(
                     |c| {
                         c.hdr_paper_white_nits =
@@ -1711,12 +1715,12 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 );
                 cfg_dirty = true;
             }
-            8 if confirm => {
+            9 if confirm => {
                 st.binding = Some(BindTarget::MenuKey);
                 st.bind_wait_kb_release = true;
                 st.bind_wait_pad_release = false;
             }
-            9 => {
+            10 => {
                 if confirm && dir == 0 {
                     st.binding = Some(BindTarget::MenuPad);
                     st.bind_wait_pad_release = true;
@@ -1729,7 +1733,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     cfg_dirty = true;
                 }
             }
-            10 if confirm => {
+            11 if confirm => {
                 let def = Config::default();
                 config::update_live(
                     |c| {
@@ -1740,6 +1744,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                         c.speedometer_x = def.speedometer_x;
                         c.speedometer_y = def.speedometer_y;
                         c.speedometer_demo = def.speedometer_demo;
+                        c.speedometer_odometer = def.speedometer_odometer;
                         c.hdr_paper_white_nits = def.hdr_paper_white_nits;
                     },
                     true,
@@ -2347,6 +2352,13 @@ fn build_rows(
             rows.push(RowRender {
                 label: "Demo Preview on Foot".into(),
                 value: fmt_on_off(cfg.speedometer_demo),
+                swatch: None,
+                bar: None,
+                highlight: false,
+            });
+            rows.push(RowRender {
+                label: "Odometer".into(),
+                value: fmt_on_off(cfg.speedometer_odometer),
                 swatch: None,
                 bar: None,
                 highlight: false,

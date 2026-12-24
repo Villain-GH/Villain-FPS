@@ -17,6 +17,7 @@ mod exposure;
 mod fov;
 mod manual_gearbox;
 mod mirrors;
+mod odometer;
 mod overlay_menu;
 mod phone_focus;
 mod shop;
@@ -487,6 +488,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
 
     let base = session.host.base;
     TITLE_BASE.store(base, std::sync::atomic::Ordering::Relaxed);
+    odometer::start(&mod_dir);
     let mg = manual_gearbox::install(base, install);
     let dc = drivecam::install(base, install, mod_dir.clone());
     let mir = mirrors::install(base, install, mod_dir);
