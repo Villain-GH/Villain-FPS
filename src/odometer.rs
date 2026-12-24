@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -229,9 +229,36 @@ fn at(metres: f64, units: SpeedoUnits) -> Odometer {
     }
 }
 
+/// Picks where `odometer.ini` lives. `data_dir` survives updates that replace the mod folder, so a
+/// file still in `mod_dir` moves there once. If that fails, the old file stays in use.
+fn file_path(mod_dir: &Path, data_dir: Option<&Path>) -> PathBuf {
+    let old = mod_dir.join("odometer.ini");
+    let Some(new) = data_dir.map(|dir| dir.join("odometer.ini")) else {
+        return old;
+    };
+    if new.exists() || !old.exists() {
+        return new;
+    }
+    match std::fs::rename(&old, &new) {
+        Ok(()) => {
+            crate::log(&format!(
+                "odometer: moved odometer.ini to {}",
+                new.display()
+            ));
+            new
+        }
+        Err(e) => {
+            crate::log(&format!(
+                "odometer: cannot move odometer.ini ({e}), using the old one"
+            ));
+            old
+        }
+    }
+}
+
 /// Loads the saved distances and starts the thread that keeps `odometer.ini` up to date.
-pub fn start(mod_dir: &std::path::Path) {
-    let path = mod_dir.join("odometer.ini");
+pub fn start(mod_dir: &Path, data_dir: Option<&Path>) {
+    let path = file_path(mod_dir, data_dir);
     match std::fs::read_to_string(&path) {
         Ok(saved) => match Book::parse(&saved) {
             Some((loaded, bad)) => {
@@ -321,6 +348,34 @@ mod tests {
             (10_000_001, "KM")
         );
         assert_eq!(tenths(10_000_000_150.0, SpeedoUnits::Kmh), (1, "KM"));
+    }
+
+    #[test]
+    fn mileage_moves_to_the_data_folder_once() {
+        let root = std::env::temp_dir().join(format!("villain_fpv_odo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (mods, data) = (root.join("mod"), root.join("data"));
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let (old, new) = (mods.join("odometer.ini"), data.join("odometer.ini"));
+
+        assert_eq!(file_path(&mods, None), old);
+        assert_eq!(file_path(&mods, Some(&data)), new);
+
+        std::fs::write(&old, "driven").unwrap();
+        assert_eq!(file_path(&mods, Some(&root.join("missing"))), old);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "driven");
+
+        assert_eq!(file_path(&mods, Some(&data)), new);
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "driven");
+
+        // A file that shows up in the mod folder later never replaces the saved mileage.
+        std::fs::write(&old, "stale").unwrap();
+        assert_eq!(file_path(&mods, Some(&data)), new);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "driven");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

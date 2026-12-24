@@ -345,7 +345,7 @@ mod runtime {
 
         let mut install = unsafe { Install::with_ex(null_mut(), stage_noop, hook::stage_ex) };
         let fp = first_person::install(game_base);
-        crate::odometer::start(&mod_dir);
+        crate::odometer::start(&mod_dir, None);
         let mg = crate::manual_gearbox::install(game_base, &mut install);
         let gi_pad = unsafe { pad::try_hook_gameinput(game_base) };
         let dc = crate::drivecam::install(game_base, &mut install, mod_dir.clone());

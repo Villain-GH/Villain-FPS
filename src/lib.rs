@@ -489,7 +489,13 @@ pub unsafe extern "C" fn pengvin_mod_v2(
 
     let base = session.host.base;
     TITLE_BASE.store(base, std::sync::atomic::Ordering::Relaxed);
-    odometer::start(&mod_dir);
+    // ABI 2.3 added `data_dir`.
+    let has_data_dir = session.major > 2 || (session.major == 2 && session.minor >= 3);
+    let data_dir = (has_data_dir && !session.data_dir.is_null())
+        .then(|| unsafe { CStr::from_ptr(session.data_dir) }.to_string_lossy())
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| PathBuf::from(dir.into_owned()));
+    odometer::start(&mod_dir, data_dir.as_deref());
     let mg = manual_gearbox::install(base, install);
     let dc = drivecam::install(base, install, mod_dir.clone());
     let mir = mirrors::install(base, install, mod_dir);
