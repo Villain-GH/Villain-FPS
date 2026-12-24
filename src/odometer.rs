@@ -316,7 +316,11 @@ mod tests {
         assert_eq!(tenths(0.0, SpeedoUnits::Mph), (0, "MI"));
         assert_eq!(tenths(1_609.4, SpeedoUnits::Mph), (10, "MI"));
         assert_eq!(tenths(12_345_678.0, SpeedoUnits::Kmh), (123_456, "KM"));
-        assert_eq!(tenths(1_000_000_150.0, SpeedoUnits::Kmh), (1, "KM"));
+        assert_eq!(
+            tenths(1_000_000_150.0, SpeedoUnits::Kmh),
+            (10_000_001, "KM")
+        );
+        assert_eq!(tenths(10_000_000_150.0, SpeedoUnits::Kmh), (1, "KM"));
     }
 
     #[test]

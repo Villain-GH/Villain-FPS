@@ -1,5 +1,7 @@
 //! How far a vehicle is likely to have been driven before the player gets in.
 
+const METRES_PER_MILE: f64 = 1609.344;
+
 /// Broad age and condition of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wear {
@@ -7,6 +9,7 @@ enum Wear {
     Premium,
     Modern,
     Used,
+    /// Also the models that serve as taxis, which look the same to the mod as private ones.
     Old,
     Classic,
     Work,
@@ -17,19 +20,20 @@ enum Wear {
 }
 
 impl Wear {
-    /// The typical distance in km, and how widely vehicles spread around it.
+    /// The typical distance in miles, and how widely vehicles spread around it. About two in
+    /// three vehicles fall between `typical / e^spread` and `typical * e^spread`.
     fn spread(self) -> (f64, f64) {
         match self {
-            Self::Exotic => (4_000.0, 1.0),
-            Self::Premium => (15_000.0, 0.9),
-            Self::Modern => (40_000.0, 0.9),
-            Self::Used => (150_000.0, 0.5),
-            Self::Old => (240_000.0, 0.45),
-            Self::Classic => (110_000.0, 0.7),
-            Self::Work => (350_000.0, 0.5),
-            Self::Bike => (14_000.0, 0.9),
-            Self::OldBike => (60_000.0, 0.6),
-            Self::Light => (900.0, 1.0),
+            Self::Exotic => (800.0, 1.0),
+            Self::Premium => (9_000.0, 0.9),
+            Self::Modern => (25_000.0, 0.9),
+            Self::Used => (200_000.0, 0.25),
+            Self::Old => (225_000.0, 0.5),
+            Self::Classic => (150_000.0, 0.4),
+            Self::Work => (400_000.0, 0.42),
+            Self::Bike => (9_000.0, 0.9),
+            Self::OldBike => (37_000.0, 0.6),
+            Self::Light => (550.0, 1.0),
         }
     }
 }
@@ -61,7 +65,7 @@ pub fn starting_metres(model: u32, plate: &str) -> f64 {
     };
     // Four draws summed are close enough to a bell curve, scaled to a deviation of 1.
     let bell = (draw() + draw() + draw() + draw() - 2.0) * 3.0_f64.sqrt();
-    (typical * (spread * bell).exp()).clamp(8.0, 800_000.0) * 1000.0
+    (typical * (spread * bell).exp()).clamp(5.0, 1_500_000.0) * METRES_PER_MILE
 }
 
 /// Build 1.0.2.1 model hashes, as `drivecam::vehicle_model_hash` reads them.
@@ -138,7 +142,6 @@ const MODELS: &[(Wear, &[u32])] = &[
             0xBA96_80C7, // intruder
             0x2D34_D472, // meritlx
             0xC0F2_E29E, // primo
-            0x2349_C98F, // stanierg2
             0x30CA_5AC0, // willard
             0xDCD6_5192, // aphid
             0x7E9F_7092, // greta
@@ -188,7 +191,6 @@ const MODELS: &[(Wear, &[u32])] = &[
             0xD9E0_599E, // stanier
             0x13A6_E565, // boxville
             0xC086_7BE1, // burrito
-            0x03F7_6A66, // minivan
             0xF23F_E089, // rumpo
             0xFD71_2CE6, // speedo
             0x6317_A450, // taco
@@ -209,6 +211,7 @@ const MODELS: &[(Wear, &[u32])] = &[
             0x21CE_01E2, // lasso
             0x26C0_24CC, // moocher
             0xD970_FC62, // parkland
+            0x2349_C98F, // stanierg2
             0x0E35_B891, // trotter
             0x5076_A5DE, // woodland
             0x2320_1EB3, // patriot3
@@ -225,6 +228,7 @@ const MODELS: &[(Wear, &[u32])] = &[
             0xEF39_491E, // walton
             0x9FAE_DEE9, // yosemite
             0x07A2_8EDC, // journey
+            0x03F7_6A66, // minivan
             0x7633_9500, // youga2
             0xD726_5F71, // yougaxl
         ],
@@ -418,13 +422,14 @@ mod tests {
 
     const VITELLO: u32 = 0xE5AC_CBE0;
     const EMPEROR: u32 = 0x06EA_CA67;
+    const HAULER: u32 = 0xFF75_BABB;
 
-    fn sorted_km(model: u32) -> Vec<f64> {
-        let mut km: Vec<f64> = (0..2000)
-            .map(|n| starting_metres(model, &format!("{n:08}")) / 1000.0)
+    fn sorted_miles(model: u32) -> Vec<f64> {
+        let mut miles: Vec<f64> = (0..2000)
+            .map(|n| starting_metres(model, &format!("{n:08}")) / METRES_PER_MILE)
             .collect();
-        km.sort_by(f64::total_cmp);
-        km
+        miles.sort_by(f64::total_cmp);
+        miles
     }
 
     #[test]
@@ -437,12 +442,28 @@ mod tests {
     }
 
     #[test]
-    fn supercars_start_low_and_old_sedans_start_high() {
-        let (new, old) = (sorted_km(VITELLO), sorted_km(EMPEROR));
-        assert!((3_000.0..5_000.0).contains(&new[1000]), "{}", new[1000]);
-        assert!((210_000.0..270_000.0).contains(&old[1000]), "{}", old[1000]);
-        assert!(new[1900] < old[100]);
-        assert!(new[0] >= 8.0 && old[1999] <= 800_000.0);
+    fn mileage_fits_the_kind_of_vehicle() {
+        let (new, old) = (sorted_miles(VITELLO), sorted_miles(EMPEROR));
+        assert!((700.0..900.0).contains(&new[1000]), "{}", new[1000]);
+        assert!((80_000.0..120_000.0).contains(&old[100]), "{}", old[100]);
+        assert!((450_000.0..600_000.0).contains(&old[1900]), "{}", old[1900]);
+    }
+
+    #[test]
+    fn only_a_few_trucks_pass_a_million_miles() {
+        let truck = sorted_miles(HAULER);
+        assert!(
+            (170_000.0..230_000.0).contains(&truck[100]),
+            "{}",
+            truck[100]
+        );
+        assert!(
+            (720_000.0..880_000.0).contains(&truck[1900]),
+            "{}",
+            truck[1900]
+        );
+        let over = truck.iter().filter(|m| **m >= 1_000_000.0).count();
+        assert!((5..60).contains(&over), "{over}");
     }
 
     #[test]

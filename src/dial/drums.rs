@@ -2,7 +2,8 @@
 
 use super::{CELL_W, Canvas, LABEL, Rgb, font};
 
-const WHEELS: usize = 7;
+/// The first wheel shows only once the total needs it.
+const WHEELS: usize = 8;
 /// Steps between two digits of a wheel.
 pub(crate) const STEPS: u32 = 64;
 /// Total at which every wheel is back at 0.
@@ -42,9 +43,15 @@ fn wheels(steps: u64) -> [u32; WHEELS] {
     out
 }
 
+/// Where the wheels that show stand: seven, or all eight from a million up.
+fn shown_wheels(steps: u64) -> Vec<u32> {
+    let all = wheels(steps);
+    all[usize::from(all[0] == 0)..].to_vec()
+}
+
 fn width(odo: &Odometer, size: f32) -> f32 {
     let cell = CELL_W as f32 * size;
-    cell * (WHEELS as f32 + 0.5 + odo.unit.len() as f32)
+    cell * (shown_wheels(odo.steps).len() as f32 + 0.5 + odo.unit.len() as f32)
 }
 
 impl Canvas<'_> {
@@ -53,8 +60,10 @@ impl Canvas<'_> {
         let cell = CELL_W as f32 * size;
         let (y0, y1) = (top - MARGIN * size, top + (WINDOW - MARGIN) * size);
         let rows = (y0.round() as i32, y1.round() as i32);
-        for (n, stand) in wheels(odo.steps).into_iter().enumerate() {
-            let (drum, digit) = if n == WHEELS - 1 {
+        let stands = shown_wheels(odo.steps);
+        let count = stands.len();
+        for (n, stand) in stands.into_iter().enumerate() {
+            let (drum, digit) = if n == count - 1 {
                 (TENTHS_DRUM, TENTHS_DIGIT)
             } else {
                 (DRUM, DIGIT)
@@ -86,7 +95,7 @@ impl Canvas<'_> {
             }
             self.rows = (0, self.height);
         }
-        let label = left + cell * (WHEELS as f32 + 0.5);
+        let label = left + cell * (count as f32 + 0.5);
         let centre = label + cell * odo.unit.len() as f32 / 2.0;
         self.text(&[(odo.unit, LABEL)], centre, top, size, 0.0);
     }
@@ -128,16 +137,19 @@ mod tests {
 
     #[test]
     fn a_wheel_turns_only_while_the_one_beside_it_goes_from_9_to_0() {
-        assert_eq!(at(12_345, 0), [0, 0, S, 2 * S, 3 * S, 4 * S, 5 * S]);
-        assert_eq!(at(12_345, 32), [0, 0, S, 2 * S, 3 * S, 4 * S, 5 * S + 32]);
+        assert_eq!(at(12_345, 0), [0, 0, 0, S, 2 * S, 3 * S, 4 * S, 5 * S]);
+        assert_eq!(
+            at(12_345, 32),
+            [0, 0, 0, S, 2 * S, 3 * S, 4 * S, 5 * S + 32]
+        );
         assert_eq!(
             at(12_349, 16),
-            [0, 0, S, 2 * S, 3 * S, 4 * S + 16, 9 * S + 16]
+            [0, 0, 0, S, 2 * S, 3 * S, 4 * S + 16, 9 * S + 16]
         );
         let n = 9 * S + 48;
-        assert_eq!(at(12_999, 48), [0, 0, S, 2 * S + 48, n, n, n]);
-        assert_eq!(at(13_000, 0), [0, 0, S, 3 * S, 0, 0, 0]);
-        assert_eq!(at(9_999_999, 48), [n; WHEELS]);
+        assert_eq!(at(12_999, 48), [0, 0, 0, S, 2 * S + 48, n, n, n]);
+        assert_eq!(at(13_000, 0), [0, 0, 0, S, 3 * S, 0, 0, 0]);
+        assert_eq!(at(99_999_999, 48), [n; WHEELS]);
     }
 
     #[test]
@@ -147,5 +159,11 @@ mod tests {
         assert_eq!(still.len(), (w * 20 * 4) as usize);
         assert!(still.iter().any(|&b| b != 0));
         assert_ne!(still, strip(&odo(64 * 5 + 8), 20).0);
+    }
+
+    #[test]
+    fn the_eighth_wheel_shows_from_a_million_up() {
+        let count = |tenths: u64| shown_wheels(tenths * u64::from(STEPS)).len();
+        assert_eq!((count(0), count(9_999_999), count(10_000_000)), (7, 7, 8));
     }
 }
