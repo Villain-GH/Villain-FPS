@@ -13,7 +13,6 @@
   <br>
   <img src="https://img.shields.io/badge/game-1.0.2.1-1f1f2e?style=for-the-badge" alt="Game version 1.0.2.1">
   <img src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux-1f1f2e?style=for-the-badge" alt="Runs on Windows and Linux">
-  <img src="https://img.shields.io/badge/exe%20replacement-not%20needed-1f1f2e?style=for-the-badge" alt="No exe replacement needed">
 </p>
 
 <p align="center"><b>
