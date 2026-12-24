@@ -30,7 +30,7 @@ impl Wear {
             Self::Used => (200_000.0, 0.25),
             Self::Old => (225_000.0, 0.5),
             Self::Classic => (150_000.0, 0.4),
-            Self::Work => (400_000.0, 0.42),
+            Self::Work => (400_000.0, 0.36),
             Self::Bike => (9_000.0, 0.9),
             Self::OldBike => (37_000.0, 0.6),
             Self::Light => (550.0, 1.0),
@@ -450,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_few_trucks_pass_a_million_miles() {
+    fn at_most_one_truck_in_200_passes_a_million_miles() {
         let truck = sorted_miles(HAULER);
         assert!(
             (170_000.0..230_000.0).contains(&truck[100]),
@@ -458,12 +458,14 @@ mod tests {
             truck[100]
         );
         assert!(
-            (720_000.0..880_000.0).contains(&truck[1900]),
+            (680_000.0..780_000.0).contains(&truck[1900]),
             "{}",
             truck[1900]
         );
-        let over = truck.iter().filter(|m| **m >= 1_000_000.0).count();
-        assert!((5..60).contains(&over), "{over}");
+        let over = (0..40_000)
+            .filter(|n| starting_metres(HAULER, &format!("{n:08}")) >= 1e6 * METRES_PER_MILE)
+            .count();
+        assert!((40..=200).contains(&over), "{over} of 40000");
     }
 
     #[test]
