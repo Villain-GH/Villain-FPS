@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use crate::config::{SpeedoUnits, write_file_atomic};
+use crate::dial::Odometer;
+use crate::dial::drums::{ROLLOVER, STEPS};
 
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 /// Below this a parked vehicle's jitter would count (m/s).
 const MOVING: f32 = 0.1;
-/// The dial has six digits and a tenth, and rolls over like a real one.
-const ROLLOVER_TENTHS: u64 = 10_000_000;
 
 /// Metres travelled, as `f64` bits. Only the main game thread adds to it.
 static TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -28,18 +28,21 @@ pub fn add(speed_mps: f32, dt_secs: f32) {
     }
 }
 
-/// The total as shown on the speedometer, such as `001234.5 MI`.
-pub fn text(units: SpeedoUnits) -> String {
-    format(metres(), units)
+/// The total for the speedometer's odometer.
+pub fn reading(units: SpeedoUnits) -> Odometer {
+    at(metres(), units)
 }
 
-fn format(metres: f64, units: SpeedoUnits) -> String {
-    let (per_metre, label) = match units {
+fn at(metres: f64, units: SpeedoUnits) -> Odometer {
+    let (per_metre, unit) = match units {
         SpeedoUnits::Kmh => (0.001, "KM"),
         SpeedoUnits::Mph | SpeedoUnits::Off => (1.0 / 1609.344, "MI"),
     };
-    let tenths = (metres * per_metre * 10.0) as u64 % ROLLOVER_TENTHS;
-    format!("{:06}.{} {label}", tenths / 10, tenths % 10)
+    let steps = metres * per_metre * 10.0 * f64::from(STEPS);
+    Odometer {
+        steps: steps as u64 % ROLLOVER,
+        unit,
+    }
 }
 
 fn parse(text: &str) -> Option<f64> {
@@ -83,10 +86,7 @@ pub fn start(mod_dir: &std::path::Path) {
             return;
         }
     }
-    crate::log(&format!(
-        "odometer: total {}",
-        format(metres(), SpeedoUnits::Kmh)
-    ));
+    crate::log(&format!("odometer: total {:.1} km", metres() / 1000.0));
     let spawned = std::thread::Builder::new()
         .name("villain-fpv-odometer".into())
         .spawn(move || save_loop(path));
@@ -120,11 +120,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shows_tenths_in_the_chosen_units_and_rolls_over() {
-        assert_eq!(format(0.0, SpeedoUnits::Mph), "000000.0 MI");
-        assert_eq!(format(1_609.4, SpeedoUnits::Mph), "000001.0 MI");
-        assert_eq!(format(12_345_678.0, SpeedoUnits::Kmh), "012345.6 KM");
-        assert_eq!(format(1_000_000_150.0, SpeedoUnits::Kmh), "000000.1 KM");
+    fn reads_tenths_in_the_chosen_units_and_rolls_over() {
+        let tenths = |metres, units| {
+            let odo = at(metres, units);
+            (odo.steps / u64::from(STEPS), odo.unit)
+        };
+        assert_eq!(tenths(0.0, SpeedoUnits::Mph), (0, "MI"));
+        assert_eq!(tenths(1_609.4, SpeedoUnits::Mph), (10, "MI"));
+        assert_eq!(tenths(12_345_678.0, SpeedoUnits::Kmh), (123_456, "KM"));
+        assert_eq!(tenths(1_000_000_150.0, SpeedoUnits::Kmh), (1, "KM"));
     }
 
     #[test]

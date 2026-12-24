@@ -63,6 +63,15 @@ const DEMO: Reading = Reading {
     fuel: Some((0.38, false)),
 };
 
+/// The odometer as the Manual 6 layout draws it.
+#[derive(Clone, Copy)]
+struct OdoStrip {
+    id: u32,
+    w: u32,
+    h: u32,
+    shown: dial::Odometer,
+}
+
 struct CanvasCache {
     id: u32,
     w: u32,
@@ -92,6 +101,7 @@ struct State {
     fuel_start: Option<f32>,
     fuel_seen: bool,
     canvas: Option<CanvasCache>,
+    odo_strip: Option<OdoStrip>,
     painter: dial::Painter,
 }
 
@@ -123,6 +133,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     fuel_start: None,
     fuel_seen: false,
     canvas: None,
+    odo_strip: None,
     painter: dial::Painter::new(),
 });
 
@@ -256,8 +267,38 @@ fn gear_text(r: &Reading) -> String {
 }
 
 impl State {
-    fn odometer_text(&self) -> Option<String> {
-        self.odometer.then(|| crate::odometer::text(self.units))
+    fn odometer(&self) -> Option<dial::Odometer> {
+        self.odometer.then(|| crate::odometer::reading(self.units))
+    }
+
+    /// Brings the odometer's canvas up to date, or returns `None` when it is off.
+    fn odometer_strip(&mut self, ov: &Overlay, ui_scale: f32) -> Option<OdoStrip> {
+        let shown = self.odometer()?;
+        let h = (15.0 * ui_scale).round().max(8.0) as u32;
+        let old = self.odo_strip.take();
+        if let Some(strip) = old.filter(|o| o.shown == shown && o.h == h) {
+            self.odo_strip = Some(strip);
+            return self.odo_strip;
+        }
+        let (rgba, w) = dial::drums::strip(&shown, h);
+        let id = match old {
+            Some(o) if (o.w, o.h) == (w, h) => o.id,
+            _ => {
+                if let Some(o) = old {
+                    unsafe { (ov.canvas_destroy)(ov.ctx, o.id) };
+                }
+                unsafe { (ov.canvas_create)(ov.ctx, w, h) }
+            }
+        };
+        if id == 0 {
+            return None;
+        }
+        if unsafe { (ov.canvas_update)(ov.ctx, id, rgba.as_ptr(), rgba.len(), w * 4) } == 0 {
+            unsafe { (ov.canvas_destroy)(ov.ctx, id) };
+            return None;
+        }
+        self.odo_strip = Some(OdoStrip { id, w, h, shown });
+        self.odo_strip
     }
 
     fn sample(&mut self, base: usize, menu_open: bool) -> Option<Reading> {
@@ -393,7 +434,7 @@ pub fn draw(ov: &Overlay, base: usize) {
             ov,
             &r,
             s.units,
-            s.odometer_text(),
+            s.odometer_strip(ov, ui_scale),
             s.colors,
             ui_scale,
             s.opacity,
@@ -462,7 +503,7 @@ fn draw_dial_canvas(
         manual: r.gearbox.map(|g| g.manual),
         speed: (r.speed * s.units.per_mps()).round().max(0.0) as u32,
         unit: s.units.label(),
-        odometer: s.odometer_text(),
+        odometer: s.odometer(),
         alert: r.gearbox.is_some_and(|g| g.refused),
         gauges,
         colors: s.colors,
@@ -659,7 +700,7 @@ fn draw_man6(
     ov: &Overlay,
     r: &Reading,
     units: SpeedoUnits,
-    odometer: Option<String>,
+    odometer: Option<OdoStrip>,
     colors: DialColors,
     s: f32,
     opacity: f32,
@@ -839,11 +880,13 @@ fn draw_man6(
         }
     }
 
-    if let Some(total) = odometer {
+    if let Some(strip) = odometer {
         bar_y += 14.0 * s;
         let col = fade([0.69, 0.72, 0.78, 0.95]);
         draw_text(ov, bar_x, bar_y, "ODO", 0.72 * s, col, 0);
-        draw_text(ov, bar_x + bar_w, bar_y, &total, 0.72 * s, col, 2);
+        let (sw, sh) = (strip.w as f32, strip.h as f32);
+        let (sx, sy) = ((bar_x + bar_w - sw).round(), (bar_y - 1.5 * s).round());
+        unsafe { (ov.canvas_draw)(ov.ctx, strip.id, sx, sy, sw, sh, 1.0, 1.0, 1.0, a) };
         bar_y += 6.0 * s;
     }
 

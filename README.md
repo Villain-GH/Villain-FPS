@@ -27,7 +27,7 @@
 </b></p>
 
 <p align="center">
-  <img src="docs/speedometers.gif" alt="Villain-FPV speedometer layouts: Classic (dial), Forza (forza), Need for Speed (nfs), Manual 6 (man6), Gear Badge (gear), and Custom Colors" width="440">
+  <img src="docs/speedometers.gif" alt="Villain-FPV speedometer layouts: Classic (dial), Forza (forza), Need for Speed (nfs), Manual 6 (man6), Gear Badge (gear), and Custom Colors, with the rolling odometer" width="440">
 </p>
 
 ---
@@ -82,7 +82,10 @@
 
 ### Speedometer & Cycle HUD
 - **Five looks + Off:** `dial` (classic round dial with eased needle, gear ring, `MAN`/`AUTO`, NOS and fuel/charge bars), `forza` (sweeping tach arc and gear badge), `nfs` (segmented neon RPM blocks with a shift light), `man6` (compact digital box), `gear` (minimal gear-only badge with RPM strip) and `off`.
-- **Odometer:** one running total across every vehicle, in miles or km to match your speed units. It shows on the `dial`, `forza`, `nfs` and `man6` layouts and keeps counting while hidden. Turn it off in the **HUD** tab or with `speedometer_odometer = false`.
+- **Rolling odometer:** one running total across every vehicle, in miles or km to match your speed units. The number wheels roll like a real one as you drive. It shows on the `dial`, `forza`, `nfs` and `man6` layouts and keeps counting while hidden. Turn it off in the **HUD** tab or with `speedometer_odometer = false`.
+
+  <img src="docs/odometer.gif" alt="Close-up of the odometer wheels rolling from 9999.9 to 10000.0 miles" width="420">
+
 - **Cycle HUD anytime:** hold `D-Pad Down` + press `B` (or press `0` on keyboard) in a vehicle to cycle `dial -> forza -> nfs -> man6 -> gear -> off`.
 - **Out of the way.** Hidden on foot (unless Demo or Overlay is open), in the pause menu and map, in mod shops / Pay 'n' Spray, during cutscenes and in Photo Studio.
 

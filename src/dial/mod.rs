@@ -6,9 +6,12 @@
 //! - `Nfs` (`speedometer_layout = nfs`): Need for Speed-inspired segmented neon cyan/magenta/red
 //!   RPM blocks, glowing NOS bar, angled gear badge, and shift-light flash at redline.
 
+pub(crate) mod drums;
 pub(crate) mod font;
 mod forza;
 mod nfs;
+
+pub use drums::Odometer;
 
 pub(crate) const CELL_W: u32 = 12;
 
@@ -96,8 +99,8 @@ pub struct Dial {
     /// The speed, in the units `unit` names.
     pub speed: u32,
     pub unit: &'static str,
-    /// The total distance as shown, or `None` when the odometer is off.
-    pub odometer: Option<String>,
+    /// The total distance, or `None` when the odometer is off.
+    pub odometer: Option<Odometer>,
     /// A downshift was refused: the gear's ring goes red.
     pub alert: bool,
     /// The bars, the first nearest the dial.
@@ -184,12 +187,28 @@ pub(super) struct Canvas<'a> {
     rgba: &'a mut [u8],
     pub(super) width: i32,
     pub(super) height: i32,
+    /// Rows that may be painted, the first and one past the last.
+    rows: (i32, i32),
+}
+
+impl<'a> Canvas<'a> {
+    fn new(rgba: &'a mut [u8], width: i32, height: i32) -> Self {
+        Self {
+            rgba,
+            width,
+            height,
+            rows: (0, height),
+        }
+    }
 }
 
 impl Canvas<'_> {
     /// `colour` at coverage `alpha` over the pixel at `(x, y)` (straight alpha).
     pub(super) fn over(&mut self, x: i32, y: i32, colour: Rgb, alpha: f32) {
-        if alpha <= 0.0 || x < 0 || y < 0 || x >= self.width || y >= self.height {
+        let shown = (0..self.width).contains(&x)
+            && (0..self.height).contains(&y)
+            && (self.rows.0..self.rows.1).contains(&y);
+        if alpha <= 0.0 || !shown {
             return;
         }
         let at = (y * self.width + x) as usize * 4;
@@ -573,11 +592,7 @@ impl Painter {
         let origin = (pad * k + dial_x * unit, pad * k);
         let centre = (origin.0 + SIZE * unit / 2.0, origin.1 + SIZE * unit / 2.0);
         let paint = |rgba: &mut [u8], marks: &mut Marks, layer: Layer| {
-            let mut c = Canvas {
-                rgba,
-                width: w as i32,
-                height: h as i32,
-            };
+            let mut c = Canvas::new(rgba, w as i32, h as i32);
             draw_side_bars(
                 &mut c,
                 origin,
@@ -825,19 +840,6 @@ fn bar_lit(
 }
 
 /// Original classic round dial face.
-/// The odometer line, `below` units under the dial's centre.
-pub(super) fn odometer(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, below: f32) {
-    if let Some(total) = &dial.odometer {
-        c.text(
-            &[(total, LABEL)],
-            centre.0,
-            centre.1 + below * unit,
-            0.42 * unit,
-            0.0,
-        );
-    }
-}
-
 fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
     let radius = RADIUS * unit;
     let ring = radius * 0.97;
@@ -983,7 +985,7 @@ fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, laye
         1.6 * unit,
         SLANT,
     );
-    odometer(c, centre, unit, dial, 53.0);
+    drums::on_dial(c, centre, unit, dial.odometer.as_ref(), 53.0);
 }
 
 #[cfg(test)]
@@ -1003,7 +1005,10 @@ mod tests {
             manual: Some(true),
             speed: 87,
             unit: "MPH",
-            odometer: Some("001234.5 MI".to_owned()),
+            odometer: Some(Odometer {
+                steps: 12_345 * 64,
+                unit: "MI",
+            }),
             alert: false,
             gauges: vec![
                 Level {
@@ -1061,7 +1066,10 @@ mod tests {
                     manual: Some(true),
                     speed: 68,
                     unit: "MPH",
-                    odometer: Some("001234.5 MI".to_owned()),
+                    odometer: Some(Odometer {
+                        steps: 12_345 * 64,
+                        unit: "MI",
+                    }),
                     alert: false,
                     gauges: vec![
                         Level {
@@ -1091,7 +1099,10 @@ mod tests {
                     manual: Some(true),
                     speed: 124,
                     unit: "MPH",
-                    odometer: Some("001234.5 MI".to_owned()),
+                    odometer: Some(Odometer {
+                        steps: 12_345 * 64,
+                        unit: "MI",
+                    }),
                     alert: false,
                     gauges: vec![
                         Level {
@@ -1121,7 +1132,10 @@ mod tests {
                     manual: Some(true),
                     speed: 158,
                     unit: "MPH",
-                    odometer: Some("001234.5 MI".to_owned()),
+                    odometer: Some(Odometer {
+                        steps: 12_345 * 64,
+                        unit: "MI",
+                    }),
                     alert: false,
                     gauges: vec![
                         Level {
@@ -1151,7 +1165,10 @@ mod tests {
                     manual: Some(true),
                     speed: 112,
                     unit: "MPH",
-                    odometer: Some("001234.5 MI".to_owned()),
+                    odometer: Some(Odometer {
+                        steps: 12_345 * 64,
+                        unit: "MI",
+                    }),
                     alert: false,
                     gauges: vec![
                         Level {

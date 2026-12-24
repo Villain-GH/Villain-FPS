@@ -280,5 +280,5 @@ pub(super) fn face(
         0.50 * unit,
         SLANT,
     );
-    super::odometer(c, centre, unit, dial, 58.0);
+    super::drums::on_dial(c, centre, unit, dial.odometer.as_ref(), 58.0);
 }
