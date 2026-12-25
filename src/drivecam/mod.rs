@@ -3,6 +3,7 @@
 //! via `Install::call_ex`.
 
 mod config;
+pub mod entry_zoom;
 mod game;
 mod physics;
 
@@ -72,6 +73,7 @@ pub fn set_entry_forward(on: bool) {
 /// person this camera does not run, so it cannot see the player get out.
 pub fn note_first_person_entry() {
     ENTRY_PENDING.store(true, Ordering::Release);
+    entry_zoom::leave_out_flash();
 }
 
 pub fn fov_scale_active() -> bool {
@@ -188,7 +190,10 @@ use self::config::SavedEye;
 pub use self::config::{DriveCamConfig, EyeOffset};
 #[cfg(windows)]
 pub(crate) use self::game::EXPECTED_SIZE_OF_IMAGE;
-pub use self::game::{PlayerVehInfo, VehicleClass, veh_controls, vehicle_model_hash};
+pub use self::game::{
+    Phase, PlayerVehInfo, VehicleClass, phase_known, veh_controls, vehicle_model_hash,
+    vehicle_phase,
+};
 
 pub fn config_snapshot() -> DriveCamConfig {
     RUNTIME
@@ -488,6 +493,18 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
     if base == 0 || !game::ptr_ok(cam as u64) {
         return;
     }
+    let entering = ENTRY_PENDING.swap(false, Ordering::AcqRel);
+    unsafe {
+        drive_camera(regs, base, cam, entering);
+        entry_zoom::first_person(cam, entering);
+    }
+}
+
+/// Turns the view forward after getting in and adds drivecam's motion to the camera.
+///
+/// # Safety
+/// `cam` is the title's live first-person camera, `regs` those of its Finalize call.
+unsafe fn drive_camera(regs: &mut RegsEx, base: usize, cam: *mut u8, entering: bool) {
     crate::exposure::note_first_person();
     LAST_FP_MS.store(clock_ms(), Ordering::Relaxed);
     let Some(rt_lock) = RUNTIME.get() else {
@@ -522,7 +539,7 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
     let (game_ms, time_step) = unsafe { game::game_time(base) };
 
     // Fix 1P camera facing sideways/behind when entering a vehicle (works even if drivecam is off).
-    if ENTRY_PENDING.swap(false, Ordering::AcqRel) {
+    if entering {
         rt.last_entry_veh = 0;
     }
     if let Some(ref veh) = veh_opt {
@@ -786,6 +803,7 @@ pub fn install(base: usize, inst: &mut Install, ini_path: PathBuf) -> bool {
         trace_out: None,
         trace_rows: 0,
     }));
+    entry_zoom::install(base, inst);
     let site = base + game::CAM_FINALIZE_CALL_SITE;
     let target = base + game::CAM_FINALIZE_CALL_TARGET;
     let ok = unsafe { inst.call_ex(site, target, Some(before_finalize), None, None, false) };

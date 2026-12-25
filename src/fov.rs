@@ -361,6 +361,9 @@ unsafe fn after(i: usize, cam: usize) {
     if cam < 0x10000 {
         return;
     }
+    if i != 0 {
+        unsafe { crate::drivecam::entry_zoom::third_person(cam as *mut u8) };
+    }
     let veh = IN_VEHICLE.load(Ordering::Relaxed);
     let row = route(i, veh);
     let target = current_target(row);

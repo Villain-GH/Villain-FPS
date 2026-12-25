@@ -64,7 +64,7 @@ const USER_PAUSE: usize = 0x0abb_e2e0;
 const MENU_PAUSE: usize = 0x0abb_e2e1;
 const SYS_PAUSE: usize = 0x0744_6278;
 const LOCAL_PLAYER: usize = 0x0ab5_6e38;
-const CAM_GAMEPLAY_DIRECTOR: usize = 0x099f_ece8;
+pub const CAM_GAMEPLAY_DIRECTOR: usize = 0x099f_ece8;
 const CAM_DOMINANT_DIRECTOR: usize = 0x098c_14e8;
 const CAM_DIRECTOR_STACK_COUNT: usize = 0x098c_14f4;
 const CAM_DIRECTOR_STACK: usize = 0x098c_14f8;
@@ -203,7 +203,7 @@ const ENT_RIGHT_AT: u64 = 0x40;
 const ENT_FWD_AT: u64 = 0x50;
 const ENT_UP_AT: u64 = 0x60;
 const ENT_POS_AT: u64 = 0x70;
-const SECTOR_SIZE_M: f64 = 32.0;
+pub const SECTOR_SIZE_M: f64 = 32.0;
 
 pub fn ptr_ok(at: u64) -> bool {
     at >= 0x1_0000 && (at >> 47) == 0 && (at & 3) == 0
@@ -632,6 +632,64 @@ unsafe fn ped_is_armed(base: usize, ped_handle: u32) -> bool {
             elem_size >= off + 8
                 && read::<u64>(comp + off).is_some_and(|slot| hand_slot_is_armed(slot))
         })
+    }
+}
+
+/// The title's own checks on a ped (handle, whether to count the walk to the door too): the
+/// vehicle they are climbing into, and the one they are climbing out of.
+const CLIMBING_INTO: usize = 0x04fd_7720;
+const CLIMBING_INTO_HEAD: [u8; 16] = [
+    0x56, 0x53, 0x48, 0x83, 0xec, 0x28, 0x89, 0xd3, 0xe8, 0x13, 0xfe, 0xdf, 0xff, 0x48, 0x85, 0xc0,
+];
+const CLIMBING_OUT: usize = 0x003a_7840;
+const CLIMBING_OUT_HEAD: [u8; 16] = [
+    0x56, 0x53, 0x48, 0x83, 0xec, 0x28, 0x89, 0xd3, 0xe8, 0xf3, 0xfc, 0xa2, 0x04, 0x48, 0x85, 0xc0,
+];
+
+/// Where the player is between on foot and in a seat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    OnFoot,
+    ClimbingIn,
+    Seated,
+    ClimbingOut,
+}
+
+pub fn phase_known(base: usize) -> bool {
+    crate::read_mem(base + CLIMBING_INTO) == Some(CLIMBING_INTO_HEAD)
+        && crate::read_mem(base + CLIMBING_OUT) == Some(CLIMBING_OUT_HEAD)
+}
+
+/// The hash of the player's step in getting in or out (opening the door, pulling a driver out and
+/// so on; the checks above go by a list of these).
+const PED_VEHICLE_STEP: u64 = 0x4e4;
+
+/// The phase and the title's step in it. `None` without a player.
+///
+/// # Safety
+/// On the title's thread, once [`phase_known`] was true for `base`.
+pub unsafe fn vehicle_phase(base: usize) -> Option<(Phase, u32)> {
+    type Check = unsafe extern "win64" fn(u32, u32) -> u64;
+    unsafe {
+        let player = global::<u64>(base, LOCAL_PLAYER)?;
+        if !ptr_ok(player) || read::<u8>(player + 0x30)? != ENTITY_TYPE_PED {
+            return None;
+        }
+        let handle = read::<u32>(player + 0x9c)?;
+        let is = |at: usize| std::mem::transmute::<usize, Check>(base + at)(handle, 0) != 0;
+        let phase = if is(CLIMBING_OUT) {
+            Phase::ClimbingOut
+        } else if vehicle_ped_is_in(base, handle).is_some() {
+            Phase::Seated
+        } else if is(CLIMBING_INTO) {
+            Phase::ClimbingIn
+        } else {
+            Phase::OnFoot
+        };
+        let step = ped_comp(base, handle, PED_COMP_VEHICLE)
+            .and_then(|c| read::<u32>(c + PED_VEHICLE_STEP))
+            .unwrap_or(0);
+        Some((phase, step))
     }
 }
 

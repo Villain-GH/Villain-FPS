@@ -102,7 +102,7 @@
 
 ### First person & Driving camera (`fp-drivecam`)
 - **First person as View's 4th step.** Press View / `V` (or the Camera Menu `1 / 2 / 3 / 4`) to cycle into first person on foot and in vehicles.
-- **First Person Driving Only (off by default, `first_person_driving_only`):** the camera goes to first person when you get into a vehicle and back to third person when you get out. View still works, so you can leave first person in a vehicle that is hard to see out of; it stays that way until you next get in.
+- **First Person Driving Only (off by default, `first_person_driving_only`):** the camera glides into first person while you climb into a vehicle and back to third person while you climb out. View still works, so you can leave first person in a vehicle that is hard to see out of; it stays that way until you next get in.
 - **Sharp phone calls & over-exposure ramp.** Keeps the world sharp during first-person calls (`phone_focus`) and smoothly dims exterior overexposure as vehicle speed rises (`fp_vehicle_exposure_ev` / `fp_vehicle_speed_exposure_ev`).
 - **Seat eye offsets per vehicle class & head dynamics:** braking, acceleration, cornering, bumps, impacts, gear-shift head nods, horizon levelling, wheelie side-peek and speed FOV.
 
