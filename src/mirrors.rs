@@ -34,6 +34,11 @@ const RVA_WINDOW_DEF: usize = 0xea_58b0;
 const RVA_WINDOW_COMP: usize = 0x4f1_bf10;
 const RVA_WINDOW_PART_ANIM_IDX: usize = 0x31_e9d0;
 const RVA_WINDOW_ANIM_OBJ: usize = 0x117_56d0;
+/// The vehicle's part animations: windows, folding mirrors and so on.
+const RVA_PART_ANIMS: usize = 0x4fc_ff50;
+/// `(anim, target, speed)`. A speed of zero goes straight to the target.
+const RVA_SET_PART_ANIM: usize = 0x90_13e0;
+const RVA_BONE_DATA: usize = 0x4da_1090;
 
 const PROLOGUE_GET_SKELETON: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce];
 const PROLOGUE_ECS_LOOKUP: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 0x15];
@@ -47,6 +52,15 @@ const PROLOGUE_WINDOW_DEF: [u8; 8] = [0x48, 0x83, 0xec, 0x28, 0xe8, 0xa7, 0x02, 
 const PROLOGUE_WINDOW_COMP: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
 const PROLOGUE_WINDOW_PART_ANIM_IDX: [u8; 8] = [0x83, 0xc1, 0xad, 0x31, 0xc0, 0x83, 0xf9, 0x03];
 const PROLOGUE_WINDOW_ANIM_OBJ: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0xe8, 0x36, 0x00];
+const PROLOGUE_PART_ANIMS: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
+const PROLOGUE_SET_PART_ANIM: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0xc5, 0xfa, 0x10];
+const PROLOGUE_BONE_DATA: [u8; 8] = [0x41, 0xc7, 0x00, 0x00, 0x00, 0x00, 0x00, 0x45];
+
+/// Folds both side mirrors: 0 is open, 1 is folded. The game folds them when the car is locked.
+const MIRROR_FOLD_ANIM: u32 = 0xb668_e5d5;
+/// The kind of part animation that has a target and a speed.
+const PART_ANIM_KIND: u32 = 0x4e71_1233;
+const MAX_PART_ANIMS: usize = 32;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
@@ -88,6 +102,8 @@ const UNFOLD_SECS: f32 = 3.0;
 const ENGINE_HOLD_SECS: f32 = 1.0;
 /// Time to turn from wherever the game left the mirror to the saved angles.
 const EASE_SECS: f32 = 0.5;
+/// A mirror further than this from both its open position and the saved angles looks folded.
+const FOLDED_DEG: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoneKind {
@@ -353,6 +369,9 @@ struct MirrorState {
     visor_r_t: f32,
     last_tick: Option<Instant>,
     logged_first_apply: bool,
+    /// The animation that folds this vehicle's mirrors, if it has one. We keep it open.
+    fold: Option<usize>,
+    logged_fold: bool,
 }
 
 impl MirrorState {
@@ -375,6 +394,8 @@ impl MirrorState {
             visor_r_t: 0.0,
             last_tick: None,
             logged_first_apply: false,
+            fold: None,
+            logged_fold: false,
         }
     }
 
@@ -491,6 +512,8 @@ fn parse_ini(text: &str) -> BTreeMap<u32, MirrorAdjust> {
 static READY: AtomicBool = AtomicBool::new(false);
 static SEAT_COMP_OK: AtomicBool = AtomicBool::new(false);
 static WINDOW_STATE_OK: AtomicBool = AtomicBool::new(false);
+static FOLD_OK: AtomicBool = AtomicBool::new(false);
+static REST_POSE_OK: AtomicBool = AtomicBool::new(false);
 static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static STATE: Mutex<MirrorState> = Mutex::new(MirrorState::new());
@@ -529,9 +552,18 @@ pub fn install(base: usize, _inst: &mut Install, ini_path: PathBuf) -> bool {
             && crate::read_mem::<[u8; 8]>(base + RVA_WINDOW_ANIM_OBJ)
                 == Some(PROLOGUE_WINDOW_ANIM_OBJ);
         WINDOW_STATE_OK.store(win_state_ok, Ordering::Release);
+        let fold_ok = [
+            (RVA_PART_ANIMS, PROLOGUE_PART_ANIMS),
+            (RVA_SET_PART_ANIM, PROLOGUE_SET_PART_ANIM),
+        ]
+        .iter()
+        .all(|&(rva, expected)| crate::read_mem::<[u8; 8]>(base + rva) == Some(expected));
+        FOLD_OK.store(fold_ok, Ordering::Release);
+        let rest_ok = crate::read_mem::<[u8; 8]>(base + RVA_BONE_DATA) == Some(PROLOGUE_BONE_DATA);
+        REST_POSE_OK.store(rest_ok, Ordering::Release);
         READY.store(true, Ordering::Release);
         crate::log(&format!(
-            "mirrors: crSkeleton mirror/sunvisor control ready (seat_detect={seat_ok} window_state={win_state_ok} win_state={win_state_ok})"
+            "mirrors: crSkeleton mirror/sunvisor control ready (seat_detect={seat_ok} window_state={win_state_ok} win_state={win_state_ok} fold={fold_ok} rest_pose={rest_ok})"
         ));
     } else {
         crate::log("mirrors: crSkeleton prologue mismatch (disabled)");
@@ -735,6 +767,8 @@ pub fn clear_vehicle() {
         st.visor_r_t = 0.0;
         st.last_tick = None;
         st.logged_first_apply = false;
+        st.fold = None;
+        st.logged_fold = false;
     }
 }
 
@@ -797,6 +831,11 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32, engine_on
 
     let remap_base = buf + (active_slots as usize) * (TRANSFORM_STRIDE * 2) + 0x30;
 
+    if st.veh_ptr != veh_ptr {
+        st.logged_fold = false;
+    }
+    st.fold = unsafe { find_fold_anim(title_base, veh_ptr) };
+
     // Refresh bone lookup whenever vehicle or skeleton pointer changes.
     if st.veh_ptr != veh_ptr || st.skel_ptr != skel {
         IN_VEHICLE.store(true, Ordering::Release);
@@ -839,7 +878,17 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32, engine_on
                     let live_scale = crate::read_mem::<[f32; 4]>(local_ptr + 0x20);
                     if let (Some(q), Some(p), Some(sc)) = (live_q, live_pos, live_scale) {
                         let (base_q, base_pos, base_scale) = if (kind as usize) < 3 {
-                            let open = st.stock_bones.get(&(model_hash, idx)).copied();
+                            let open =
+                                st.stock_bones.get(&(model_hash, idx)).copied().or_else(|| {
+                                    let rest = unsafe { rest_pose(title_base, skel, idx, sc[3]) }?;
+                                    // A tuning part may sit elsewhere than the stock one. Only a
+                                    // mirror that may be folded now needs the model's place too.
+                                    Some(if st.fold.is_some() {
+                                        rest
+                                    } else {
+                                        (rest.0, p, sc)
+                                    })
+                                });
                             bs.known = open.is_some();
                             open.unwrap_or((quat_normalize(q), p, sc))
                         } else {
@@ -1130,6 +1179,95 @@ unsafe fn lookup_frag_inst(title_base: usize, veh_ptr: u64) -> usize {
     if frag >= 0x10000 { frag } else { 0 }
 }
 
+/// The folding mirror animation in a vehicle's list of part animations.
+fn fold_anim(list: usize, read: impl Fn(usize) -> Option<usize>) -> Option<usize> {
+    let count = read(list + 0x170)? as u32 as usize;
+    (0..count.min(MAX_PART_ANIMS))
+        .filter_map(|i| read(list + 0x70 + i * 8))
+        .find(|&anim| {
+            anim >= 0x10000 && read(anim + 0xc).map(|v| v as u32) == Some(MIRROR_FOLD_ANIM)
+        })
+}
+
+unsafe fn find_fold_anim(title_base: usize, veh_ptr: u64) -> Option<usize> {
+    if !FOLD_OK.load(Ordering::Relaxed) {
+        return None;
+    }
+    let ecs_id = crate::read_mem::<u32>((veh_ptr as usize) + 0x9c)?;
+    let part_anims: extern "win64" fn(u32) -> usize =
+        unsafe { std::mem::transmute(title_base + RVA_PART_ANIMS) };
+    let list = part_anims(ecs_id);
+    if list < 0x10000 {
+        return None;
+    }
+    let anim = fold_anim(list, crate::read_mem::<usize>)?;
+    let is_kind = crate::read_mem::<usize>(crate::read_mem::<usize>(anim)? + 0x40)?;
+    if is_kind < 0x10000 {
+        return None;
+    }
+    let is_kind: extern "win64" fn(usize, u32) -> u8 = unsafe { std::mem::transmute(is_kind) };
+    (is_kind(anim, PART_ANIM_KIND) != 0).then_some(anim)
+}
+
+/// Opens folding mirrors in `EASE_SECS`, along with our own turn to the saved angles. If they do
+/// not look folded, the game's animation is skipped, because it would start by folding them.
+unsafe fn open_mirrors(title_base: usize, anim: usize, look_folded: bool, logged: &mut bool) {
+    const SPEED: f32 = 1.0 / EASE_SECS;
+    let (Some(target), Some(now), Some(speed)) = (
+        crate::read_mem::<f32>(anim + 0xf4),
+        crate::read_mem::<f32>(anim + 0xfc),
+        crate::read_mem::<f32>(anim + 0x100),
+    ) else {
+        return;
+    };
+    // Already open, or on the way there because we asked.
+    if target == 0.0 && (now == 0.0 || speed == 0.0 || speed == SPEED) {
+        return;
+    }
+    if !std::mem::replace(logged, true) {
+        crate::log(&format!(
+            "mirrors: opening folding mirrors (were at {now:.2}, going to {target:.2}, look folded={look_folded})"
+        ));
+    }
+    let set: extern "win64" fn(usize, f32, f32) =
+        unsafe { std::mem::transmute(title_base + RVA_SET_PART_ANIM) };
+    set(anim, 0.0, if look_folded { SPEED } else { 0.0 });
+}
+
+/// The pose a bone has in the model itself, which is a mirror's open position.
+unsafe fn rest_pose(
+    title_base: usize,
+    skel: usize,
+    bone_idx: i32,
+    scale_w: f32,
+) -> Option<StockPose> {
+    if !REST_POSE_OK.load(Ordering::Relaxed) {
+        return None;
+    }
+    let bone_data: extern "win64" fn(usize, i32, *mut i32) -> usize =
+        unsafe { std::mem::transmute(title_base + RVA_BONE_DATA) };
+    let mut next = 0;
+    let bone = bone_data(skel, bone_idx, &mut next);
+    if bone < 0x10000 {
+        return None;
+    }
+    let [x, y, z] = crate::read_mem::<[f32; 3]>(bone + 0x20)?;
+    checked_pose(
+        crate::read_mem::<[f32; 4]>(bone)?,
+        crate::read_mem::<[f32; 3]>(bone + 0x10)?,
+        [x, y, z, scale_w],
+    )
+}
+
+/// `None` for anything that cannot be a bone's pose.
+fn checked_pose(q: [f32; 4], pos: [f32; 3], scale: [f32; 4]) -> Option<StockPose> {
+    let len_sq: f32 = q.iter().map(|v| v * v).sum();
+    let ok = (len_sq - 1.0).abs() < 0.01
+        && pos.iter().all(|v| v.abs() < 100.0)
+        && scale[..3].iter().all(|v| (0.01..100.0).contains(v));
+    ok.then(|| (quat_normalize(q), pos, scale))
+}
+
 unsafe fn apply_bones(
     st: &mut MirrorState,
     skel: usize,
@@ -1173,6 +1311,8 @@ unsafe fn apply_bones(
         scale: [1.0; 4],
     }; 5];
     let mut batch_len: usize = 0;
+    // How far each side mirror is from where it should be.
+    let mut off_deg = [0.0f32; 2];
 
     for i in 0..5 {
         let bs = &mut st.bones[i];
@@ -1201,9 +1341,12 @@ unsafe fn apply_bones(
             let engine_on = st.engine_on == Some(true);
             let was_away = bs.track.away;
             let open = bs.known.then_some(bs.base_q);
-            let step = bs
-                .track
-                .step(live, open, engine_on, st.engine_hold > 0.0, dt);
+            let step = if st.fold.is_some() && bs.known {
+                MirrorStep::Turn
+            } else {
+                bs.track
+                    .step(live, open, engine_on, st.engine_hold > 0.0, dt)
+            };
             let name = ALL_BONES[i].1;
             if bs.track.away && !was_away {
                 crate::log(&format!(
@@ -1226,6 +1369,9 @@ unsafe fn apply_bones(
                 }
             }
             live_mirror = live;
+            if let Some(off) = off_deg.get_mut(i) {
+                *off = angle_deg(bs.base_q, live);
+            }
         }
         let (yaw_deg, pitch_deg) = targets[i];
         let nonzero = yaw_deg.abs() > 1e-3 || pitch_deg.abs() > 1e-3;
@@ -1257,6 +1403,9 @@ unsafe fn apply_bones(
                     yaw_deg.to_radians(),
                     pitch_deg.to_radians(),
                 );
+                if let Some(off) = off_deg.get_mut(i) {
+                    *off = off.min(angle_deg(target, live_mirror));
+                }
                 bs.track.glide(live_mirror, target, dt)
             } else {
                 // Sunvisors: hinge around their bone-local X axis along the roof header.
@@ -1304,6 +1453,11 @@ unsafe fn apply_bones(
         let submit: extern "win64" fn(usize, u32, *const BonePoseEntry, u32, u8) =
             unsafe { std::mem::transmute(title_base + RVA_SUBMIT_BONE_POSE) };
         submit(frag_inst, 1, pose_batch.as_ptr(), batch_len as u32, 0);
+    }
+
+    if let Some(anim) = st.fold {
+        let look_folded = off_deg.iter().any(|&d| d > FOLDED_DEG);
+        unsafe { open_mirrors(title_base, anim, look_folded, &mut st.logged_fold) };
     }
 
     if let Some(msg) = log_first {
@@ -1669,6 +1823,52 @@ mod tests {
         let mut m = Sim::new(20.0, None);
         m.run(5.0, true, |_| None);
         assert!(m.is_at(35.0));
+    }
+
+    #[test]
+    fn a_folded_mirror_swings_open_quickly_and_smoothly() {
+        let (mut track, mut live, mut jump) = (BoneSlot::EMPTY.track, yaw(94.0), 0.0f32);
+        for _ in 0..=(EASE_SECS / TICK) as usize {
+            let q = track.glide(live, yaw(15.0), TICK);
+            jump = jump.max(angle_deg(live, q));
+            live = q;
+        }
+        assert!(angle_deg(live, yaw(15.0)) < 0.1 && jump < 6.0, "{jump}");
+    }
+
+    #[test]
+    fn finds_the_fold_animation_among_the_part_animations() {
+        const LIST: usize = 0x10_0000;
+        const WINDOW: usize = 0x20_0000;
+        const FOLD: usize = 0x30_0000;
+        let find = |count: usize| {
+            let mem = BTreeMap::from([
+                // The upper half belongs to the next field.
+                (LIST + 0x170, count | 7 << 32),
+                (LIST + 0x70, WINDOW),
+                (LIST + 0x78, FOLD),
+                (WINDOW + 0xc, 0xff52_3403),
+                (FOLD + 0xc, MIRROR_FOLD_ANIM as usize | 9 << 32),
+            ]);
+            fold_anim(LIST, |at| mem.get(&at).copied())
+        };
+        assert_eq!(find(0), None);
+        assert_eq!(find(1), None);
+        assert_eq!(find(2), Some(FOLD));
+        assert_eq!(find(500), Some(FOLD));
+    }
+
+    #[test]
+    fn only_a_real_pose_counts_as_the_open_position() {
+        let (pos, scale) = ([0.9, 0.4, 0.6], [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(
+            checked_pose(NO_TURN, pos, scale),
+            Some((NO_TURN, pos, scale))
+        );
+        assert!(checked_pose([0.0; 4], pos, scale).is_none());
+        assert!(checked_pose([f32::NAN, 0.0, 0.0, 1.0], pos, scale).is_none());
+        assert!(checked_pose(NO_TURN, [f32::INFINITY, 0.0, 0.0], scale).is_none());
+        assert!(checked_pose(NO_TURN, pos, [0.0; 4]).is_none());
     }
 
     #[test]
