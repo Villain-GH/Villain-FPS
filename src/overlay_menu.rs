@@ -1,4 +1,4 @@
-//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.8-beta.4.
+//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.8-beta.5.
 //!
 //! Draws through `pengvin_mod::hud::Overlay`, so it renders identically on Linux (PengVIn)
 //! and Windows (DX12 `d3d12_overlay` HDR-aware compositor) with zero extra swapchains,
@@ -835,7 +835,7 @@ impl MenuState {
                 }
             }
             Tab::Shifting => 14,
-            Tab::CamFov => 20,
+            Tab::CamFov => 21,
             Tab::Seats => 19,
             Tab::Mirrors => 7,
             Tab::Controls => BindTarget::ALL.len() + 1,
@@ -1577,7 +1577,7 @@ fn is_slider_row(st: &MenuState, row: usize) -> bool {
         Tab::Hud => matches!(row, 2 | 3 | 4 | 5 | 10),
         Tab::Colors => matches!(color_row_kind(st, row), ColorRow::Rgb(_, _)),
         Tab::Shifting => matches!(row, 5 | 7 | 9 | 11),
-        Tab::CamFov => matches!(row, 4 | 5 | 8 | 11 | 13 | 14 | 16..=19),
+        Tab::CamFov => matches!(row, 5 | 6 | 9 | 12 | 14 | 15 | 17..=20),
         Tab::Seats => matches!(row, 2 | 3 | 6..=15),
         Tab::Mirrors => row == 2 && crate::mirrors::live_status().is_some(),
         Tab::Controls => false,
@@ -1668,45 +1668,45 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
         },
 
         Tab::CamFov => match row {
-            4 => {
+            5 => {
                 let v = (((-4.0 + f * 6.0) * 10.0).round() / 10.0).clamp(-4.0, 2.0);
                 config::update_live(|c| c.fp_vehicle_exposure_ev = v, false);
                 cfg_dirty = true;
             }
-            5 => {
+            6 => {
                 let v = (((-4.0 + f * 6.0) * 10.0).round() / 10.0).clamp(-4.0, 2.0);
                 config::update_live(|c| c.fp_vehicle_speed_exposure_ev = v, false);
                 cfg_dirty = true;
             }
-            8 => {
+            9 => {
                 let v = ((f * 20.0).round() / 20.0).clamp(0.0, 1.0);
                 drivecam::update_config(
                     |d| d.motion_scale = v,
                     &[("motion_scale", format!("{v:.2}"))],
                 );
             }
-            11 => {
+            12 => {
                 let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
                 drivecam::update_config(
                     |d| d.shift_jolt_scale = v,
                     &[("shift_jolt_scale", format!("{v:.2}"))],
                 );
             }
-            13 => {
+            14 => {
                 let v = (((f * 15.0) * 2.0).round() / 2.0).clamp(0.0, 15.0);
                 drivecam::update_config(
                     |d| d.speed_fov_deg = v,
                     &[("speed_fov_deg", format!("{v:.1}"))],
                 );
             }
-            14 => {
+            15 => {
                 let v = (((f * 2.0) * 10.0).round() / 10.0).clamp(0.0, 2.0);
                 drivecam::update_config(
                     |d| d.brake_fov_scale = v,
                     &[("brake_fov_scale", format!("{v:.2}"))],
                 );
             }
-            16..=19 => {
+            17..=20 => {
                 let v = if f < 0.03 {
                     0.0
                 } else {
@@ -1714,9 +1714,9 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
                 };
                 config::update_live(
                     |c| match row {
-                        16 => c.third_person_foot = v,
-                        17 => c.third_person_vehicle = v,
-                        18 => c.first_person_foot = v,
+                        17 => c.third_person_foot = v,
+                        18 => c.third_person_vehicle = v,
+                        19 => c.first_person_foot = v,
                         _ => c.first_person_vehicle = v,
                     },
                     false,
@@ -2088,21 +2088,28 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 cfg_dirty = true;
             }
             1 => {
-                config::update_live(|c| c.phone_focus = !c.phone_focus, false);
+                config::update_live(
+                    |c| c.first_person_driving_only = !c.first_person_driving_only,
+                    false,
+                );
                 cfg_dirty = true;
             }
             2 => {
-                config::update_live(|c| c.fov_lod_fix = !c.fov_lod_fix, false);
+                config::update_live(|c| c.phone_focus = !c.phone_focus, false);
                 cfg_dirty = true;
             }
             3 => {
+                config::update_live(|c| c.fov_lod_fix = !c.fov_lod_fix, false);
+                cfg_dirty = true;
+            }
+            4 => {
                 config::update_live(
                     |c| c.vehicle_entry_forward = !c.vehicle_entry_forward,
                     false,
                 );
                 cfg_dirty = true;
             }
-            4 if dir != 0 => {
+            5 if dir != 0 => {
                 config::update_live(
                     |c| {
                         c.fp_vehicle_exposure_ev =
@@ -2113,7 +2120,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 );
                 cfg_dirty = true;
             }
-            5 if dir != 0 => {
+            6 if dir != 0 => {
                 config::update_live(
                     |c| {
                         c.fp_vehicle_speed_exposure_ev =
@@ -2126,11 +2133,11 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 );
                 cfg_dirty = true;
             }
-            6 => {
+            7 => {
                 config::update_live(|c| c.drivecam_enabled = !c.drivecam_enabled, false);
                 cfg_dirty = true;
             }
-            7 => {
+            8 => {
                 let cur = drivecam::config_snapshot();
                 let next = !cur.drivecam_active;
                 drivecam::update_config(
@@ -2138,7 +2145,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("drivecam_active", next.to_string())],
                 );
             }
-            8 if dir != 0 => {
+            9 if dir != 0 => {
                 let cur = drivecam::config_snapshot();
                 let next = (((cur.motion_scale + dir as f32 * 0.05) * 20.0).round() / 20.0)
                     .clamp(0.0, 1.0);
@@ -2147,7 +2154,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("motion_scale", format!("{next:.2}"))],
                 );
             }
-            9 => {
+            10 => {
                 let cur = drivecam::config_snapshot();
                 let next = !cur.vertical_look_enabled;
                 drivecam::update_config(
@@ -2155,7 +2162,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("vertical_look_enabled", next.to_string())],
                 );
             }
-            10 => {
+            11 => {
                 let cur = drivecam::config_snapshot();
                 let next = !cur.shift_jolt_enabled;
                 drivecam::update_config(
@@ -2163,7 +2170,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("shift_jolt_enabled", next.to_string())],
                 );
             }
-            11 if dir != 0 => {
+            12 if dir != 0 => {
                 let cur = drivecam::config_snapshot();
                 let next = (((cur.shift_jolt_scale + dir as f32 * 0.1) * 10.0).round() / 10.0)
                     .clamp(0.0, 3.0);
@@ -2172,7 +2179,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("shift_jolt_scale", format!("{next:.2}"))],
                 );
             }
-            12 => {
+            13 => {
                 let cur = drivecam::config_snapshot();
                 let next = !cur.speed_fov_enabled;
                 drivecam::update_config(
@@ -2180,7 +2187,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("speed_fov_enabled", next.to_string())],
                 );
             }
-            13 if dir != 0 => {
+            14 if dir != 0 => {
                 let cur = drivecam::config_snapshot();
                 let next =
                     (((cur.speed_fov_deg + dir as f32 * 0.5) * 2.0).round() / 2.0).clamp(0.0, 15.0);
@@ -2189,7 +2196,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("speed_fov_deg", format!("{next:.1}"))],
                 );
             }
-            14 if dir != 0 => {
+            15 if dir != 0 => {
                 let cur = drivecam::config_snapshot();
                 let next = (((cur.brake_fov_scale + dir as f32 * 0.1) * 10.0).round() / 10.0)
                     .clamp(0.0, 2.0);
@@ -2198,32 +2205,32 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     &[("brake_fov_scale", format!("{next:.2}"))],
                 );
             }
-            15 => {
+            16 => {
                 config::update_live(|c| c.fov_enabled = !c.fov_enabled, false);
                 cfg_dirty = true;
             }
-            16 if dir != 0 || confirm => {
+            17 if dir != 0 || confirm => {
                 config::update_live(
                     |c| c.third_person_foot = adjust_fov(c.third_person_foot, step_dir),
                     false,
                 );
                 cfg_dirty = true;
             }
-            17 if dir != 0 || confirm => {
+            18 if dir != 0 || confirm => {
                 config::update_live(
                     |c| c.third_person_vehicle = adjust_fov(c.third_person_vehicle, step_dir),
                     false,
                 );
                 cfg_dirty = true;
             }
-            18 if dir != 0 || confirm => {
+            19 if dir != 0 || confirm => {
                 config::update_live(
                     |c| c.first_person_foot = adjust_fov(c.first_person_foot, step_dir),
                     false,
                 );
                 cfg_dirty = true;
             }
-            19 if dir != 0 || confirm => {
+            20 if dir != 0 || confirm => {
                 config::update_live(
                     |c| c.first_person_vehicle = adjust_fov(c.first_person_vehicle, step_dir),
                     false,
@@ -2796,6 +2803,13 @@ fn build_rows(
             rows.push(RowRender {
                 label: "First Person (4th View)".into(),
                 value: fmt_on_off(cfg.first_person),
+                swatch: None,
+                bar: None,
+                highlight: false,
+            });
+            rows.push(RowRender {
+                label: "First Person Driving Only".into(),
+                value: fmt_on_off(cfg.first_person_driving_only),
                 swatch: None,
                 bar: None,
                 highlight: false,
@@ -4420,6 +4434,12 @@ mod tests {
             st.tab = tab;
             let rows = build_rows(&st, &Config::default(), &DriveCamConfig::default(), None);
             assert_eq!(rows.len(), st.row_count(), "{tab:?}");
+            if tab == Tab::CamFov {
+                assert!(rows[1].label.starts_with("First Person Driving Only"));
+                for (i, row) in rows.iter().enumerate() {
+                    assert_eq!(row.bar.is_some(), is_slider_row(&st, i), "{}", row.label);
+                }
+            }
         }
     }
 

@@ -30,6 +30,8 @@ static LAST_FP_MS: AtomicU64 = AtomicU64::new(0);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 /// Set by a long View press, applied (and saved to the ini) on the next camera frame.
 static TOGGLE_PENDING: AtomicBool = AtomicBool::new(false);
+/// The view just went to first person because the player got into a vehicle.
+static ENTRY_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// How long View must be held in first person in a vehicle to switch drivecam on or off.
 const VIEW_LONG_PRESS: Duration = Duration::from_millis(500);
@@ -64,6 +66,12 @@ pub fn set_enabled(on: bool) {
 
 pub fn set_entry_forward(on: bool) {
     ENTRY_FORWARD_ENABLED.store(on, Ordering::Release);
+}
+
+/// Turns the camera forward again even if it is the same vehicle as last time: on foot in third
+/// person this camera does not run, so it cannot see the player get out.
+pub fn note_first_person_entry() {
+    ENTRY_PENDING.store(true, Ordering::Release);
 }
 
 pub fn fov_scale_active() -> bool {
@@ -514,6 +522,9 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
     let (game_ms, time_step) = unsafe { game::game_time(base) };
 
     // Fix 1P camera facing sideways/behind when entering a vehicle (works even if drivecam is off).
+    if ENTRY_PENDING.swap(false, Ordering::AcqRel) {
+        rt.last_entry_veh = 0;
+    }
     if let Some(ref veh) = veh_opt {
         if rt.last_entry_veh != veh.ptr {
             rt.last_entry_veh = veh.ptr;

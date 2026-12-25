@@ -13,6 +13,7 @@
 mod config;
 mod dial;
 mod drivecam;
+mod driving_view;
 mod exposure;
 mod fov;
 mod fuel;
@@ -282,6 +283,7 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     overlay_menu::apply_config(cfg);
     drivecam::set_enabled(cfg.drivecam_enabled);
     drivecam::set_entry_forward(cfg.vehicle_entry_forward);
+    driving_view::set_enabled(cfg.first_person_driving_only);
     exposure::apply_config(cfg);
     phone_focus::set_enabled(cfg.phone_focus);
     fov::apply_config(cfg);
@@ -513,6 +515,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     odometer::start(&mod_dir, data_dir.as_deref());
     let mg = manual_gearbox::install(base, install);
     let dc = drivecam::install(base, install, ini.clone());
+    let dv = driving_view::install(base, install);
     let mir = mirrors::install(base, install, ini.clone());
     shop::install(base, install);
     let exp = exposure::install(base, install);
@@ -530,10 +533,11 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     listeners.overlay = Some(on_overlay);
 
     log(&format!(
-        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, mirrors={}, exposure={}, phone_focus={}, fov={}/3, lod_fix={}, mirror_lod={}/3)",
+        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, driving_view={}, mirrors={}, exposure={}, phone_focus={}, fov={}/3, lod_fix={}, mirror_lod={}/3)",
         ini.display(),
         mg,
         dc,
+        dv,
         mir,
         exp,
         pf,

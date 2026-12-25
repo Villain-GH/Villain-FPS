@@ -340,6 +340,7 @@ pub struct Config {
     pub windows_button: u32,
 
     pub first_person: bool,
+    pub first_person_driving_only: bool,
     pub phone_focus: bool,
     pub fov_lod_fix: bool,
     pub mirror_lod_enabled: bool,
@@ -415,6 +416,7 @@ impl Default for Config {
             windows_button: 0,
 
             first_person: true,
+            first_person_driving_only: false,
             phone_focus: true,
             fov_lod_fix: true,
             mirror_lod_enabled: true,
@@ -753,6 +755,11 @@ impl Config {
                         cfg.first_person = b;
                     }
                 }
+                "first_person_driving_only" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.first_person_driving_only = b;
+                    }
+                }
                 "phone_focus" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.phone_focus = b;
@@ -978,6 +985,10 @@ impl Config {
                 cfg.manual_brake_reverses.to_string(),
             ),
             ("first_person", cfg.first_person.to_string()),
+            (
+                "first_person_driving_only",
+                cfg.first_person_driving_only.to_string(),
+            ),
             ("phone_focus", cfg.phone_focus.to_string()),
             ("fov_lod_fix", cfg.fov_lod_fix.to_string()),
             ("mirror_lod_enabled", cfg.mirror_lod_enabled.to_string()),
@@ -1209,6 +1220,7 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         windows_key: 0,
         windows_button: 0,
         first_person: true,
+        first_person_driving_only: false,
         phone_focus: true,
         fov_lod_fix: true,
         mirror_lod_enabled: true,
