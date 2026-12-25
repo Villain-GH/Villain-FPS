@@ -322,6 +322,8 @@ pub struct Config {
     pub manual_engine_damage: bool,
     pub manual_engine_damage_scale: f32,
     pub manual_stall_engine: bool,
+    /// LT held at a standstill selects reverse; in reverse LT is the gas and RT the brake.
+    pub manual_brake_reverses: bool,
 
     // In-game settings overlay menu, quick repair, and sunvisor hotkeys
     pub menu_key: u8,
@@ -397,6 +399,7 @@ impl Default for Config {
             manual_engine_damage: true,
             manual_engine_damage_scale: 1.0,
             manual_stall_engine: false,
+            manual_brake_reverses: false,
 
             menu_key: key::F6,
             menu_button: pad::RB,
@@ -740,6 +743,11 @@ impl Config {
                         cfg.manual_stall_engine = b;
                     }
                 }
+                "manual_brake_reverses" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.manual_brake_reverses = b;
+                    }
+                }
                 "first_person" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.first_person = b;
@@ -965,6 +973,10 @@ impl Config {
                 settings_file::num(cfg.manual_engine_damage_scale, 2),
             ),
             ("manual_stall_engine", cfg.manual_stall_engine.to_string()),
+            (
+                "manual_brake_reverses",
+                cfg.manual_brake_reverses.to_string(),
+            ),
             ("first_person", cfg.first_person.to_string()),
             ("phone_focus", cfg.phone_focus.to_string()),
             ("fov_lod_fix", cfg.fov_lod_fix.to_string()),
@@ -1183,6 +1195,7 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         manual_engine_damage: true,
         manual_engine_damage_scale: 1.0,
         manual_stall_engine: false,
+        manual_brake_reverses: false,
         menu_key: key::F6,
         menu_button: pad::RB,
         repair_key: 0,

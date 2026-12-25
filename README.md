@@ -64,7 +64,7 @@
 - **No text editing required.** Tune every Villain-FPV option live with instant preview and automatic `.ini` saving across 7 tabs:
   - **HUD:** layout, units (`mph`/`kmh`/`off`), scale, opacity, X/Y position, demo preview on foot, **Odometer** on/off, **Odometer Counts** (all vehicles or per vehicle), **Realistic Mileage**, and Windows HDR paper-white nits.
   - **COLORS:** visual swatch picker (20 vivid presets + expandable fine R/G/B sliders) for all 7 speedometer zones (`low`, `mid`, `redline`, `needle`, `gear`, `nos`, `fuel`).
-  - **SHIFTING:** manual/auto toggle, input mode, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, engine wear & scale, and opt-in engine stall.
+  - **SHIFTING:** manual/auto toggle, input mode, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, engine wear & scale, opt-in engine stall, and hold-brake-to-reverse.
   - **CAM / FOV:** first person, phone focus fix, **Distant LOD Fix (High FOV)** (keeps far-off textures & LODs sharp at 90°+), **Vehicle Entry Forward Fix** (stops 1P looking behind you when entering a vehicle), 1P Base Exposure & Speed Exposure Value (EV), DriveCam toggles, **Camera Motion** (overall strength of all drivecam movement), **Look Over Crests & Dips**, and all 4 camera FOVs.
   - **VEHICLE:** one-click **Repair Current Vehicle** (also fills the tank or battery) and **Fill Fuel** (**Charge Battery** in an electric vehicle), **Hazard Lights** and **All Windows** down/up, live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`), **Adjust This Vehicle's Camera** (live, saved for each vehicle model), a **Camera Position From** switch between the vehicle's own position and its class one, and per-class seat offsets (`car`, `bike`, `quad`, `boat`, `aircraft`).
   - **MIRRORS:** live power-mirror aiming for Left, Right, and Rearview mirrors (saved per vehicle) plus animated Driver & Passenger flip-down sunvisors.
@@ -93,6 +93,7 @@
 
 ### Proper Gated Manual Shifting (NativeTransmission v0.2.1 core)
 - **Dedicated pedals & true Reverse (`P` / `R` / `1–N`):** `RT` accelerates in both forward and reverse gears; `LT` brakes in all gears without accidentally shifting into reverse.
+- **Hold brake to reverse (off by default, `manual_brake_reverses`):** keep holding `LT` once stopped and the car selects `R` and backs up on `LT`, as in automatic. `RT` then brakes, and puts it back in `1st` once stopped.
 - **Park (`P`) Mode — Free-Revving & Parking Brake:** In Manual mode, hold Shift Down (`X` / `]`, ~1.2s) while stopped to put the car in **Park (`P`)** (and entering a turned-off car starts in `P` automatically). Park disconnects the drivetrain and locks the handbrake so the car stays planted on hills and lets you **rev the engine freely in place without moving**. Tap **Shift Up** (`B` / `[`) to drop into `1st`, or **Shift Down** (`X` / `]`) for Reverse (`R`).
 - **Ratio-based idle creep & clutch coast:** smooth creep in 1st, 2nd (weaker) and Reverse when off brakes and clutch; holding clutch off gas/brake releases standstill auto-brake so cars roll freely on slopes.
 - **Upshift throttle cut & armed auto-clutch:** crisp rev drops on upshifts (`120 ms`), and `LB` automatically returns to the game for drive-by aiming/shooting when armed.
@@ -165,7 +166,7 @@ Edit everything live in the in-game overlay (`F6` / `Hold D-Pad Down + RB`), or 
 
 - **Main settings:** speedometer (`speedometer`, `speedometer_layout`, `speedometer_scale`, `speedometer_opacity`, `speedometer_x` / `speedometer_y`, `speedometer_odometer`, `speedometer_odometer_per_vehicle`, `speedometer_odometer_realism`, `dial_color_*`, `hdr_paper_white_nits`), gated shifting (`manual_*`), overlay and vehicle keys (`menu_key`, `menu_button`, `repair_key`, `repair_button`, `fuel_key`, `fuel_button`, `visor_key`, `visor_button`, `hazards_key`, `hazards_button`, `windows_key`, `windows_button`), first person & exposure (`first_person`, `phone_focus`, `fp_vehicle_exposure_ev`, `fp_vehicle_speed_exposure_ev`), `drivecam_enabled` and the four FOV rows.
 - **`[camera]`:** every drivecam setting, including `motion_scale`, `vertical_look_enabled`, `vertical_look_scale` and the per-class eye offsets (`car_eye_up_m`, `car_eye_fwd_m` and the bike, quad, boat and aircraft pairs), plus the camera position you saved for each vehicle. Camera positions apply with DriveCam motion on or off.
-- **`[mirrors]`:** Left, Right and Rearview mirror angles and sunvisor flip angle for each vehicle (added when you first adjust a vehicle's mirrors). On vehicles that fold their mirrors with the engine off, your angles apply once the mirrors are open, and a folded mirror cannot be aimed.
+- **`[mirrors]`:** Left, Right and Rearview mirror angles and sunvisor flip angle for each vehicle (added when you first adjust a vehicle's mirrors). Mirrors that fold when the vehicle is locked swing open to your angles in half a second when you get in.
 
 **Moving to another PC or mod folder:** copy `villain_fpv.ini` beside the mod before the first launch there.
 

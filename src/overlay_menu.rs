@@ -1,4 +1,4 @@
-//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.8-beta.3.
+//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.8-beta.4.
 //!
 //! Draws through `pengvin_mod::hud::Overlay`, so it renders identically on Linux (PengVIn)
 //! and Windows (DX12 `d3d12_overlay` HDR-aware compositor) with zero extra swapchains,
@@ -834,7 +834,7 @@ impl MenuState {
                     8
                 }
             }
-            Tab::Shifting => 13,
+            Tab::Shifting => 14,
             Tab::CamFov => 20,
             Tab::Seats => 19,
             Tab::Mirrors => 7,
@@ -2072,6 +2072,13 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 config::update_live(|c| c.manual_stall_engine = !c.manual_stall_engine, false);
                 cfg_dirty = true;
             }
+            13 => {
+                config::update_live(
+                    |c| c.manual_brake_reverses = !c.manual_brake_reverses,
+                    false,
+                );
+                cfg_dirty = true;
+            }
             _ => {}
         },
 
@@ -2772,6 +2779,13 @@ fn build_rows(
             rows.push(RowRender {
                 label: "Engine Stall (2nd+)".into(),
                 value: fmt_on_off(cfg.manual_stall_engine),
+                swatch: None,
+                bar: None,
+                highlight: false,
+            });
+            rows.push(RowRender {
+                label: "Hold Brake to Reverse".into(),
+                value: fmt_on_off(cfg.manual_brake_reverses),
                 swatch: None,
                 bar: None,
                 highlight: false,

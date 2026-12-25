@@ -160,12 +160,16 @@ static AUTO_CLUTCH_WHEN_ARMED: AtomicBool = AtomicBool::new(true);
 static ENGINE_DAMAGE: AtomicBool = AtomicBool::new(true);
 static ENGINE_DAMAGE_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static STALL_ENGINE: AtomicBool = AtomicBool::new(false);
+static BRAKE_REVERSES: AtomicBool = AtomicBool::new(false);
 
 // Cross-thread runtime state
 static PENDING: AtomicI32 = AtomicI32::new(0);
 static PARK_REQ: AtomicBool = AtomicBool::new(false);
 static PARKED: AtomicBool = AtomicBool::new(false);
 static IN_REVERSE: AtomicBool = AtomicBool::new(false);
+/// The game selected reverse by itself under a held brake while our gear is a forward one. The
+/// brake then stays a brake at any speed until it is released.
+static FALSE_REVERSE: AtomicBool = AtomicBool::new(false);
 static STALLED: AtomicBool = AtomicBool::new(false);
 static TRIGGERS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static ROAD_SPEED_BITS: AtomicU32 = AtomicU32::new(0);
@@ -317,6 +321,7 @@ pub fn apply_config(cfg: &Config, initial: bool) {
     ENGINE_DAMAGE.store(cfg.manual_engine_damage, Relaxed);
     f32_store(&ENGINE_DAMAGE_SCALE_BITS, cfg.manual_engine_damage_scale);
     STALL_ENGINE.store(cfg.manual_stall_engine, Relaxed);
+    BRAKE_REVERSES.store(cfg.manual_brake_reverses, Relaxed);
 
     if initial {
         MANUAL.store(cfg.manual_enabled && cfg.manual_start_on, Relaxed);
@@ -328,6 +333,7 @@ pub fn apply_config(cfg: &Config, initial: bool) {
         PARKED.store(false, Relaxed);
         PARK_REQ.store(false, Relaxed);
         IN_REVERSE.store(false, Relaxed);
+        FALSE_REVERSE.store(false, Relaxed);
         STALLED.store(false, Relaxed);
         CLUTCH.store(false, Relaxed);
         CLUTCH_HELD.store(false, Relaxed);
@@ -361,6 +367,7 @@ fn toggle_manual_mode() {
     LAST_ENGAGED.store(-1, Relaxed);
     CLUTCH.store(false, Relaxed);
     IN_REVERSE.store(false, Relaxed);
+    FALSE_REVERSE.store(false, Relaxed);
     PARKED.store(park_off_engine, Relaxed);
     if park_off_engine {
         CURRENT_GEAR.store(i32::from(GEAR_PARK), Relaxed);
@@ -385,6 +392,7 @@ fn on_exit_vehicle() {
     HELD.store(-1, Relaxed);
     LAST_ENGAGED.store(-1, Relaxed);
     IN_REVERSE.store(false, Relaxed);
+    FALSE_REVERSE.store(false, Relaxed);
     PARKED.store(is_manual, Relaxed);
     CURRENT_GEAR.store(if is_manual { i32::from(GEAR_PARK) } else { 0 }, Relaxed);
     f32_store(&CURRENT_RPM_BITS, 0.0);
@@ -510,6 +518,22 @@ pub fn compute_creep_trigger(
     (CREEP_MAX_TRIGGER * deficit * scale * mult).clamp(0.0, CREEP_ABS_MAX_TRIGGER)
 }
 
+/// `(brake, gas)` for the driver's current gear. LT brakes and RT is the gas, except in reverse
+/// with `manual_brake_reverses`, where they swap.
+fn pedals(lt: f32, rt: f32, in_reverse: bool, brake_reverses: bool) -> (f32, f32) {
+    if in_reverse && brake_reverses {
+        (rt, lt)
+    } else {
+        (lt, rt)
+    }
+}
+
+/// `manual_brake_reverses`: whether the held brake asks to change direction at a standstill.
+fn brake_changes_direction(brake: f32, gas: f32, road_speed_ms: f32, clutch: bool) -> bool {
+    !clutch && road_speed_ms <= STOPPED_SPEED_MS && brake > 0.1 && gas < 0.05
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn route_manual_triggers(
     raw_lt: f32,
     raw_rt: f32,
@@ -518,6 +542,7 @@ pub fn route_manual_triggers(
     creep_trigger: f32,
     parked: bool,
     clutch: bool,
+    false_reverse: bool,
 ) -> (f32, f32) {
     let raw_lt = raw_lt.clamp(0.0, 1.0);
     let raw_rt = raw_rt.clamp(0.0, 1.0);
@@ -555,7 +580,13 @@ pub fn route_manual_triggers(
     } else {
         raw_rt.max(floor_rt)
     };
-    (if stopped { 0.0 } else { raw_lt }, fwd_rt)
+    // The game treats LT as reverse gas once it has selected reverse, so keep it away then too.
+    let game_lt = if stopped || (false_reverse && braking) {
+        0.0
+    } else {
+        raw_lt
+    };
+    (game_lt, fwd_rt)
 }
 
 pub fn compute_redline_damage_hp(
@@ -1065,10 +1096,16 @@ pub fn filter_pad(
         let stalled = STALLED.load(Relaxed);
         let clutch_held = CLUTCH.load(Relaxed);
         let speed = f32_load(&ROAD_SPEED_BITS);
+        let (brake, gas) = pedals(
+            left_trigger,
+            right_trigger,
+            in_rev,
+            BRAKE_REVERSES.load(Relaxed),
+        );
         let creep = compute_creep_trigger(
             IDLE_CREEP.load(Relaxed) && !stalled,
             clutch_held,
-            left_trigger,
+            brake,
             speed,
             f32_load(&CREEP_TARGET_BITS),
             f32_load(&CREEP_TORQUE_BITS),
@@ -1076,13 +1113,14 @@ pub fn filter_pad(
             f32_load(&CREEP_STRENGTH_BITS),
         );
         let (lt, rt) = route_manual_triggers(
-            left_trigger,
-            right_trigger,
+            brake,
+            gas,
             in_rev,
             speed,
             creep,
             parked,
             clutch_held,
+            FALSE_REVERSE.load(Relaxed),
         );
         out_lt = lt;
         out_rt = rt;
@@ -1527,6 +1565,16 @@ fn set_xmm_f32(regs: &mut RegsEx, idx: usize, v: f32) {
     regs.xmm[idx][0..4].copy_from_slice(&b);
 }
 
+/// `(brake, gas)` the driver is holding on the pad, before any routing.
+fn driver_pedals() -> (f32, f32) {
+    pedals(
+        f32_load(&TRIGGERS[0]),
+        f32_load(&TRIGGERS[1]),
+        MANUAL.load(Relaxed) && IN_REVERSE.load(Relaxed),
+        BRAKE_REVERSES.load(Relaxed),
+    )
+}
+
 unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
     let regs = unsafe { &mut *regs_ptr };
     let gb = regs.rcx;
@@ -1607,8 +1655,7 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             return;
         }
 
-        let lt = f32_load(&TRIGGERS[0]);
-        let rt = f32_load(&TRIGGERS[1]);
+        let (lt, rt) = driver_pedals();
         let speed = f32_load(&ROAD_SPEED_BITS);
         let manual_active = ENABLED.load(Relaxed) && MANUAL.load(Relaxed) && in_veh != 0;
         let raw_brake_only = lt > BRAKE_CANCEL_NORM && rt < 0.05;
@@ -1663,6 +1710,7 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
                 PENDING.store(0, Relaxed);
                 LAST_ENGAGED.store(-1, Relaxed);
                 IN_REVERSE.store(false, Relaxed);
+                FALSE_REVERSE.store(false, Relaxed);
                 if !MANUAL.load(Relaxed) {
                     PARKED.store(false, Relaxed);
                 }
@@ -1727,6 +1775,7 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
         if !act {
             if player && !MANUAL.load(Relaxed) {
                 IN_REVERSE.store(false, Relaxed);
+                FALSE_REVERSE.store(false, Relaxed);
                 PARKED.store(false, Relaxed);
                 PARK_REQ.store(false, Relaxed);
             }
@@ -1808,6 +1857,21 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             }
             PARKED.store(is_parked, Relaxed);
 
+            if BRAKE_REVERSES.load(Relaxed)
+                && !is_parked
+                && pending == 0
+                && b.reverse >= 0
+                && b.reverse < b.first
+                && !STALLED.load(Relaxed)
+                && brake_changes_direction(lt, rt, speed, CLUTCH.load(Relaxed))
+            {
+                held = if IN_REVERSE.load(Relaxed) {
+                    b.first
+                } else {
+                    b.reverse
+                };
+            }
+
             let over_rev = f32_load(&OVER_REV_BITS);
             let (gear, refused) = if is_parked {
                 (b.first, 0)
@@ -1855,6 +1919,43 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             HELD.store(gear, Relaxed);
             let in_rev = !is_parked && b.reverse >= 0 && b.reverse < b.first && gear == b.reverse;
             IN_REVERSE.store(in_rev, Relaxed);
+            // The gear may just have changed, and with it which trigger is the brake.
+            let (lt, rt) = driver_pedals();
+            let raw_brake_only = lt > BRAKE_CANCEL_NORM && rt < 0.05;
+
+            // The game selects reverse by itself when LT is still held as the car stops. Put our
+            // gear back; left alone it revs in a declutched reverse the driver never chose.
+            let game_reversed = !in_rev
+                && !is_parked
+                && b.reverse >= 0
+                && b.reverse < b.first
+                && b.engaged == b.reverse;
+            let undo_reverse = game_reversed && raw_brake_only;
+            if undo_reverse && !FALSE_REVERSE.load(Relaxed) {
+                note(&format!(
+                    "transmission: game selected reverse under braking at {speed:.2} m/s, keeping gear {}",
+                    gear - b.first + 1
+                ));
+            }
+            let false_reverse = raw_brake_only
+                && !in_rev
+                && !is_parked
+                && (undo_reverse || FALSE_REVERSE.load(Relaxed));
+            FALSE_REVERSE.store(false_reverse, Relaxed);
+            let (engaged, wanted) = if undo_reverse {
+                (gear, gear)
+            } else {
+                (b.engaged, b.wanted)
+            };
+            if undo_reverse {
+                let shown = (gear - b.first + 1).clamp(1, i32::from(i8::MAX));
+                CURRENT_GEAR.store(shown, Relaxed);
+                if let Ok(mut slot) = SHOWN.lock()
+                    && let Some((s, _)) = slot.as_mut()
+                {
+                    s.gear = shown as i8;
+                }
+            }
 
             // Ratio-based idle creep targets.
             let (mut target_ms, mut torque_scale) = if is_parked {
@@ -1895,14 +1996,15 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             }
 
             let (highest, lowest) = limits(&b, gear);
-            let stopped_brake_decouple = raw_brake_only && speed <= STOPPED_SPEED_MS;
+            let stopped_brake_decouple =
+                raw_brake_only && (speed <= STOPPED_SPEED_MS || false_reverse);
             saved = Some(Pinned {
                 gb,
                 highest: b.highest,
                 lowest: b.lowest,
                 pin: (lowest, highest),
-                engaged: b.engaged,
-                wanted: b.wanted,
+                engaged,
+                wanted,
                 in_rev,
                 is_parked,
                 stopped_brake_decouple,
@@ -1913,6 +2015,10 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
                 if in_rev {
                     wr(gb, ENGAGED, b.reverse);
                     wr(gb, WANTED, b.reverse);
+                } else if undo_reverse {
+                    wr(gb, ENGAGED, gear);
+                    wr(gb, WANTED, gear);
+                    wr(gb, SHIFT_TIMER, 0i32);
                 }
             }
         }
@@ -2219,8 +2325,7 @@ pub fn main_thread_tick(base: usize) {
     let manual_in_car = ENABLED.load(Relaxed) && MANUAL.load(Relaxed);
     let manual_driving = manual_in_car && driving();
     let parked = manual_in_car && PARKED.load(Relaxed);
-    let lt = f32_load(&TRIGGERS[0]);
-    let rt = f32_load(&TRIGGERS[1]);
+    let (lt, rt) = driver_pedals();
     let lt_held = lt > BRAKE_CANCEL_NORM;
     let brake_only = lt_held && rt < 0.05;
     let stop_thresh = if st.brake_hold_active {
@@ -2228,7 +2333,8 @@ pub fn main_thread_tick(base: usize) {
     } else {
         STOPPED_SPEED_MS + 0.1
     };
-    let want_stopped_brake = manual_driving && brake_only && speed <= stop_thresh;
+    let want_stopped_brake =
+        manual_driving && brake_only && (speed <= stop_thresh || FALSE_REVERSE.load(Relaxed));
 
     // Native stopped brake hold + brake lights + Park handbrake.
     if parked || want_stopped_brake {
@@ -2417,30 +2523,70 @@ mod tests {
     fn trigger_routing_handles_forward_reverse_park_and_creep() {
         // Forward stopped + brake suppresses LT so game doesn't reverse.
         assert_eq!(
-            route_manual_triggers(0.8, 0.0, false, 0.0, 0.0, false, false),
+            route_manual_triggers(0.8, 0.0, false, 0.0, 0.0, false, false, false),
             (0.0, 0.0)
         );
         // Forward moving + brake passes LT through.
         assert_eq!(
-            route_manual_triggers(0.8, 0.0, false, 10.0, 0.0, false, false),
+            route_manual_triggers(0.8, 0.0, false, 10.0, 0.0, false, false, false),
             (0.8, 0.0)
         );
         // Forward off brakes with creep applies creep to RT.
-        let (lt, rt) = route_manual_triggers(0.0, 0.0, false, 0.0, 0.12, false, false);
+        let (lt, rt) = route_manual_triggers(0.0, 0.0, false, 0.0, 0.12, false, false, false);
         assert_eq!(lt, 0.0);
         assert!((rt - 0.12).abs() < 1e-5);
         // Reverse: RT accelerates (routed to LT), LT brakes while moving (routed to RT).
-        let (lt, rt) = route_manual_triggers(0.0, 0.7, true, 2.0, 0.0, false, false);
+        let (lt, rt) = route_manual_triggers(0.0, 0.7, true, 2.0, 0.0, false, false, false);
         assert!((lt - 0.7).abs() < 1e-5);
         assert_eq!(rt, 0.0);
-        let (lt, rt) = route_manual_triggers(0.6, 0.0, true, 2.0, 0.0, false, false);
+        let (lt, rt) = route_manual_triggers(0.6, 0.0, true, 2.0, 0.0, false, false, false);
         assert_eq!(lt, 0.0);
         assert!((rt - 0.6).abs() < 1e-5);
         // Park: LT suppressed, RT passes freely.
         assert_eq!(
-            route_manual_triggers(0.9, 0.5, false, 0.0, 0.1, true, false),
+            route_manual_triggers(0.9, 0.5, false, 0.0, 0.1, true, false, false),
             (0.0, 0.5)
         );
+    }
+
+    #[test]
+    fn brake_stays_a_brake_after_the_game_selects_reverse() {
+        assert_eq!(
+            route_manual_triggers(0.8, 0.0, false, 1.2, 0.0, false, false, true),
+            (0.0, 0.0)
+        );
+        // Gas is never held back by it.
+        assert_eq!(
+            route_manual_triggers(0.0, 0.7, false, 1.2, 0.0, false, false, true),
+            (0.0, 0.7)
+        );
+    }
+
+    #[test]
+    fn brake_reverses_swaps_pedals_only_in_reverse() {
+        assert_eq!(pedals(0.8, 0.1, false, true), (0.8, 0.1));
+        assert_eq!(pedals(0.8, 0.1, true, false), (0.8, 0.1));
+        assert_eq!(pedals(0.8, 0.1, true, true), (0.1, 0.8));
+        // LT drives backwards and RT brakes, using the triggers the game expects in reverse.
+        let (brake, gas) = pedals(0.8, 0.0, true, true);
+        assert_eq!(
+            route_manual_triggers(brake, gas, true, 2.0, 0.0, false, false, false),
+            (0.8, 0.0)
+        );
+        let (brake, gas) = pedals(0.0, 0.6, true, true);
+        assert_eq!(
+            route_manual_triggers(brake, gas, true, 2.0, 0.0, false, false, false),
+            (0.0, 0.6)
+        );
+    }
+
+    #[test]
+    fn brake_changes_direction_only_at_a_standstill() {
+        assert!(brake_changes_direction(0.8, 0.0, 0.2, false));
+        assert!(!brake_changes_direction(0.8, 0.0, 3.0, false));
+        assert!(!brake_changes_direction(0.8, 0.0, 0.2, true));
+        assert!(!brake_changes_direction(0.8, 0.4, 0.2, false));
+        assert!(!brake_changes_direction(0.0, 0.0, 0.0, false));
     }
 
     #[test]
